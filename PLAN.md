@@ -90,9 +90,11 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   Surface shaders: own expander reproducing Unity's generated code text for text
   (docs/surface-shaders.md). 15 reference surface shaders (Standard with emission, occlusion,
   normal map, vertex color, `addshadow`, `alpha:fade`, `alphatest`, `vertex:`; Lambert) build
-  byte-identical Shader assets.
-  Next: more surface inputs (`worldPos`, `viewDir`, ...), custom lighting, mode combinations,
-  UsePass/GrabPass, geometry/tessellation, fallbacks.
+  byte-identical Shader assets. `Fallback` to built-in Legacy shaders (referenced in
+  unity_builtin_extra) matches Unity.
+  Next: more surface inputs (`screenPos`, `worldNormal`, ...), custom lighting, mode
+  combinations, fallbacks/`Dependency` that compile another shader into the bundle,
+  UsePass/GrabPass, geometry/tessellation.
 - `shaderlab` parser; variant selection (multi_compile × shader_feature actually used);
   variant budget per shader.
 - Includes: Unity's published built-in shader source (license check first) rather than

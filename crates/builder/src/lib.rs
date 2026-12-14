@@ -1,6 +1,7 @@
 //! Builds VRChat avatar bundles (`.vrca`) without Unity. See PLAN.md.
 
 pub mod assetbundle;
+pub mod builtin_shaders;
 pub mod json_value;
 #[cfg(windows)]
 pub mod shader;

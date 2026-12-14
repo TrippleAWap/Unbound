@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use builder::shader::{ShaderOptions, build_shader};
+use builder::shader::{BuiltShader, ShaderOptions, build_shader};
 use serde_json::Value as Json;
 use shader_compiler::unity::Environment;
 
@@ -64,6 +64,8 @@ const FIXTURES: &[(&str, &str, &[&str])] = &[
         "ref-surfaceviewdiralbedo",
         &[],
     ),
+    ("RefFallbackDiffuse.shader", "ref-fallbackdiffuse", &[]),
+    ("RefFallbackOff.shader", "ref-fallbackoff", &[]),
 ];
 
 fn read_shader(opts: &ShaderOptions, file: &str) -> String {
@@ -145,6 +147,14 @@ fn diff(a: &Json, b: &Json, path: &str) -> Option<String> {
     }
 }
 
+/// [`build_shader`] with the fallback chain linked as in Unity's bundles, which list
+/// unity_builtin_extra as file ID 1.
+fn build(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, String> {
+    let mut built = build_shader(text, opts)?;
+    built.link_dependencies(1);
+    Ok(built)
+}
+
 #[test]
 #[ignore = "needs fixtures/large/builtin_shaders-2022.3.22f1 (tools/fetch-builtin-shaders.ps1)"]
 fn shaders_match_unity() {
@@ -152,7 +162,7 @@ fn shaders_match_unity() {
     for &(file, name, keywords) in FIXTURES {
         let opts = options(keywords);
         let text = read_shader(&opts, file);
-        let built = match build_shader(&text, &opts) {
+        let built = match build(&text, &opts) {
             Ok(b) => b,
             Err(e) => {
                 failures.push(format!("{file}: {e}"));
@@ -226,7 +236,7 @@ fn shader_objects_match_unity_bytes() {
     for &(file, name, keywords) in FIXTURES {
         let opts = options(keywords);
         let text = read_shader(&opts, file);
-        let mut ours = match build_shader(&text, &opts) {
+        let mut ours = match build(&text, &opts) {
             Ok(b) => b.json,
             Err(e) => {
                 failures.push(format!("{file}: {e}"));

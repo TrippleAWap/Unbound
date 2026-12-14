@@ -42,6 +42,10 @@ pub struct SliceOptions {
     pub material: SliceMaterial,
     /// Shader asset JSON (class 48, see [`crate::json_value`]) for [`SliceMaterial::InlineShader`].
     pub shader: Option<serde_json::Value>,
+    /// The shader's fallback chain in `unity_builtin_extra`
+    /// ([`crate::shader::BuiltShader::builtin_dependencies`]); written as its top-level
+    /// `m_Dependencies`.
+    pub shader_dependencies: Vec<i64>,
     /// Material color properties for [`SliceMaterial::InlineShader`].
     pub colors: Vec<(String, [f32; 4])>,
     /// Keywords enabled on the material for [`SliceMaterial::InlineShader`] (the shader must
@@ -83,6 +87,7 @@ impl Default for SliceOptions {
             animator: true,
             material: SliceMaterial::InlineNoShader,
             shader: None,
+            shader_dependencies: Vec::new(),
             colors: Vec::new(),
             keywords: Vec::new(),
         }
@@ -221,6 +226,22 @@ pub fn build_slice(trees: &TypeTrees, opts: &SliceOptions) -> Result<Vec<u8>, St
     e(tr.set("m_Father", pptr(0, root_tr)))?;
     b.add(body_tr, class::TRANSFORM, tr);
 
+    // Registered before the cube: Unity lists externals in the order objects (Shader first, by
+    // path ID) refer to them (ref-fallbackdiffuse: unity_builtin_extra, then default resources).
+    let shader_dependencies: Vec<serde_json::Value> = match opts.material {
+        SliceMaterial::InlineShader => opts
+            .shader_dependencies
+            .iter()
+            .map(|&p| {
+                let file_id = match b.external(builtin::BUILTIN_EXTRA, p).get("m_FileID") {
+                    Some(&Value::Int(f)) => f,
+                    _ => unreachable!("external() returns a PPtr"),
+                };
+                serde_json::json!({ "m_FileID": file_id, "m_PathID": p })
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
     let cube = b.external(builtin::DEFAULT_RESOURCES, builtin::CUBE_MESH);
     let mut mf = b.new_value(class::MESH_FILTER)?;
     e(mf.set("m_GameObject", pptr(0, body_go)))?;
@@ -240,12 +261,13 @@ pub fn build_slice(trees: &TypeTrees, opts: &SliceOptions) -> Result<Vec<u8>, St
                     b.external(builtin::BUILTIN_EXTRA, builtin::STANDARD_SHADER)
                 }
                 SliceMaterial::InlineShader => {
-                    let json = opts
+                    let mut json = opts
                         .shader
-                        .as_ref()
+                        .clone()
                         .ok_or("InlineShader needs SliceOptions::shader")?;
+                    json["m_Dependencies"] = serde_json::Value::Array(shader_dependencies);
                     let tree = trees.class(class::SHADER).ok_or("no Shader type tree")?;
-                    let value = crate::json_value::value_from_json(tree, json)?;
+                    let value = crate::json_value::value_from_json(tree, &json)?;
                     let id = b.alloc();
                     b.add(id, class::SHADER, value);
                     pptr(0, id)
@@ -375,5 +397,48 @@ mod tests {
         for t in f.types.iter().filter(|t| t.class_id == 114) {
             assert!(t.script_type_index >= 0);
         }
+    }
+
+    #[test]
+    fn shader_fallback_references_builtin_extra() {
+        let fx = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/unity-ref/shaders/ref-fallbackdiffuse");
+        let read = |ext: &str| std::fs::read(fx.with_extension(ext)).unwrap();
+        let mut shader: serde_json::Value = serde_json::from_slice(&read("shader.json")).unwrap();
+        // The dump abbreviates the blob.
+        let compressed = lz4_flex::block::compress(&read("d3d11.blob"));
+        shader["compressedLengths"] = serde_json::json!([[compressed.len()]]);
+        shader["compressedBlob"] = serde_json::json!(compressed);
+        // Ours is built with the dependencies left empty; the slice fills them in.
+        shader["m_Dependencies"] = serde_json::json!([]);
+        let opts = SliceOptions {
+            material: SliceMaterial::InlineShader,
+            shader: Some(shader),
+            shader_dependencies: vec![7, 6],
+            ..SliceOptions::default()
+        };
+        let trees = TypeTrees::unity_2022_3_22f1();
+        let bytes = build_slice(&trees, &opts).unwrap();
+        let b = UnityFsBundle::parse(bytes, &LoadOptions::default()).unwrap();
+        let f = SerializedFile::parse(b.read_node(&b.nodes()[0].clone()).unwrap()).unwrap();
+        // As in Unity's ref-fallbackdiffuse bundle.
+        let externals: Vec<&str> = f.externals.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(
+            externals,
+            [builtin::BUILTIN_EXTRA.0, builtin::DEFAULT_RESOURCES.0]
+        );
+        let o = f.objects.iter().find(|o| o.class_id == 48).unwrap();
+        let v = f.read_value(o, &ReadLimits::default()).unwrap();
+        let deps: Vec<(i64, i64)> = match v.get("m_Dependencies") {
+            Some(Value::Array(a)) => a
+                .iter()
+                .map(|p| match (p.get("m_FileID"), p.get("m_PathID")) {
+                    (Some(&Value::Int(f)), Some(&Value::Int(p))) => (f, p),
+                    other => panic!("{other:?}"),
+                })
+                .collect(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(deps, [(1, 7), (1, 6)]);
     }
 }

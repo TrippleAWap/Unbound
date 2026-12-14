@@ -45,6 +45,18 @@ shader), and the whole Shader object byte for byte once Unity's editor hash,
   target 3.0 or higher, and `STEREO_INSTANCING_ON` variants at 3.5 or higher (`SHADER_TARGET`
   35, requirements 4075; Ref/SurfaceNoTarget's `#if SHADER_TARGET >= 30` interpolators show
   it).
+- `Fallback "<name>"`: `m_ParsedForm.m_FallbackName` = the name as written; the top-level
+  `m_Dependencies` = PPtrs to the fallback shader and its own fallback chain. Unity resolves
+  the name to the exact shader name or `Legacy Shaders/<name>`; a Legacy shader stays in
+  `Resources/unity_builtin_extra` (Ref/FallbackDiffuse: `[(1, 7), (1, 6)]`, Diffuse →
+  VertexLit, with unity_builtin_extra listed before unity default resources in the
+  externals). The chain's keywords that the shader lacks are appended to `m_KeywordNames`
+  as global keywords, in an order that is not the fallback's own (see Open questions). Path
+  IDs, chains and keywords: `crates/builder/src/builtin_shaders/table.rs`. `Fallback Off`
+  sets `m_DisableNoSubshadersMessage` (Ref/FallbackOff). A non-Legacy fallback (Standard, a project shader) and
+  `Dependency "<name>" = "<shader>"` make Unity compile that shader into the bundle as
+  another Shader object (Ref/FallbackStandard, Ref/FallbackCustom: `m_ParsedForm.
+  m_Dependencies = [{from, to}]`); not supported yet.
 - `m_NameIndices` (sorted map) numbers the names of the stage's common parameters in first-use
   order: vertex then fragment; per stage textures, all cbuffer names, each cbuffer's vectors
   then matrices, then cbuffer bindings. Non-common parameters get no name. A cbuffer in every
@@ -643,6 +655,11 @@ Entry 7, the fragment program without keywords (264 bytes at 0xaf4), up to the D
 
 ## Open questions
 
+- [uncertain] Order of the keywords a Legacy fallback adds: Ref/FallbackDiffuse has the fog
+  keywords before `INSTANCING_ON` and `SHADOWS_DEPTH SHADOWS_CUBE` before `POINT`, unlike
+  Legacy Diffuse's own table; presumably the editor's global keyword order. The builder uses
+  the observed order and refuses keywords outside it (`FALLBACK_KEYWORD_ORDER`,
+  `crates/builder/src/shader.rs`).
 - `D3D11ProgramHeader.extra`: 32 bytes, zero in every fixture program.
 - Program stats: derived from five Ref/Stats passes and Ref/Unlit/Inputs; untested with geometry/hull/domain programs.
 - Struct cbuffer variables, bool globals, buffers, UAVs and samplers without a texture: no fixture yet; `entries.rs` refuses them.

@@ -58,7 +58,9 @@ fn main() {
     }
     if let Some(file) = shader_file {
         let includes = cg_includes.expect("--shader needs --cg-includes");
-        opts.shader = Some(compile_shader(&file, includes, &opts.keywords));
+        let (shader, dependencies) = compile_shader(&file, includes, &opts.keywords);
+        opts.shader = Some(shader);
+        opts.shader_dependencies = dependencies;
         opts.material = SliceMaterial::InlineShader;
     }
     let trees = TypeTrees::unity_2022_3_22f1();
@@ -68,7 +70,11 @@ fn main() {
 }
 
 #[cfg(windows)]
-fn compile_shader(file: &Path, cg_includes: PathBuf, keywords: &[String]) -> serde_json::Value {
+fn compile_shader(
+    file: &Path,
+    cg_includes: PathBuf,
+    keywords: &[String],
+) -> (serde_json::Value, Vec<i64>) {
     use builder::shader::{ShaderOptions, build_shader};
     let text = std::fs::read_to_string(file).expect("read shader");
     let opts = ShaderOptions {
@@ -80,12 +86,11 @@ fn compile_shader(file: &Path, cg_includes: PathBuf, keywords: &[String]) -> ser
         source_dir: file.parent().unwrap_or(Path::new(".")).to_path_buf(),
         material_keywords: vec![keywords.to_vec()],
     };
-    build_shader(&text, &opts)
-        .unwrap_or_else(|e| panic!("{}: {e}", file.display()))
-        .json
+    let built = build_shader(&text, &opts).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    (built.json, built.builtin_dependencies)
 }
 
 #[cfg(not(windows))]
-fn compile_shader(_: &Path, _: PathBuf, _: &[String]) -> serde_json::Value {
+fn compile_shader(_: &Path, _: PathBuf, _: &[String]) -> (serde_json::Value, Vec<i64>) {
     panic!("--shader needs Windows (d3dcompiler_47.dll)")
 }

@@ -6,7 +6,7 @@
 //!
 //! Supported so far: vertex/fragment passes with keyword variants ([`crate::shader_keywords`]),
 //! properties, tags, render state. Not yet: surface shaders, UsePass/GrabPass,
-//! geometry/tessellation, fallback dependencies.
+//! geometry/tessellation, fallbacks other than built-in Legacy shaders.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -43,6 +43,22 @@ pub struct BuiltShader {
     pub json: Json,
     /// Decompressed d3d11 platform blob.
     pub blob: Vec<u8>,
+    /// Path IDs in `Resources/unity_builtin_extra` of the fallback shader and its own fallbacks,
+    /// in Unity's order. The top-level `m_Dependencies` in [`Self::json`] is left empty: the
+    /// caller fills it with PPtrs once it knows that file's file ID ([`Self::link_dependencies`]).
+    pub builtin_dependencies: Vec<i64>,
+}
+
+impl BuiltShader {
+    /// Sets the top-level `m_Dependencies` to PPtrs into `Resources/unity_builtin_extra`, which
+    /// the bundle refers to as `builtin_extra_file_id`.
+    pub fn link_dependencies(&mut self, builtin_extra_file_id: i32) {
+        self.json["m_Dependencies"] = self
+            .builtin_dependencies
+            .iter()
+            .map(|&p| json!({ "m_FileID": builtin_extra_file_id, "m_PathID": p }))
+            .collect();
+    }
 }
 
 /// `m_ShaderRequirements` for a `#pragma target` (×10). [uncertain] 4.6 is assumed equal to
@@ -637,14 +653,75 @@ fn build_pass(
     Ok(p)
 }
 
+/// Order in which Unity appends a fallback chain's keywords that the shader itself lacks.
+/// [uncertain] Not the fallback's own table order (Legacy Diffuse stores `INSTANCING_ON` before
+/// the fog keywords and the shadow-caster keywords last); presumably the editor's global
+/// keyword registration order. Taken from Ref/FallbackDiffuse, the only fixture, so a keyword
+/// missing here is refused rather than guessed.
+const FALLBACK_KEYWORD_ORDER: &[&str] = &[
+    "FOG_LINEAR",
+    "FOG_EXP",
+    "FOG_EXP2",
+    "INSTANCING_ON",
+    "DIRECTIONAL",
+    "LIGHTPROBE_SH",
+    "SHADOWS_SHADOWMASK",
+    "DYNAMICLIGHTMAP_ON",
+    "LIGHTMAP_ON",
+    "LIGHTMAP_SHADOW_MIXING",
+    "DIRLIGHTMAP_COMBINED",
+    "SHADOWS_SCREEN",
+    "VERTEXLIGHT_ON",
+    "SHADOWS_DEPTH",
+    "SHADOWS_CUBE",
+    "POINT",
+    "SPOT",
+    "POINT_COOKIE",
+    "DIRECTIONAL_COOKIE",
+    "UNITY_HDR_ON",
+    "EDITOR_VISUALIZATION",
+];
+
+/// Appends the fallback chain's keywords that `table` lacks, as global keywords.
+fn add_fallback_keywords(table: &mut KeywordTable, keywords: &[&str]) -> Result<(), String> {
+    let mut extra = Vec::new();
+    for &k in keywords {
+        if table.names.iter().any(|n| n == k) {
+            continue;
+        }
+        let rank = FALLBACK_KEYWORD_ORDER
+            .iter()
+            .position(|o| *o == k)
+            .ok_or_else(|| format!("fallback keyword {k}: its order is unknown yet"))?;
+        extra.push((rank, k));
+    }
+    extra.sort();
+    for (_, k) in extra {
+        table.index(k, false);
+    }
+    Ok(())
+}
+
 /// Builds the Shader asset JSON for a `.shader` file.
 pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, String> {
     // Surface programs become the vertex/fragment passes Unity generates for them.
     let text = shaderlab::surface::expand(text)?;
     let shader = shaderlab::parse(&text).map_err(|e| e.to_string())?;
-    if shader.fallback.is_some() || !shader.custom_editor_for_pipelines.is_empty() {
-        return Err("Fallback / CustomEditorForRenderPipeline not supported yet".into());
+    if !shader.custom_editor_for_pipelines.is_empty() || !shader.dependencies.is_empty() {
+        // Dependency shaders are compiled into the bundle (ref-fallbackcustom).
+        return Err("CustomEditorForRenderPipeline / Dependency not supported yet".into());
     }
+    // Unity resolves the fallback when building: a built-in Legacy shader is referenced in
+    // unity_builtin_extra; anything else (Standard, project shaders) is compiled into the bundle
+    // as another Shader, which we cannot do yet.
+    let fallback = match &shader.fallback {
+        None => None,
+        Some(name) => Some(
+            crate::builtin_shaders::legacy_fallback(name).ok_or_else(|| {
+                format!("Fallback \"{name}\": only built-in Legacy Shaders are supported yet")
+            })?,
+        ),
+    };
     let mut blob = BlobBuilder::default();
     let mut table = KeywordTable::default();
     let mut subshaders = Vec::new();
@@ -679,6 +756,9 @@ pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, Str
             "m_LOD": sub.lod,
         }));
     }
+    if let Some(fallback) = &fallback {
+        add_fallback_keywords(&mut table, &fallback.keywords)?;
+    }
     let blob_bytes = blob.finish();
     let compressed = lz4_flex::block::compress(&blob_bytes);
     let json = json!({
@@ -690,10 +770,11 @@ pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, Str
             "m_KeywordFlags": table.flags,
             "m_Name": shader.name,
             "m_CustomEditorName": shader.custom_editor.clone().unwrap_or_default(),
-            "m_FallbackName": "",
+            "m_FallbackName": shader.fallback.clone().unwrap_or_default(),
             "m_Dependencies": [],
             "m_CustomEditorForRenderPipelines": [],
-            "m_DisableNoSubshadersMessage": false,
+            // Ref/FallbackOff.
+            "m_DisableNoSubshadersMessage": shader.fallback_off,
         },
         "platforms": [4],
         "offsets": [[0]],
@@ -709,5 +790,6 @@ pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, Str
     Ok(BuiltShader {
         json,
         blob: blob_bytes,
+        builtin_dependencies: fallback.map(|f| f.dependencies).unwrap_or_default(),
     })
 }
