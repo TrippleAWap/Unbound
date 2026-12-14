@@ -32,6 +32,12 @@ pub struct SliceOptions {
     pub height: f32,
     /// Adds `VRCTestMarker`, as the SDK does for Build & Test.
     pub test_marker: bool,
+    /// Adds `PipelineManager`.
+    pub pipeline_manager: bool,
+    /// Adds `VRCAvatarDescriptor`.
+    pub descriptor: bool,
+    /// Adds an `Animator` to the root.
+    pub animator: bool,
 }
 
 impl Default for SliceOptions {
@@ -42,6 +48,9 @@ impl Default for SliceOptions {
             blueprint_id: String::new(),
             height: 1.0,
             test_marker: true,
+            pipeline_manager: true,
+            descriptor: true,
+            animator: true,
         }
     }
 }
@@ -83,9 +92,16 @@ pub fn build_slice(trees: &TypeTrees, opts: &SliceOptions) -> Result<Vec<u8>, St
     let filter = b.alloc();
     let renderer = b.alloc();
 
-    let mut root_components = vec![root_tr, animator, descriptor, pipeline];
-    if opts.test_marker {
-        root_components.push(marker);
+    let mut root_components = vec![root_tr];
+    for (on, id) in [
+        (opts.animator, animator),
+        (opts.descriptor, descriptor),
+        (opts.pipeline_manager, pipeline),
+        (opts.test_marker, marker),
+    ] {
+        if on {
+            root_components.push(id);
+        }
     }
 
     // Root GameObject.
@@ -102,43 +118,49 @@ pub fn build_slice(trees: &TypeTrees, opts: &SliceOptions) -> Result<Vec<u8>, St
     e(tr.set("m_Children", Value::Array(vec![pptr(0, body_tr)])))?;
     b.add(root_tr, class::TRANSFORM, tr);
 
-    let mut an = b.new_value(class::ANIMATOR)?;
-    e(an.set("m_GameObject", pptr(0, root_go)))?;
-    e(an.set("m_Enabled", Value::UInt(1)))?;
-    e(an.set("m_HasTransformHierarchy", Value::Bool(true)))?;
-    e(an.set("m_AllowConstantClipSamplingOptimization", Value::Bool(true)))?;
-    b.add(animator, class::ANIMATOR, an);
+    if opts.animator {
+        let mut an = b.new_value(class::ANIMATOR)?;
+        e(an.set("m_GameObject", pptr(0, root_go)))?;
+        e(an.set("m_Enabled", Value::UInt(1)))?;
+        e(an.set("m_HasTransformHierarchy", Value::Bool(true)))?;
+        e(an.set("m_AllowConstantClipSamplingOptimization", Value::Bool(true)))?;
+        b.add(animator, class::ANIMATOR, an);
+    }
 
     // VRCAvatarDescriptor.
-    let mut d = b.new_script_value("VRCAvatarDescriptor")?;
-    e(d.set("m_GameObject", pptr(0, root_go)))?;
-    e(d.set("m_Enabled", Value::UInt(1)))?;
-    e(d.set(
-        "ViewPosition",
-        vec3(0.0, opts.height * 0.9, opts.height * 0.3),
-    ))?;
-    e(d.set("ScaleIPD", Value::UInt(1)))?;
-    e(d.set("lipSyncJawClosed", quat(0.0, 0.0, 0.0, 1.0)))?;
-    e(d.set("lipSyncJawOpen", quat(0.0, 0.0, 0.0, 1.0)))?;
-    e(d.set("unityVersion", Value::String(trees.unity_version.clone())))?;
-    e(d.set(
-        "portraitCameraPositionOffset",
-        vec3(0.0, opts.height * 0.9, 1.0),
-    ))?;
-    e(d.set("portraitCameraRotationOffset", quat(0.0, 1.0, 0.0, 0.0)))?;
-    e(d.set("autoFootsteps", Value::UInt(1)))?;
-    e(d.set("autoLocomotion", Value::UInt(1)))?;
-    b.add_script(descriptor, "VRCAvatarDescriptor", d);
+    if opts.descriptor {
+        let mut d = b.new_script_value("VRCAvatarDescriptor")?;
+        e(d.set("m_GameObject", pptr(0, root_go)))?;
+        e(d.set("m_Enabled", Value::UInt(1)))?;
+        e(d.set(
+            "ViewPosition",
+            vec3(0.0, opts.height * 0.9, opts.height * 0.3),
+        ))?;
+        e(d.set("ScaleIPD", Value::UInt(1)))?;
+        e(d.set("lipSyncJawClosed", quat(0.0, 0.0, 0.0, 1.0)))?;
+        e(d.set("lipSyncJawOpen", quat(0.0, 0.0, 0.0, 1.0)))?;
+        e(d.set("unityVersion", Value::String(trees.unity_version.clone())))?;
+        e(d.set(
+            "portraitCameraPositionOffset",
+            vec3(0.0, opts.height * 0.9, 1.0),
+        ))?;
+        e(d.set("portraitCameraRotationOffset", quat(0.0, 1.0, 0.0, 0.0)))?;
+        e(d.set("autoFootsteps", Value::UInt(1)))?;
+        e(d.set("autoLocomotion", Value::UInt(1)))?;
+        b.add_script(descriptor, "VRCAvatarDescriptor", d);
+    }
 
-    let mut pm = b.new_script_value("PipelineManager")?;
-    e(pm.set("m_GameObject", pptr(0, root_go)))?;
-    e(pm.set("m_Enabled", Value::UInt(1)))?;
-    e(pm.set("blueprintId", Value::String(opts.blueprint_id.clone())))?;
-    e(pm.set(
-        "assetBundleUnityVersion",
-        Value::String(trees.unity_version.clone()),
-    ))?;
-    b.add_script(pipeline, "PipelineManager", pm);
+    if opts.pipeline_manager {
+        let mut pm = b.new_script_value("PipelineManager")?;
+        e(pm.set("m_GameObject", pptr(0, root_go)))?;
+        e(pm.set("m_Enabled", Value::UInt(1)))?;
+        e(pm.set("blueprintId", Value::String(opts.blueprint_id.clone())))?;
+        e(pm.set(
+            "assetBundleUnityVersion",
+            Value::String(trees.unity_version.clone()),
+        ))?;
+        b.add_script(pipeline, "PipelineManager", pm);
+    }
 
     if opts.test_marker {
         let mut tm = b.new_script_value("VRCTestMarker")?;

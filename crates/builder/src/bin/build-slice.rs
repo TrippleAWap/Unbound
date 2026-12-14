@@ -1,6 +1,6 @@
 //! Writes the Phase 1 slice avatar.
 //!
-//! `build-slice <out.vrca> [--name NAME] [--no-test-marker]`
+//! `build-slice <out.vrca> [--name NAME] [--no-test-marker] [--no-pipeline] [--no-descriptor] [--no-animator]`
 
 use builder::slice::{SliceOptions, build_slice};
 use builder::typetrees::TypeTrees;
@@ -9,12 +9,15 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let out = args
         .next()
-        .expect("usage: build-slice <out.vrca> [--name NAME] [--no-test-marker]");
+        .expect("usage: build-slice <out.vrca> [--name NAME] [--no-test-marker] [--no-pipeline] [--no-descriptor] [--no-animator]");
     let mut opts = SliceOptions::default();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--name" => opts.name = args.next().expect("--name value"),
             "--no-test-marker" => opts.test_marker = false,
+            "--no-pipeline" => opts.pipeline_manager = false,
+            "--no-descriptor" => opts.descriptor = false,
+            "--no-animator" => opts.animator = false,
             _ => panic!("unknown arg {a}"),
         }
     }
