@@ -1,0 +1,77 @@
+// Dev-only fixture generator: builds the same cube avatar as `build-slice`, the way the
+// VRChat SDK's VRCAvatarBuilder.ExportCurrentAvatarResource does (Build & Test path):
+// instantiate root, add VRCTestMarker, run SDK preprocess callbacks, save
+// "Assets/prefab-id-v1_<id>_<10 digits>.prefab", BuildAssetBundles(options 0) for
+// StandaloneWindows64. Run via tools/unity-ref/run-ref.ps1, never from product code.
+using System;
+using System.IO;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using VRC.Core;
+using VRC.SDK3;
+using VRC.SDK3.Avatars.Components;
+using VRC.SDKBase.Editor.BuildPipeline;
+
+public static class RefCube
+{
+    public static void Build()
+    {
+        var outDir = Environment.GetEnvironmentVariable("REF_OUT");
+        if (string.IsNullOrEmpty(outDir)) throw new Exception("REF_OUT not set");
+        Directory.CreateDirectory(outDir);
+
+        if (EditorUserBuildSettings.activeBuildTarget != BuildTarget.StandaloneWindows64)
+            EditorUserBuildSettings.SwitchActiveBuildTarget(BuildTargetGroup.Standalone, BuildTarget.StandaloneWindows64);
+
+        var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+
+        var root = new GameObject("ref-cube");
+        var desc = root.AddComponent<VRCAvatarDescriptor>();
+        desc.ViewPosition = new Vector3(0f, 1.6f, 0.1f);
+        desc.unityVersion = Application.unityVersion;
+        var pm = root.GetComponent<PipelineManager>();
+        if (pm == null) pm = root.AddComponent<PipelineManager>();
+        pm.contentType = (PipelineManager.ContentType)0;
+
+        var body = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        body.name = "Body";
+        UnityEngine.Object.DestroyImmediate(body.GetComponent<BoxCollider>());
+        body.transform.SetParent(root.transform, false);
+        body.transform.localPosition = new Vector3(0f, 0.8f, 0f);
+        body.transform.localScale = new Vector3(0.5f, 1.6f, 0.3f);
+
+        EditorSceneManager.SaveScene(scene, "Assets/RefCube.unity");
+
+        // Mirrors ExportCurrentAvatarResource(testAsset: true, buildAssetBundle: true).
+        var inst = (GameObject)UnityEngine.Object.Instantiate(root);
+        inst.AddComponent<VRCTestMarker>();
+        if (!VRCBuildPipelineCallbacks.OnPreprocessAvatar(inst))
+            throw new Exception("OnPreprocessAvatar failed");
+
+        var prefabName = "prefab-id-v1_" + pm.blueprintId + "_0123456789.prefab";
+        var prefabPath = "Assets/" + prefabName;
+        PrefabUtility.SaveAsPrefabAsset(inst, prefabPath);
+        UnityEngine.Object.DestroyImmediate(inst);
+
+        var build = new AssetBundleBuild
+        {
+            assetNames = new[] { prefabPath },
+            assetBundleName = (prefabName + ".unity3d").ToLower(),
+        };
+        var tmp = Path.Combine(Application.temporaryCachePath, "refbuild");
+        Directory.CreateDirectory(tmp);
+        var manifest = BuildPipeline.BuildAssetBundles(tmp, new[] { build }, BuildAssetBundleOptions.None, BuildTarget.StandaloneWindows64);
+        if (manifest == null) throw new Exception("BuildAssetBundles failed");
+
+        // Also an uncompressed copy, easier to diff byte-for-byte.
+        var tmpU = Path.Combine(Application.temporaryCachePath, "refbuild-u");
+        Directory.CreateDirectory(tmpU);
+        BuildPipeline.BuildAssetBundles(tmpU, new[] { build }, BuildAssetBundleOptions.UncompressedAssetBundle, BuildTarget.StandaloneWindows64);
+
+        File.Copy(Path.Combine(tmp, build.assetBundleName), Path.Combine(outDir, "ref-cube.vrca"), true);
+        File.Copy(Path.Combine(tmpU, build.assetBundleName), Path.Combine(outDir, "ref-cube-uncompressed.unity3d"), true);
+        File.Copy(prefabPath, Path.Combine(outDir, "ref-cube.prefab"), true);
+        Debug.Log("RefCube: wrote " + outDir);
+    }
+}
