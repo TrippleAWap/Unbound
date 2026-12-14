@@ -16,7 +16,9 @@ code" output, written by `RefShaderDump.DumpAllSurface` / `RefCube.Build`).
 - **Pass bodies** come from templates in `crates/shaderlab/src/surface/<model>/<pass><mode>.txt`.
   They are cut from those fixtures by `tools/surface-templates/extract.py` (its docstring lists
   which fixture gives which file). `<model>` is the lighting model (`standard`, `lambert`).
-  `<mode>` is empty, `_normal` (`surf` writes `o.Normal`) or `_alpha` (`alpha:fade`).
+  `<mode>` is empty, `_normal` (`surf` writes `o.Normal`), `_alpha` (`alpha:fade`) or
+  `_cutout` (`alphatest:<prop>`). Vertex color uses `@COLOR…@` placeholders, only in the plain
+  Standard set.
   Placeholders:
 
   | Placeholder | Filled with |
@@ -28,6 +30,9 @@ code" output, written by `RefShaderDump.DumpAllSurface` / `RefCube.Build`).
   | `@UVINIT@` | `surfIN.uv<Tex>.x = 1.0;` for every `Input` texcoord |
   | `@R<n>@` | interpolator register: number of packs + n |
   | `@EMISSION@` | `c.rgb += o.Emission;` when `surf` writes Emission (forward base only) |
+  | `@PACKS1@` | as `@PACKS@`, from TEXCOORD1 (shadow caster; `V2F_SHADOW_CASTER` takes 0) |
+  | `@CUTOFF@` | the `alphatest:` property |
+  | `@COLORDECL@`, `@COLORVERT@`, `@COLORINIT@`, `@COLORIN@` | vertex color interpolator, copy, init and unpack |
 
 - **Pass list:** forward base, forward add, deferred, shadow caster (`addshadow` only), meta.
   `alpha:fade` drops deferred, adds `ZWrite Off ColorMask RGB` at subshader level and alpha
@@ -41,7 +46,15 @@ code" output, written by `RefShaderDump.DumpAllSurface` / `RefCube.Build`).
 - **Texcoords per pass:** a small dependency analysis of `surf` (straight-line assignments
   through local variables) gives, for each output field, the `Input` texcoords it reads. Forward
   and deferred passes read all of them, meta only those feeding Albedo and Emission, an opaque
-  shadow caster none. Texcoords are packed two per `float4` in `Input` order.
+  shadow caster none; forward add ignores Emission; `alphatest` makes every pass read Alpha.
+  Texcoords are packed two per `float4` in `Input` order.
+- **`alphatest:<prop>`** adds `ColorMask RGB` to both forward passes and a `clip` after `surf`
+  in every pass (`_cutout` templates). **`vertex:<f>`** adds `<f> (v);` after
+  `UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);` and a `// vertex modifier` analysis line.
+
+Not yet: `Input` `worldPos`/`viewDir`/screen position/`worldNormal`/`worldRefl` (fixture
+Ref/SurfaceWorldPos exists: they change the deferred and meta bodies), custom lighting models,
+`vertex:` with an `Input` output, `finalcolor:`, `decal:`, combinations of the modes.
 
 ## Compile-side rules found with surface fixtures
 

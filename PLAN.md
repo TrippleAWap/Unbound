@@ -88,9 +88,10 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   compiled Ref/Unlit shader and its material color (`build-slice --shader`, 2026-12-14), and
   picks the right keyword variant of Ref/VariantPick (`--keyword _GREEN_ON`: green).
   Surface shaders: own expander reproducing Unity's generated code text for text
-  (docs/surface-shaders.md). Standard (emission, normal map, `addshadow`, `alpha:fade`) and
-  Lambert reference shaders build byte-identical Shader assets.
-  Next: more surface options (custom lighting, `vertex:`, `alpha:clip`/`alphatest`, Occlusion),
+  (docs/surface-shaders.md). 15 reference surface shaders (Standard with emission, occlusion,
+  normal map, vertex color, `addshadow`, `alpha:fade`, `alphatest`, `vertex:`; Lambert) build
+  byte-identical Shader assets.
+  Next: more surface inputs (`worldPos`, `viewDir`, ...), custom lighting, mode combinations,
   UsePass/GrabPass, geometry/tessellation, fallbacks.
 - `shaderlab` parser; variant selection (multi_compile × shader_feature actually used);
   variant budget per shader.

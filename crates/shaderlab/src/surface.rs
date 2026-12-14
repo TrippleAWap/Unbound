@@ -6,11 +6,11 @@
 //! `surface/<model>/*.txt` are that output with the shader-specific parts replaced by `@...@`
 //! placeholders, extracted by tools/surface-templates/extract.py.
 //!
-//! Supported so far: Standard lighting (optionally `addshadow`, `alpha:fade` or a per-pixel
-//! normal, one at a time) and Lambert
-//! lighting (no Emission/Normal), `fullforwardshadows` or not, an optional `#pragma target`,
-//! `Input` members `uv_<Texture>`, and a straight-line `surf`. Anything else is refused, never
-//! guessed.
+//! Supported so far: Standard lighting with at most one of a per-pixel normal, `alpha:fade`
+//! or `alphatest:<prop>`, plus `addshadow`, Emission/Occlusion writes, vertex color input and
+//! (plain mode only) `vertex:<f>`; Lambert lighting without Emission/Normal. Either
+//! `fullforwardshadows` or not, an optional `#pragma target`, `Input` texcoords `uv_<Texture>`,
+//! and a straight-line `surf`. Anything else is refused, never guessed.
 
 /// Pass body template (`surface/<model>/<pass><mode>.txt`) for a lighting model and mode (`""`,
 /// `"_normal"`: per-pixel normal, `"_alpha"`: `alpha:fade`); None where no Unity fixture shows
