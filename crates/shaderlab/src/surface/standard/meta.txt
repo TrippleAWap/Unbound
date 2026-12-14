@@ -2,9 +2,9 @@
 #include "Lighting.cginc"
 #include "UnityPBSLighting.cginc"
 
-#define INTERNAL_DATA half3 internalSurfaceTtoW0; half3 internalSurfaceTtoW1; half3 internalSurfaceTtoW2;
-#define WorldReflectionVector(data,normal) reflect (data.worldRefl, half3(dot(data.internalSurfaceTtoW0,normal), dot(data.internalSurfaceTtoW1,normal), dot(data.internalSurfaceTtoW2,normal)))
-#define WorldNormalVector(data,normal) fixed3(dot(data.internalSurfaceTtoW0,normal), dot(data.internalSurfaceTtoW1,normal), dot(data.internalSurfaceTtoW2,normal))
+#define INTERNAL_DATA
+#define WorldReflectionVector(data,normal) data.worldRefl
+#define WorldNormalVector(data,normal) normal
 
 // Original surface shader snippet:
 #line @LINE@ ""
@@ -16,12 +16,10 @@
 // vertex-to-fragment interpolation data
 struct v2f_surf {
   UNITY_POSITION(pos);
-@PACKS@  float4 tSpace0 : TEXCOORD@R0@;
-  float4 tSpace1 : TEXCOORD@R1@;
-  float4 tSpace2 : TEXCOORD@R2@;
+@PACKS@  float3 worldPos : TEXCOORD@R0@;
 #ifdef EDITOR_VISUALIZATION
-  float2 vizUV : TEXCOORD@R3@;
-  float4 lightCoord : TEXCOORD@R4@;
+  float2 vizUV : TEXCOORD@R1@;
+  float4 lightCoord : TEXCOORD@R2@;
 #endif
   UNITY_VERTEX_INPUT_INSTANCE_ID
   UNITY_VERTEX_OUTPUT_STEREO
@@ -48,12 +46,7 @@ v2f_surf vert_surf (appdata_full v) {
 #endif
 @XFORM@  float3 worldPos = mul(unity_ObjectToWorld, v.vertex).xyz;
   float3 worldNormal = UnityObjectToWorldNormal(v.normal);
-  fixed3 worldTangent = UnityObjectToWorldDir(v.tangent.xyz);
-  fixed tangentSign = v.tangent.w * unity_WorldTransformParams.w;
-  fixed3 worldBinormal = cross(worldNormal, worldTangent) * tangentSign;
-  o.tSpace0 = float4(worldTangent.x, worldBinormal.x, worldNormal.x, worldPos.x);
-  o.tSpace1 = float4(worldTangent.y, worldBinormal.y, worldNormal.y, worldPos.y);
-  o.tSpace2 = float4(worldTangent.z, worldBinormal.z, worldNormal.z, worldPos.z);
+  o.worldPos.xyz = worldPos;
   return o;
 }
 
@@ -70,22 +63,17 @@ fixed4 frag_surf (v2f_surf IN) : SV_Target {
   #else
     UNITY_EXTRACT_FOG(IN);
   #endif
-  #ifdef FOG_COMBINED_WITH_TSPACE
-    UNITY_RECONSTRUCT_TBN(IN);
-  #else
-    UNITY_EXTRACT_TBN(IN);
-  #endif
   UNITY_INITIALIZE_OUTPUT(Input,surfIN);
-@UVINIT@@SURFIN@  float3 worldPos = float3(IN.tSpace0.w, IN.tSpace1.w, IN.tSpace2.w);
+@UVINIT@@SURFIN@  float3 worldPos = IN.worldPos.xyz;
   #ifndef USING_DIRECTIONAL_LIGHT
     fixed3 lightDir = normalize(UnityWorldSpaceLightDir(worldPos));
   #else
     fixed3 lightDir = _WorldSpaceLightPos0.xyz;
   #endif
   #ifdef UNITY_COMPILER_HLSL
-  @SO@ o = (@SO@)0;
+  SurfaceOutputStandard o = (SurfaceOutputStandard)0;
   #else
-  @SO@ o;
+  SurfaceOutputStandard o;
   #endif
   o.Albedo = 0.0;
   o.Emission = 0.0;

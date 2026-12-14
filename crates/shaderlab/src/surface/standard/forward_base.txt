@@ -3,9 +3,9 @@
 #include "UnityPBSLighting.cginc"
 #include "AutoLight.cginc"
 
-#define INTERNAL_DATA half3 internalSurfaceTtoW0; half3 internalSurfaceTtoW1; half3 internalSurfaceTtoW2;
-#define WorldReflectionVector(data,normal) reflect (data.worldRefl, half3(dot(data.internalSurfaceTtoW0,normal), dot(data.internalSurfaceTtoW1,normal), dot(data.internalSurfaceTtoW2,normal)))
-#define WorldNormalVector(data,normal) fixed3(dot(data.internalSurfaceTtoW0,normal), dot(data.internalSurfaceTtoW1,normal), dot(data.internalSurfaceTtoW2,normal))
+#define INTERNAL_DATA
+#define WorldReflectionVector(data,normal) data.worldRefl
+#define WorldNormalVector(data,normal) normal
 
 // Original surface shader snippet:
 #line @LINE@ ""
@@ -18,18 +18,17 @@
 #ifndef LIGHTMAP_ON
 // half-precision fragment shader registers:
 #ifdef UNITY_HALF_PRECISION_FRAGMENT_SHADER_REGISTERS
-#define FOG_COMBINED_WITH_TSPACE
+#define FOG_COMBINED_WITH_WORLD_POS
 struct v2f_surf {
   UNITY_POSITION(pos);
-@PACKS@  float4 tSpace0 : TEXCOORD@R0@;
-  float4 tSpace1 : TEXCOORD@R1@;
-  float4 tSpace2 : TEXCOORD@R2@;
+@PACKS@  float3 worldNormal : TEXCOORD@R0@;
+  float4 worldPos : TEXCOORD@R1@;
   #if UNITY_SHOULD_SAMPLE_SH
-  half3 sh : TEXCOORD@R3@; // SH
+  half3 sh : TEXCOORD@R2@; // SH
   #endif
-  UNITY_LIGHTING_COORDS(@R4@,@R5@)
+  UNITY_LIGHTING_COORDS(@R3@,@R4@)
   #if SHADER_TARGET >= 30
-  float4 lmap : TEXCOORD@R6@;
+  float4 lmap : TEXCOORD@R5@;
   #endif
   UNITY_VERTEX_INPUT_INSTANCE_ID
   UNITY_VERTEX_OUTPUT_STEREO
@@ -39,16 +38,15 @@ struct v2f_surf {
 #ifndef UNITY_HALF_PRECISION_FRAGMENT_SHADER_REGISTERS
 struct v2f_surf {
   UNITY_POSITION(pos);
-@PACKS@  float4 tSpace0 : TEXCOORD@R0@;
-  float4 tSpace1 : TEXCOORD@R1@;
-  float4 tSpace2 : TEXCOORD@R2@;
+@PACKS@  float3 worldNormal : TEXCOORD@R0@;
+  float3 worldPos : TEXCOORD@R1@;
   #if UNITY_SHOULD_SAMPLE_SH
-  half3 sh : TEXCOORD@R3@; // SH
+  half3 sh : TEXCOORD@R2@; // SH
   #endif
-  UNITY_FOG_COORDS(@R4@)
-  UNITY_SHADOW_COORDS(@R5@)
+  UNITY_FOG_COORDS(@R3@)
+  UNITY_SHADOW_COORDS(@R4@)
   #if SHADER_TARGET >= 30
-  float4 lmap : TEXCOORD@R6@;
+  float4 lmap : TEXCOORD@R5@;
   #endif
   UNITY_VERTEX_INPUT_INSTANCE_ID
   UNITY_VERTEX_OUTPUT_STEREO
@@ -59,14 +57,13 @@ struct v2f_surf {
 #ifdef LIGHTMAP_ON
 // half-precision fragment shader registers:
 #ifdef UNITY_HALF_PRECISION_FRAGMENT_SHADER_REGISTERS
-#define FOG_COMBINED_WITH_TSPACE
+#define FOG_COMBINED_WITH_WORLD_POS
 struct v2f_surf {
   UNITY_POSITION(pos);
-@PACKS@  float4 tSpace0 : TEXCOORD@R0@;
-  float4 tSpace1 : TEXCOORD@R1@;
-  float4 tSpace2 : TEXCOORD@R2@;
-  float4 lmap : TEXCOORD@R3@;
-  UNITY_LIGHTING_COORDS(@R4@,@R5@)
+@PACKS@  float3 worldNormal : TEXCOORD@R0@;
+  float4 worldPos : TEXCOORD@R1@;
+  float4 lmap : TEXCOORD@R2@;
+  UNITY_LIGHTING_COORDS(@R3@,@R4@)
   UNITY_VERTEX_INPUT_INSTANCE_ID
   UNITY_VERTEX_OUTPUT_STEREO
 };
@@ -75,12 +72,16 @@ struct v2f_surf {
 #ifndef UNITY_HALF_PRECISION_FRAGMENT_SHADER_REGISTERS
 struct v2f_surf {
   UNITY_POSITION(pos);
-@PACKS@  float4 tSpace0 : TEXCOORD@R0@;
-  float4 tSpace1 : TEXCOORD@R1@;
-  float4 tSpace2 : TEXCOORD@R2@;
-  float4 lmap : TEXCOORD@R3@;
-  UNITY_FOG_COORDS(@R4@)
-  UNITY_SHADOW_COORDS(@R5@)
+@PACKS@  float3 worldNormal : TEXCOORD@R0@;
+  float3 worldPos : TEXCOORD@R1@;
+  float4 lmap : TEXCOORD@R2@;
+  UNITY_FOG_COORDS(@R3@)
+  UNITY_SHADOW_COORDS(@R4@)
+  #ifdef DIRLIGHTMAP_COMBINED
+  float3 tSpace0 : TEXCOORD@R5@;
+  float3 tSpace1 : TEXCOORD@R6@;
+  float3 tSpace2 : TEXCOORD@R7@;
+  #endif
   UNITY_VERTEX_INPUT_INSTANCE_ID
   UNITY_VERTEX_OUTPUT_STEREO
 };
@@ -97,12 +98,18 @@ v2f_surf vert_surf (appdata_full v) {
   o.pos = UnityObjectToClipPos(v.vertex);
 @XFORM@  float3 worldPos = mul(unity_ObjectToWorld, v.vertex).xyz;
   float3 worldNormal = UnityObjectToWorldNormal(v.normal);
+  #if defined(LIGHTMAP_ON) && defined(DIRLIGHTMAP_COMBINED)
   fixed3 worldTangent = UnityObjectToWorldDir(v.tangent.xyz);
   fixed tangentSign = v.tangent.w * unity_WorldTransformParams.w;
   fixed3 worldBinormal = cross(worldNormal, worldTangent) * tangentSign;
+  #endif
+  #if defined(LIGHTMAP_ON) && defined(DIRLIGHTMAP_COMBINED) && !defined(UNITY_HALF_PRECISION_FRAGMENT_SHADER_REGISTERS)
   o.tSpace0 = float4(worldTangent.x, worldBinormal.x, worldNormal.x, worldPos.x);
   o.tSpace1 = float4(worldTangent.y, worldBinormal.y, worldNormal.y, worldPos.y);
   o.tSpace2 = float4(worldTangent.z, worldBinormal.z, worldNormal.z, worldPos.z);
+  #endif
+  o.worldPos.xyz = worldPos;
+  o.worldNormal = worldNormal;
   #ifdef DYNAMICLIGHTMAP_ON
   o.lmap.zw = v.texcoord2.xy * unity_DynamicLightmapST.xy + unity_DynamicLightmapST.zw;
   #endif
@@ -149,13 +156,8 @@ fixed4 frag_surf (v2f_surf IN) : SV_Target {
   #else
     UNITY_EXTRACT_FOG(IN);
   #endif
-  #ifdef FOG_COMBINED_WITH_TSPACE
-    UNITY_RECONSTRUCT_TBN(IN);
-  #else
-    UNITY_EXTRACT_TBN(IN);
-  #endif
   UNITY_INITIALIZE_OUTPUT(Input,surfIN);
-@UVINIT@@SURFIN@  float3 worldPos = float3(IN.tSpace0.w, IN.tSpace1.w, IN.tSpace2.w);
+@UVINIT@@SURFIN@  float3 worldPos = IN.worldPos.xyz;
   #ifndef USING_DIRECTIONAL_LIGHT
     fixed3 lightDir = normalize(UnityWorldSpaceLightDir(worldPos));
   #else
@@ -163,16 +165,17 @@ fixed4 frag_surf (v2f_surf IN) : SV_Target {
   #endif
   float3 worldViewDir = normalize(UnityWorldSpaceViewDir(worldPos));
   #ifdef UNITY_COMPILER_HLSL
-  @SO@ o = (@SO@)0;
+  SurfaceOutputStandard o = (SurfaceOutputStandard)0;
   #else
-  @SO@ o;
+  SurfaceOutputStandard o;
   #endif
   o.Albedo = 0.0;
   o.Emission = 0.0;
   o.Alpha = 0.0;
   o.Occlusion = 1.0;
   fixed3 normalWorldVertex = fixed3(0,0,1);
-  o.Normal = fixed3(0,0,1);
+  o.Normal = IN.worldNormal;
+  normalWorldVertex = IN.worldNormal;
 
   // call surface function
   @SURF@ (surfIN, o);
@@ -180,12 +183,6 @@ fixed4 frag_surf (v2f_surf IN) : SV_Target {
   // compute lighting & shadowing factor
   UNITY_LIGHT_ATTENUATION(atten, IN, worldPos)
   fixed4 c = 0;
-  float3 worldN;
-  worldN.x = dot(_unity_tbn_0, o.Normal);
-  worldN.y = dot(_unity_tbn_1, o.Normal);
-  worldN.z = dot(_unity_tbn_2, o.Normal);
-  worldN = normalize(worldN);
-  o.Normal = worldN;
 
   // Setup lighting environment
   UnityGI gi;
@@ -223,10 +220,10 @@ fixed4 frag_surf (v2f_surf IN) : SV_Target {
     giInput.boxMin[1] = unity_SpecCube1_BoxMin;
     giInput.probePosition[1] = unity_SpecCube1_ProbePosition;
   #endif
-  Lighting@LM@_GI(o, giInput, gi);
+  LightingStandard_GI(o, giInput, gi);
 
   // realtime lighting: call lighting function
-  c += Lighting@LM@ (o, worldViewDir, gi);
+  c += LightingStandard (o, worldViewDir, gi);
 @EMISSION@  UNITY_APPLY_FOG(_unity_fogCoord, c); // apply fog
   UNITY_OPAQUE_ALPHA(c.a);
   return c;

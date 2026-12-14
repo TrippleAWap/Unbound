@@ -105,9 +105,9 @@ void frag_surf (v2f_surf IN,
   #endif
   float3 worldViewDir = normalize(UnityWorldSpaceViewDir(worldPos));
   #ifdef UNITY_COMPILER_HLSL
-  @SO@ o = (@SO@)0;
+  SurfaceOutputStandard o = (SurfaceOutputStandard)0;
   #else
-  @SO@ o;
+  SurfaceOutputStandard o;
   #endif
   o.Albedo = 0.0;
   o.Emission = 0.0;
@@ -158,10 +158,10 @@ fixed3 originalNormal = o.Normal;
     giInput.boxMin[1] = unity_SpecCube1_BoxMin;
     giInput.probePosition[1] = unity_SpecCube1_ProbePosition;
   #endif
-  Lighting@LM@_GI(o, giInput, gi);
+  LightingStandard_GI(o, giInput, gi);
 
   // call lighting function to output g-buffer
-  outEmission = Lighting@LM@_Deferred (o, worldViewDir, gi, outGBuffer0, outGBuffer1, outGBuffer2);
+  outEmission = LightingStandard_Deferred (o, worldViewDir, gi, outGBuffer0, outGBuffer1, outGBuffer2);
   #if defined(SHADOWS_SHADOWMASK) && (UNITY_ALLOWED_MRT_COUNT > 4)
     outShadowMask = UnityGetRawBakedOcclusions (IN.lmap.xy, worldPos);
   #endif

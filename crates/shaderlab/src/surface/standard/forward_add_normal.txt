@@ -76,9 +76,9 @@ fixed4 frag_surf (v2f_surf IN) : SV_Target {
   #endif
   float3 worldViewDir = normalize(UnityWorldSpaceViewDir(worldPos));
   #ifdef UNITY_COMPILER_HLSL
-  @SO@ o = (@SO@)0;
+  SurfaceOutputStandard o = (SurfaceOutputStandard)0;
   #else
-  @SO@ o;
+  SurfaceOutputStandard o;
   #endif
   o.Albedo = 0.0;
   o.Emission = 0.0;
@@ -106,7 +106,7 @@ fixed4 frag_surf (v2f_surf IN) : SV_Target {
   gi.light.color = _LightColor0.rgb;
   gi.light.dir = lightDir;
   gi.light.color *= atten;
-  c += Lighting@LM@ (o, worldViewDir, gi);
+  c += LightingStandard (o, worldViewDir, gi);
   c.a = 0.0;
   UNITY_APPLY_FOG(_unity_fogCoord, c); // apply fog
   UNITY_OPAQUE_ALPHA(c.a);

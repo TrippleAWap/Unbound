@@ -5,7 +5,10 @@ usage: python extract.py <fixture.generated.shader> <out dir> [suffix]
 
 Each pass's first variant body (from '#include "UnityCG.cginc"' to the fragment shader's closing
 brace) becomes <pass><suffix>.txt with the shader-specific parts replaced by the @...@
-placeholders surface.rs fills in.
+placeholders surface.rs fills in. Templates are per lighting model (one out dir each).
+
+  standard: ref-surfaceaddshadow (base set + shadow_caster), ref-surfacenormal (suffix _normal)
+  lambert:  ref-surfacelambert
 """
 import re
 import sys
@@ -75,11 +78,10 @@ def template(name, text, uvs, all_uvs):
                   lambda m: m.group(1) + '(' + ','.join(reg(r) for r in m.group(2).split(',')) + ')', text)
 
     text = text.replace('  surf (surfIN, o);\n', '  @SURF@ (surfIN, o);\n')
-    text = text.replace('SurfaceOutputStandard', '@SO@').replace('LightingStandard', 'Lighting@LM@')
-    emission = '  c.rgb += o.Emission;\n'
-    lit = '  c += Lighting@LM@ (o, worldViewDir, gi);\n'
     if name == 'forward_base':
-        text = text.replace(lit + emission, lit + '@EMISSION@') if emission in text else text.replace(lit, lit + '@EMISSION@')
+        text = text.replace('  c.rgb += o.Emission;\n', '')
+        text, n = re.subn(r'(\n  c \+= Lighting\w* \(.*\);\n)', r'\1@EMISSION@', text)
+        assert n == 1, 'no lighting call'
     for t in all_uvs:
         assert t not in text, ('unreplaced texcoord', t)
     assert re.search(r'pack\d', text) is None, 'unreplaced pack'

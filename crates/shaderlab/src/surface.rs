@@ -1,25 +1,41 @@
 //! Surface shader expansion: turns a `CGPROGRAM` block with `#pragma surface` into the
 //! vertex/fragment passes Unity 2022.3's surface shader generator writes, text for text, so the
-//! result compiles to Unity's exact bytecode. Reference: Unity's own expansion of
-//! tools/unity-ref/template/Assets/RefShaders/RefSurface.shader
-//! (fixtures/unity-ref/shaders/ref-surface.generated.shader); the pass bodies in `surface/*.txt`
-//! are that output with the shader-specific parts replaced by `@...@` placeholders.
+//! result compiles to Unity's exact bytecode. References: Unity's own expansion of the
+//! tools/unity-ref/template/Assets/RefShaders/RefSurface*.shader shaders
+//! (fixtures/unity-ref/shaders/ref-surface*.generated.shader). The pass bodies in
+//! `surface/<model>/*.txt` are that output with the shader-specific parts replaced by `@...@`
+//! placeholders, extracted by tools/surface-templates/extract.py.
 //!
-//! Supported so far: Standard lighting with `fullforwardshadows` (and optionally `addshadow`),
-//! an optional `#pragma target`, `Input` members `uv_<Texture>`, and a straight-line `surf`
-//! writing any output but Occlusion. Anything else is refused, never guessed. The templates are
-//! extracted by tools/surface-templates/extract.py.
+//! Supported so far: Standard lighting (optionally `addshadow`, per-pixel normal) and Lambert
+//! lighting (no Emission/Normal), `fullforwardshadows` or not, an optional `#pragma target`,
+//! `Input` members `uv_<Texture>`, and a straight-line `surf` writing any output but
+//! Occlusion. Anything else is refused, never guessed.
 
-const FORWARD_BASE: &str = include_str!("surface/forward_base.txt");
-const FORWARD_ADD: &str = include_str!("surface/forward_add.txt");
-const DEFERRED: &str = include_str!("surface/deferred.txt");
-const META: &str = include_str!("surface/meta.txt");
-const SHADOW_CASTER: &str = include_str!("surface/shadow_caster.txt");
-// Variants for a `surf` writing `o.Normal` (tangent-space normal, tSpace interpolators).
-const FORWARD_BASE_NORMAL: &str = include_str!("surface/forward_base_normal.txt");
-const FORWARD_ADD_NORMAL: &str = include_str!("surface/forward_add_normal.txt");
-const DEFERRED_NORMAL: &str = include_str!("surface/deferred_normal.txt");
-const META_NORMAL: &str = include_str!("surface/meta_normal.txt");
+/// Pass body template (`surface/<model>/<pass>[_normal].txt`) for a lighting model, with or
+/// without a per-pixel normal; None where no Unity fixture shows the generated code yet.
+fn template(lighting: &str, pass: &str, normal: bool) -> Option<&'static str> {
+    macro_rules! t {
+        ($dir:literal, $file:literal) => {
+            include_str!(concat!("surface/", $dir, "/", $file, ".txt"))
+        };
+    }
+    Some(match (lighting, pass, normal) {
+        ("Standard", "forward_base", false) => t!("standard", "forward_base"),
+        ("Standard", "forward_add", false) => t!("standard", "forward_add"),
+        ("Standard", "deferred", false) => t!("standard", "deferred"),
+        ("Standard", "shadow_caster", false) => t!("standard", "shadow_caster"),
+        ("Standard", "meta", false) => t!("standard", "meta"),
+        ("Standard", "forward_base", true) => t!("standard", "forward_base_normal"),
+        ("Standard", "forward_add", true) => t!("standard", "forward_add_normal"),
+        ("Standard", "deferred", true) => t!("standard", "deferred_normal"),
+        ("Standard", "meta", true) => t!("standard", "meta_normal"),
+        ("Lambert", "forward_base", false) => t!("lambert", "forward_base"),
+        ("Lambert", "forward_add", false) => t!("lambert", "forward_add"),
+        ("Lambert", "deferred", false) => t!("lambert", "deferred"),
+        ("Lambert", "meta", false) => t!("lambert", "meta"),
+        _ => return None,
+    })
+}
 
 use std::collections::{HashMap, HashSet};
 
@@ -74,6 +90,8 @@ struct Surface {
     normal: bool,
     /// `addshadow`: generate a shadow caster pass.
     add_shadow: bool,
+    /// `fullforwardshadows`: forward add lights get shadows (`multi_compile_fwdadd_fullshadows`).
+    full_forward_shadows: bool,
 }
 
 fn parse_surface(body: &str) -> Result<Surface, String> {
@@ -97,7 +115,7 @@ fn parse_surface(body: &str) -> Result<Surface, String> {
     let [func, lighting, options @ ..] = d.as_slice() else {
         return Err("#pragma surface needs a function and a lighting model".into());
     };
-    if lighting != "Standard" {
+    if !matches!(lighting.as_str(), "Standard" | "Lambert") {
         return Err(format!(
             "surface lighting model {lighting} not supported yet"
         ));
@@ -110,9 +128,6 @@ fn parse_surface(body: &str) -> Result<Surface, String> {
             "addshadow" => add_shadow = true,
             _ => return Err(format!("#pragma surface option {o} not supported yet")),
         }
-    }
-    if !full_forward_shadows {
-        return Err("#pragma surface without fullforwardshadows not supported yet".into());
     }
 
     // `struct Input { ... };`
@@ -158,8 +173,8 @@ fn parse_surface(body: &str) -> Result<Surface, String> {
         return Err("surface function writing o.Occlusion not supported yet".into());
     }
     let normal = field_uvs.contains_key("Normal");
-    if normal && add_shadow {
-        return Err("addshadow with a per-pixel normal not supported yet".into());
+    if lighting == "Lambert" && field_uvs.keys().any(|f| f == "Emission" || f == "Normal") {
+        return Err("Lambert surface writing Emission or Normal not supported yet".into());
     }
     Ok(Surface {
         func: func.clone(),
@@ -170,6 +185,7 @@ fn parse_surface(body: &str) -> Result<Surface, String> {
         normal,
         field_uvs,
         add_shadow,
+        full_forward_shadows,
     })
 }
 
@@ -288,7 +304,10 @@ fn analysis(s: &Surface, reads_normal: bool, uvs: &[&String]) -> String {
         ("needs view direction", false),
         ("needs world space view direction", false),
         ("needs world space position for lighting", true),
-        ("needs world space view direction for lighting", true),
+        (
+            "needs world space view direction for lighting",
+            s.lighting == "Standard",
+        ),
         ("needs world space view direction for lightmaps", false),
         ("needs vertex color", false),
         ("needs VFACE", false),
@@ -311,8 +330,6 @@ fn fill(template: &str, s: &Surface, uvs: &[&String], snippet: &str, line: usize
         .replace("@LINE@", &line.to_string())
         .replace("@SNIPPET@", snippet)
         .replace("@SURF@", &s.func)
-        .replace("@SO@", &format!("SurfaceOutput{}", s.lighting))
-        .replace("@LM@", &s.lighting)
         .replace(
             "@EMISSION@",
             if s.emission {
@@ -372,9 +389,8 @@ struct PassSpec {
     light_mode: &'static str,
     state: &'static str,
     pragmas: &'static str,
+    /// Template name, see [`template`].
     template: &'static str,
-    /// Template for a `surf` writing `o.Normal`, where one exists.
-    template_normal: Option<&'static str>,
     /// Without a per-pixel normal, the pass reads the interpolated world normal.
     reads_normal: bool,
     instancing_variant: bool,
@@ -388,8 +404,7 @@ const SHADOW_PASS: PassSpec = PassSpec {
     light_mode: "ShadowCaster",
     state: "\t\tZWrite On ZTest LEqual\n",
     pragmas: "#pragma multi_compile_instancing\n#pragma skip_variants FOG_LINEAR FOG_EXP FOG_EXP2\n#pragma multi_compile_shadowcaster\n",
-    template: SHADOW_CASTER,
-    template_normal: None,
+    template: "shadow_caster",
     reads_normal: false,
     instancing_variant: true,
     // Opaque: no alpha test, so no output matters.
@@ -404,8 +419,7 @@ const PASSES: [PassSpec; 4] = [
         light_mode: "ForwardBase",
         state: "",
         pragmas: "#pragma multi_compile_instancing\n#pragma multi_compile_fog\n#pragma multi_compile_fwdbase\n",
-        template: FORWARD_BASE,
-        template_normal: Some(FORWARD_BASE_NORMAL),
+        template: "forward_base",
         reads_normal: false,
         instancing_variant: true,
         fields: None,
@@ -416,8 +430,7 @@ const PASSES: [PassSpec; 4] = [
         light_mode: "ForwardAdd",
         state: "\t\tZWrite Off Blend One One\n",
         pragmas: "#pragma multi_compile_instancing\n#pragma multi_compile_fog\n#pragma skip_variants INSTANCING_ON\n#pragma multi_compile_fwdadd_fullshadows\n",
-        template: FORWARD_ADD,
-        template_normal: Some(FORWARD_ADD_NORMAL),
+        template: "forward_add",
         reads_normal: false,
         instancing_variant: false,
         fields: None,
@@ -428,8 +441,7 @@ const PASSES: [PassSpec; 4] = [
         light_mode: "Deferred",
         state: "",
         pragmas: "#pragma multi_compile_instancing\n#pragma exclude_renderers nomrt\n#pragma skip_variants FOG_LINEAR FOG_EXP FOG_EXP2\n#pragma multi_compile_prepassfinal\n",
-        template: DEFERRED,
-        template_normal: Some(DEFERRED_NORMAL),
+        template: "deferred",
         reads_normal: true,
         instancing_variant: true,
         fields: None,
@@ -440,8 +452,7 @@ const PASSES: [PassSpec; 4] = [
         light_mode: "Meta",
         state: "\t\tCull Off\n",
         pragmas: "#pragma multi_compile_instancing\n#pragma skip_variants FOG_LINEAR FOG_EXP FOG_EXP2\n#pragma shader_feature EDITOR_VISUALIZATION\n\n",
-        template: META,
-        template_normal: Some(META_NORMAL),
+        template: "meta",
         reads_normal: false,
         instancing_variant: true,
         fields: Some(&["Albedo", "Emission"]),
@@ -471,7 +482,11 @@ fn generate(body: &str, cg_line: usize, end_line: usize) -> Result<String, Strin
                 .as_ref()
                 .map(|t| format!("#pragma target {t}\n"))
                 .unwrap_or_default(),
-            p.pragmas
+            if s.full_forward_shadows {
+                p.pragmas.to_string()
+            } else {
+                p.pragmas.replace("fwdadd_fullshadows", "fwdadd")
+            }
         ));
         g.push_str(
             "#include \"HLSLSupport.cginc\"\n#define UNITY_INSTANCED_LOD_FADE\n#define UNITY_INSTANCED_SH\n#define UNITY_INSTANCED_LIGHTMAPSTS\n#define UNITY_INSTANCED_RENDERER_BOUNDS\n#include \"UnityShaderVariables.cginc\"\n#include \"UnityShaderUtilities.cginc\"\n",
@@ -490,12 +505,18 @@ fn generate(body: &str, cg_line: usize, end_line: usize) -> Result<String, Strin
                 "!defined(INSTANCING_ON)",
             )]
         };
-        let template = if s.normal {
-            p.template_normal
-                .ok_or_else(|| format!("{} with a per-pixel normal not supported yet", p.comment))?
-        } else {
-            p.template
-        };
+        let template = template(&s.lighting, p.template, s.normal).ok_or_else(|| {
+            format!(
+                "{} for {} lighting{} not supported yet",
+                p.comment,
+                s.lighting,
+                if s.normal {
+                    " with a per-pixel normal"
+                } else {
+                    ""
+                }
+            )
+        })?;
         let uvs: Vec<&String> = s
             .uvs
             .iter()
