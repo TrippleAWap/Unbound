@@ -59,16 +59,16 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
 ### Phase 0: Scaffold (done)
 - Workspace, crates, plan, dev rules, resource limits. **Exit:** `cargo check` passes.
 
-### Phase 1: Vertical slice, "does VRChat load our bundle?" (the existential risk first)
+### Phase 1: Vertical slice, "does VRChat load our bundle?" (done 2026-12-14)
 - `unity-format`: minimal reader + writer (UnityFS LZ4HC, SerializedFile, built-in type trees
   from public dumps).
 - Type-tree generator for MonoBehaviours from the user's local VRChat SDK DLLs (Cecil-style,
   following Unity's serialization rules).
-- Objects: GameObject, Transform, MeshFilter/MeshRenderer (cube), Material pointing at a
-  built-in shader by PPtr into `unity_builtin_extra` (no shader compiling yet),
-  `VRCAvatarDescriptor`, generic rig.
-- **Exit:** the bundle loads in the VRChat PC client via the local test path. If it's rejected,
-  stop and reassess the project before anything else.
+- Objects: GameObject, Transform, MeshFilter/MeshRenderer (cube), an in-bundle Material with
+  no shader (VRChat's `unity_builtin_extra` lacks Default-Material and Standard, so built-in
+  shaders can't be referenced; see docs/typetrees.md), `VRCAvatarDescriptor`, generic rig.
+- **Exit (met):** `slice-exact` loads in the VRChat PC client. Its type trees, type hashes,
+  script IDs and CAB name match a Unity-built reference exactly.
 
 ### Phase 2: Import + basic writer
 - `import`: glTF/glb + VRM, FBX via ufbx (match Unity's ModelImporter: scale, axes, blendshape
