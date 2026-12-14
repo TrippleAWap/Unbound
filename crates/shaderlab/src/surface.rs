@@ -31,6 +31,13 @@ fn template(lighting: &str, pass: &str, mode: &str) -> Option<&'static str> {
         ("Standard", "forward_add", "_normal") => t!("standard", "forward_add_normal"),
         ("Standard", "deferred", "_normal") => t!("standard", "deferred_normal"),
         ("Standard", "meta", "_normal") => t!("standard", "meta_normal"),
+        ("Standard", "forward_base", "_cutout") => t!("standard", "forward_base_cutout"),
+        ("Standard", "forward_add", "_cutout") => t!("standard", "forward_add_cutout"),
+        ("Standard", "deferred", "_cutout") => t!("standard", "deferred_cutout"),
+        ("Standard", "shadow_caster", "_cutout") => t!("standard", "shadow_caster_cutout"),
+        ("Standard", "meta", "_cutout") => t!("standard", "meta_cutout"),
+        // Same body as without a normal (Ref/SurfaceNormalShadow).
+        ("Standard", "shadow_caster", "_normal") => t!("standard", "shadow_caster"),
         ("Standard", "forward_base", "_alpha") => t!("standard", "forward_base_alpha"),
         ("Standard", "forward_add", "_alpha") => t!("standard", "forward_add_alpha"),
         ("Standard", "meta", "_alpha") => t!("standard", "meta"),
@@ -101,6 +108,8 @@ struct Surface {
     full_forward_shadows: bool,
     /// `alpha:fade`: blended forward passes only.
     alpha: bool,
+    /// `alphatest:<property>`: every pass clips at that cutoff and reads Alpha.
+    cutoff: Option<String>,
 }
 
 fn parse_surface(body: &str) -> Result<Surface, String> {
@@ -131,12 +140,14 @@ fn parse_surface(body: &str) -> Result<Surface, String> {
     }
     let mut add_shadow = false;
     let mut alpha = false;
+    let mut cutoff = None;
     let mut full_forward_shadows = false;
     for o in options {
         match o.as_str() {
             "fullforwardshadows" => full_forward_shadows = true,
             "addshadow" => add_shadow = true,
             "alpha:fade" => alpha = true,
+            o if o.starts_with("alphatest:") => cutoff = Some(o["alphatest:".len()..].to_string()),
             _ => return Err(format!("#pragma surface option {o} not supported yet")),
         }
     }
@@ -198,6 +209,7 @@ fn parse_surface(body: &str) -> Result<Surface, String> {
         add_shadow,
         full_forward_shadows,
         alpha,
+        cutoff,
     })
 }
 
@@ -375,15 +387,22 @@ fn fill(
     // Two float2 texcoords per float4 interpolator, in Input order.
     let packs: Vec<&[&String]> = uvs.chunks(2).collect();
     let swizzle = |i: usize| if i.is_multiple_of(2) { "xy" } else { "zw" };
-    let mut pack_lines = String::new();
-    for (i, p) in packs.iter().enumerate() {
-        let names: Vec<&str> = p.iter().map(|s| s.as_str()).collect();
-        pack_lines.push_str(&format!(
-            "  float{} pack{i} : TEXCOORD{i}; // {}\n",
-            2 * p.len(),
-            names.join(" ")
-        ));
-    }
+    // `@PACKS@` from TEXCOORD0, `@PACKS1@` from TEXCOORD1 (shadow caster).
+    let pack_lines = |base: usize| -> String {
+        packs
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let names: Vec<&str> = p.iter().map(|s| s.as_str()).collect();
+                format!(
+                    "  float{} pack{i} : TEXCOORD{}; // {}\n",
+                    2 * p.len(),
+                    base + i,
+                    names.join(" ")
+                )
+            })
+            .collect()
+    };
     let (mut st, mut xform, mut surfin) = (String::new(), String::new(), String::new());
     for (i, tex) in uvs.iter().enumerate() {
         st.push_str(&format!("float4 {tex}_ST;\n"));
@@ -404,7 +423,9 @@ fn fill(
         .map(|tex| format!("  surfIN.uv{tex}.x = 1.0;\n"))
         .collect();
     t = t
-        .replace("@PACKS@", &pack_lines)
+        .replace("@PACKS@", &pack_lines(0))
+        .replace("@PACKS1@", &pack_lines(1))
+        .replace("@CUTOFF@", s.cutoff.as_deref().unwrap_or_default())
         .replace("@TEXST@", &st)
         .replace("@XFORM@", &xform)
         .replace("@SURFIN@", &surfin)
@@ -505,11 +526,16 @@ fn generate(body: &str, cg_line: usize, end_line: usize) -> Result<String, Strin
         g.push_str("\tZWrite Off ColorMask RGB\n");
     }
     g.push_str("\t\n\n");
-    let mode = match (s.normal, s.alpha) {
-        (false, false) => "",
-        (true, false) => "_normal",
-        (false, true) => "_alpha",
-        (true, true) => return Err("alpha:fade with a per-pixel normal not supported yet".into()),
+    let mode = match (s.normal, s.alpha, s.cutoff.is_some()) {
+        (false, false, false) => "",
+        (true, false, false) => "_normal",
+        (false, true, false) => "_alpha",
+        (false, false, true) => "_cutout",
+        _ => {
+            return Err(
+                "combining a per-pixel normal, alpha:fade and alphatest not supported yet".into(),
+            );
+        }
     };
     let mut passes: Vec<&PassSpec> = PASSES
         .iter()
@@ -522,6 +548,9 @@ fn generate(body: &str, cg_line: usize, end_line: usize) -> Result<String, Strin
         let (mut state, mut pragmas) = (p.state.to_string(), p.pragmas.to_string());
         if !s.full_forward_shadows {
             pragmas = pragmas.replace("fwdadd_fullshadows", "fwdadd");
+        }
+        if s.cutoff.is_some() && p.template.starts_with("forward") {
+            state.push_str("\t\tColorMask RGB\n");
         }
         if s.alpha {
             match p.template {
@@ -583,7 +612,9 @@ fn generate(body: &str, cg_line: usize, end_line: usize) -> Result<String, Strin
         // Whether this pass reads an Input member (texcoord texture name, or `color`).
         let reads = |member: &str| {
             s.field_uvs.iter().any(|(field, deps)| {
-                deps.contains(member) && p.fields.is_none_or(|f| f.contains(&field.as_str()))
+                deps.contains(member)
+                    && (p.fields.is_none_or(|f| f.contains(&field.as_str()))
+                        || (s.cutoff.is_some() && field == "Alpha"))
             })
         };
         let uvs: Vec<&String> = s.uvs.iter().filter(|uv| reads(uv)).collect();

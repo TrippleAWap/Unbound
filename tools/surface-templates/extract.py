@@ -8,8 +8,10 @@ brace) becomes <pass><suffix>.txt with the shader-specific parts replaced by the
 placeholders surface.rs fills in. Templates are per lighting model (one out dir each).
 
   standard: ref-surfacevertexcolor (base set; vertex color placeholders),
+            ref-surfacenormalshadow: its shadow caster equals the plain one,
             ref-surfaceaddshadow (shadow_caster), ref-surfacenormal (suffix _normal)
   standard: ref-surfacealpha (suffix _alpha; its meta.txt equals the plain one)
+  standard: ref-surfacecutout (suffix _cutout)
   lambert:  ref-surfacelambert
 """
 import re
@@ -54,7 +56,10 @@ def template(name, text, uvs, all_uvs):
 
     # Texcoord packing: two float2 per float4 pack, in Input order.
     packs = [uvs[i:i + 2] for i in range(0, len(uvs), 2)]
-    decl = ''.join('  float%d pack%d : TEXCOORD%d; // %s\n' % (2 * len(p), i, i, ' '.join(p))
+    # First pack register: 0, or 1 in a shadow caster (V2F_SHADOW_CASTER takes TEXCOORD0).
+    m = re.search(r'pack0 : TEXCOORD(\d+);', text)
+    base = int(m.group(1)) if m else 0
+    decl = ''.join('  float%d pack%d : TEXCOORD%d; // %s\n' % (2 * len(p), i, base + i, ' '.join(p))
                    for i, p in enumerate(packs))
     xform = ''.join('  o.pack%d.%s = TRANSFORM_TEX(v.texcoord, %s);\n' % (i // 2, 'zw' if i % 2 else 'xy', t)
                     for i, t in enumerate(uvs))
@@ -63,7 +68,7 @@ def template(name, text, uvs, all_uvs):
                      for i, t in enumerate(uvs))
     st = ''.join('float4 %s_ST;\n' % t for t in uvs)
     if uvs:
-        for old, new in [(decl, '@PACKS@'), (xform, '@XFORM@'), (assign, '@SURFIN@'), (st, '@TEXST@')]:
+        for old, new in [(decl, '@PACKS@' if base == 0 else '@PACKS%d@' % base), (xform, '@XFORM@'), (assign, '@SURFIN@'), (st, '@TEXST@')]:
             text = text.replace(old, new)
     # Every Input texcoord is initialised, used by this pass or not.
     if init:
@@ -75,7 +80,7 @@ def template(name, text, uvs, all_uvs):
         n = None
     reg = lambda r: '@R%d@' % (int(r) - n)
     if n is not None:
-        text = re.sub(r'TEXCOORD(\d+)', lambda m: 'TEXCOORD' + reg(m.group(1)) if int(m.group(1)) >= n else m.group(0), text)
+        text = re.sub(r'TEXCOORD(\d+)', lambda m: 'TEXCOORD' + reg(m.group(1)) if int(m.group(1)) >= n + base else m.group(0), text)
     text = text if n is None else re.sub(r'((?:UNITY_(?:LIGHTING|FOG|SHADOW)|DECLARE_LIGHT)_COORDS)\(([\d,]+)\)',
                   lambda m: m.group(1) + '(' + ','.join(reg(r) for r in m.group(2).split(',')) + ')', text)
 
@@ -84,6 +89,8 @@ def template(name, text, uvs, all_uvs):
                      ('  surfIN.color.x = 1.0;\n', '@COLORINIT@'), ('  surfIN.color = IN.color;\n', '@COLORIN@')]:
         text = text.replace(line, ph)
     text = text.replace('  surf (surfIN, o);\n', '  @SURF@ (surfIN, o);\n')
+    # alphatest:<property>
+    text = text.replace('fixed _Cutoff;\n', 'fixed @CUTOFF@;\n').replace('clip (o.Alpha - _Cutoff);', 'clip (o.Alpha - @CUTOFF@);')
     if name == 'forward_base':
         text = text.replace('  c.rgb += o.Emission;\n', '')
         text, n = re.subn(r'(\n  c \+= Lighting\w* \(.*\);\n)', r'\1@EMISSION@', text)

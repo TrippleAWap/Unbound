@@ -23,6 +23,8 @@ const CASES: &[(&str, &str)] = &[
     ("RefSurfaceAlpha", "ref-surfacealpha"),
     ("RefSurfaceOcclusion", "ref-surfaceocclusion"),
     ("RefSurfaceVertexColor", "ref-surfacevertexcolor"),
+    ("RefSurfaceNormalShadow", "ref-surfacenormalshadow"),
+    ("RefSurfaceCutout", "ref-surfacecutout"),
 ];
 
 #[test]
