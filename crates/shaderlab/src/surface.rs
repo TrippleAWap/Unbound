@@ -7,8 +7,9 @@
 //! placeholders, extracted by tools/surface-templates/extract.py.
 //!
 //! Supported so far: Standard lighting with at most one of a per-pixel normal, `alpha:fade`
-//! or `alphatest:<prop>`, plus `addshadow`, Emission/Occlusion writes, vertex color input and
-//! (plain mode only) `vertex:<f>`; Lambert lighting without Emission/Normal. Either
+//! or `alphatest:<prop>`, plus `addshadow`, Emission/Occlusion writes, and (plain mode only)
+//! `Input` vertex color, `worldPos`, `viewDir` and `vertex:<f>`; Lambert lighting without
+//! Emission/Normal. Either
 //! `fullforwardshadows` or not, an optional `#pragma target`, `Input` texcoords `uv_<Texture>`,
 //! and a straight-line `surf`. Anything else is refused, never guessed.
 

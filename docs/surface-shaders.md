@@ -17,8 +17,8 @@ code" output, written by `RefShaderDump.DumpAllSurface` / `RefCube.Build`).
   They are cut from those fixtures by `tools/surface-templates/extract.py` (its docstring lists
   which fixture gives which file). `<model>` is the lighting model (`standard`, `lambert`).
   `<mode>` is empty, `_normal` (`surf` writes `o.Normal`), `_alpha` (`alpha:fade`) or
-  `_cutout` (`alphatest:<prop>`). Vertex color uses `@COLOR…@` placeholders, only in the plain
-  Standard set.
+  `_cutout` (`alphatest:<prop>`). Non-texcoord `Input` members (vertex color, `worldPos`,
+  `viewDir`) use `@COLOR…@`/`@INPUT…@` placeholders, only in the plain Standard set.
   Placeholders:
 
   | Placeholder | Filled with |
@@ -32,7 +32,9 @@ code" output, written by `RefShaderDump.DumpAllSurface` / `RefCube.Build`).
   | `@EMISSION@` | `c.rgb += o.Emission;` when `surf` writes Emission (forward base only) |
   | `@PACKS1@` | as `@PACKS@`, from TEXCOORD1 (shadow caster; `V2F_SHADOW_CASTER` takes 0) |
   | `@CUTOFF@` | the `alphatest:` property |
-  | `@COLORDECL@`, `@COLORVERT@`, `@COLORINIT@`, `@COLORIN@` | vertex color interpolator, copy, init and unpack |
+  | `@COLORDECL@`, `@COLORVERT@` | vertex color interpolator and its copy in the vertex shader |
+  | `@INPUTINIT@` | `surfIN.<member>.x = 1.0;` for every non-texcoord `Input` member |
+  | `@INPUTIN@` | the members this pass reads: computed `viewDir` (per pass), then copies in declaration order |
 
 - **Pass list:** forward base, forward add, deferred, shadow caster (`addshadow` only), meta.
   `alpha:fade` drops deferred, adds `ZWrite Off ColorMask RGB` at subshader level and alpha
@@ -52,8 +54,10 @@ code" output, written by `RefShaderDump.DumpAllSurface` / `RefCube.Build`).
   in every pass (`_cutout` templates). **`vertex:<f>`** adds `<f> (v);` after
   `UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);` and a `// vertex modifier` analysis line.
 
-Not yet: `Input` `worldPos`/`viewDir`/screen position/`worldNormal`/`worldRefl` (fixture
-Ref/SurfaceWorldPos exists: they change the deferred and meta bodies), custom lighting models,
+A deferred pass reading `viewDir` loses the `DIRLIGHTMAP_OFF` guards around its view
+direction interpolator.
+
+Not yet: `Input` screen position/`worldNormal`/`worldRefl`/`facing`, custom lighting models,
 `vertex:` with an `Input` output, `finalcolor:`, `decal:`, combinations of the modes.
 
 ## Compile-side rules found with surface fixtures
