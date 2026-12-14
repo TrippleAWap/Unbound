@@ -44,6 +44,9 @@ pub struct SliceOptions {
     pub shader: Option<serde_json::Value>,
     /// Material color properties for [`SliceMaterial::InlineShader`].
     pub colors: Vec<(String, [f32; 4])>,
+    /// Keywords enabled on the material for [`SliceMaterial::InlineShader`] (the shader must
+    /// have been built with them so their `shader_feature` variants exist).
+    pub keywords: Vec<String>,
 }
 
 /// Material choices for the slice cube.
@@ -81,6 +84,7 @@ impl Default for SliceOptions {
             material: SliceMaterial::InlineNoShader,
             shader: None,
             colors: Vec::new(),
+            keywords: Vec::new(),
         }
     }
 }
@@ -256,6 +260,14 @@ pub fn build_slice(trees: &TypeTrees, opts: &SliceOptions) -> Result<Vec<u8>, St
             if opts.material == SliceMaterial::InlineShader {
                 // As Unity writes a new material (RefMaterial in the ref-unlit fixture).
                 e(mat.set("m_LightmapFlags", Value::UInt(4)))?;
+                // Unity stores enabled keywords byte-sorted (RefMaterial in ref-keywordsmix).
+                let mut keywords = opts.keywords.clone();
+                keywords.sort();
+                keywords.dedup();
+                e(mat.set(
+                    "m_ValidKeywords",
+                    Value::Array(keywords.into_iter().map(Value::String).collect()),
+                ))?;
                 let mut saved = mat
                     .get("m_SavedProperties")
                     .cloned()

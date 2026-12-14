@@ -2,16 +2,18 @@
 //!
 //! `build-slice <out.vrca> [--name NAME] [--no-test-marker] [--no-pipeline] [--no-descriptor]
 //! [--no-animator] [--material none|builtin-extra|inline-standard|inline-no-shader]
-//! [--shader <file.shader> --cg-includes <CGIncludes dir> [--color NAME=r,g,b,a]...]`
+//! [--shader <file.shader> --cg-includes <CGIncludes dir> [--color NAME=r,g,b,a]...
+//! [--keyword KEYWORD]...]`
 //!
-//! `--shader` compiles the shader into the bundle and puts it on the cube (Windows only).
+//! `--shader` compiles the shader into the bundle and puts it on the cube (Windows only);
+//! `--keyword` enables a keyword on the cube's material (and builds its variants).
 
 use std::path::{Path, PathBuf};
 
 use builder::slice::{SliceMaterial, SliceOptions, build_slice};
 use builder::typetrees::TypeTrees;
 
-const USAGE: &str = "usage: build-slice <out.vrca> [--name NAME] [--no-test-marker] [--no-pipeline] [--no-descriptor] [--no-animator] [--material none|builtin-extra|inline-standard|inline-no-shader] [--shader FILE --cg-includes DIR [--color NAME=r,g,b,a]...]";
+const USAGE: &str = "usage: build-slice <out.vrca> [--name NAME] [--no-test-marker] [--no-pipeline] [--no-descriptor] [--no-animator] [--material none|builtin-extra|inline-standard|inline-no-shader] [--shader FILE --cg-includes DIR [--color NAME=r,g,b,a]... [--keyword KEYWORD]...]";
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -50,12 +52,13 @@ fn main() {
                 let c: [f32; 4] = c.try_into().expect("--color needs 4 components");
                 opts.colors.push((name.to_string(), c));
             }
+            "--keyword" => opts.keywords.push(args.next().expect("--keyword value")),
             _ => panic!("unknown arg {a}\n{USAGE}"),
         }
     }
     if let Some(file) = shader_file {
         let includes = cg_includes.expect("--shader needs --cg-includes");
-        opts.shader = Some(compile_shader(&file, includes));
+        opts.shader = Some(compile_shader(&file, includes, &opts.keywords));
         opts.material = SliceMaterial::InlineShader;
     }
     let trees = TypeTrees::unity_2022_3_22f1();
@@ -65,7 +68,7 @@ fn main() {
 }
 
 #[cfg(windows)]
-fn compile_shader(file: &Path, cg_includes: PathBuf) -> serde_json::Value {
+fn compile_shader(file: &Path, cg_includes: PathBuf, keywords: &[String]) -> serde_json::Value {
     use builder::shader::{ShaderOptions, build_shader};
     let text = std::fs::read_to_string(file).expect("read shader");
     let opts = ShaderOptions {
@@ -75,7 +78,7 @@ fn compile_shader(file: &Path, cg_includes: PathBuf) -> serde_json::Value {
             linear: true,
         },
         source_dir: file.parent().unwrap_or(Path::new(".")).to_path_buf(),
-        material_keywords: vec![],
+        material_keywords: vec![keywords.to_vec()],
     };
     build_shader(&text, &opts)
         .unwrap_or_else(|e| panic!("{}: {e}", file.display()))
@@ -83,6 +86,6 @@ fn compile_shader(file: &Path, cg_includes: PathBuf) -> serde_json::Value {
 }
 
 #[cfg(not(windows))]
-fn compile_shader(_: &Path, _: PathBuf) -> serde_json::Value {
+fn compile_shader(_: &Path, _: PathBuf, _: &[String]) -> serde_json::Value {
     panic!("--shader needs Windows (d3dcompiler_47.dll)")
 }
