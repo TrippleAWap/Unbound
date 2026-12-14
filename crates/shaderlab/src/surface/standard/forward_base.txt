@@ -23,7 +23,7 @@ struct v2f_surf {
   UNITY_POSITION(pos);
 @PACKS@  float3 worldNormal : TEXCOORD@R0@;
   float4 worldPos : TEXCOORD@R1@;
-  #if UNITY_SHOULD_SAMPLE_SH
+@COLORDECL@  #if UNITY_SHOULD_SAMPLE_SH
   half3 sh : TEXCOORD@R2@; // SH
   #endif
   UNITY_LIGHTING_COORDS(@R3@,@R4@)
@@ -40,7 +40,7 @@ struct v2f_surf {
   UNITY_POSITION(pos);
 @PACKS@  float3 worldNormal : TEXCOORD@R0@;
   float3 worldPos : TEXCOORD@R1@;
-  #if UNITY_SHOULD_SAMPLE_SH
+@COLORDECL@  #if UNITY_SHOULD_SAMPLE_SH
   half3 sh : TEXCOORD@R2@; // SH
   #endif
   UNITY_FOG_COORDS(@R3@)
@@ -62,7 +62,7 @@ struct v2f_surf {
   UNITY_POSITION(pos);
 @PACKS@  float3 worldNormal : TEXCOORD@R0@;
   float4 worldPos : TEXCOORD@R1@;
-  float4 lmap : TEXCOORD@R2@;
+@COLORDECL@  float4 lmap : TEXCOORD@R2@;
   UNITY_LIGHTING_COORDS(@R3@,@R4@)
   UNITY_VERTEX_INPUT_INSTANCE_ID
   UNITY_VERTEX_OUTPUT_STEREO
@@ -74,7 +74,7 @@ struct v2f_surf {
   UNITY_POSITION(pos);
 @PACKS@  float3 worldNormal : TEXCOORD@R0@;
   float3 worldPos : TEXCOORD@R1@;
-  float4 lmap : TEXCOORD@R2@;
+@COLORDECL@  float4 lmap : TEXCOORD@R2@;
   UNITY_FOG_COORDS(@R3@)
   UNITY_SHADOW_COORDS(@R4@)
   #ifdef DIRLIGHTMAP_COMBINED
@@ -110,7 +110,7 @@ v2f_surf vert_surf (appdata_full v) {
   #endif
   o.worldPos.xyz = worldPos;
   o.worldNormal = worldNormal;
-  #ifdef DYNAMICLIGHTMAP_ON
+@COLORVERT@  #ifdef DYNAMICLIGHTMAP_ON
   o.lmap.zw = v.texcoord2.xy * unity_DynamicLightmapST.xy + unity_DynamicLightmapST.zw;
   #endif
   #ifdef LIGHTMAP_ON
@@ -157,14 +157,14 @@ fixed4 frag_surf (v2f_surf IN) : SV_Target {
     UNITY_EXTRACT_FOG(IN);
   #endif
   UNITY_INITIALIZE_OUTPUT(Input,surfIN);
-@UVINIT@@SURFIN@  float3 worldPos = IN.worldPos.xyz;
+@UVINIT@@COLORINIT@@SURFIN@  float3 worldPos = IN.worldPos.xyz;
   #ifndef USING_DIRECTIONAL_LIGHT
     fixed3 lightDir = normalize(UnityWorldSpaceLightDir(worldPos));
   #else
     fixed3 lightDir = _WorldSpaceLightPos0.xyz;
   #endif
   float3 worldViewDir = normalize(UnityWorldSpaceViewDir(worldPos));
-  #ifdef UNITY_COMPILER_HLSL
+@COLORIN@  #ifdef UNITY_COMPILER_HLSL
   SurfaceOutputStandard o = (SurfaceOutputStandard)0;
   #else
   SurfaceOutputStandard o;

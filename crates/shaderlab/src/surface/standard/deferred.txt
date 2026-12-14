@@ -17,7 +17,7 @@ struct v2f_surf {
   UNITY_POSITION(pos);
 @PACKS@  float3 worldNormal : TEXCOORD@R0@;
   float3 worldPos : TEXCOORD@R1@;
-#ifndef DIRLIGHTMAP_OFF
+@COLORDECL@#ifndef DIRLIGHTMAP_OFF
   float3 viewDir : TEXCOORD@R2@;
 #endif
   float4 lmap : TEXCOORD@R3@;
@@ -50,7 +50,7 @@ v2f_surf vert_surf (appdata_full v) {
   #ifndef DIRLIGHTMAP_OFF
   o.viewDir = viewDirForLight;
   #endif
-#ifdef DYNAMICLIGHTMAP_ON
+@COLORVERT@#ifdef DYNAMICLIGHTMAP_ON
   o.lmap.zw = v.texcoord2.xy * unity_DynamicLightmapST.xy + unity_DynamicLightmapST.zw;
 #else
   o.lmap.zw = 0;
@@ -97,14 +97,14 @@ void frag_surf (v2f_surf IN,
     UNITY_EXTRACT_FOG(IN);
   #endif
   UNITY_INITIALIZE_OUTPUT(Input,surfIN);
-@UVINIT@@SURFIN@  float3 worldPos = IN.worldPos.xyz;
+@UVINIT@@COLORINIT@@SURFIN@  float3 worldPos = IN.worldPos.xyz;
   #ifndef USING_DIRECTIONAL_LIGHT
     fixed3 lightDir = normalize(UnityWorldSpaceLightDir(worldPos));
   #else
     fixed3 lightDir = _WorldSpaceLightPos0.xyz;
   #endif
   float3 worldViewDir = normalize(UnityWorldSpaceViewDir(worldPos));
-  #ifdef UNITY_COMPILER_HLSL
+@COLORIN@  #ifdef UNITY_COMPILER_HLSL
   SurfaceOutputStandard o = (SurfaceOutputStandard)0;
   #else
   SurfaceOutputStandard o;

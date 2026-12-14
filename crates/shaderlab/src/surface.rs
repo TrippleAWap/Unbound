@@ -9,8 +9,8 @@
 //! Supported so far: Standard lighting (optionally `addshadow`, `alpha:fade` or a per-pixel
 //! normal, one at a time) and Lambert
 //! lighting (no Emission/Normal), `fullforwardshadows` or not, an optional `#pragma target`,
-//! `Input` members `uv_<Texture>`, and a straight-line `surf` writing any output but
-//! Occlusion. Anything else is refused, never guessed.
+//! `Input` members `uv_<Texture>`, and a straight-line `surf`. Anything else is refused, never
+//! guessed.
 
 /// Pass body template (`surface/<model>/<pass><mode>.txt`) for a lighting model and mode (`""`,
 /// `"_normal"`: per-pixel normal, `"_alpha"`: `alpha:fade`); None where no Unity fixture shows
@@ -87,6 +87,8 @@ struct Surface {
     target: Option<String>,
     /// `Input` members `uv<Texture>` (`uv_MainTex`: `_MainTex`), in declaration order.
     uvs: Vec<String>,
+    /// `Input` has `float4 color : COLOR` (vertex color).
+    color: bool,
     /// Texcoords each written output field depends on (`Albedo` → {`_MainTex`}).
     field_uvs: HashMap<String, HashSet<String>>,
     /// `surf` writes `o.Emission`.
@@ -146,11 +148,13 @@ fn parse_surface(body: &str) -> Result<Surface, String> {
     let open = input + body[input..].find('{').ok_or("struct Input without {")?;
     let close = open + body[open..].find('}').ok_or("struct Input without }")?;
     let mut uvs = Vec::new();
+    let mut color = false;
     for member in body[open + 1..close].split(';') {
         let words: Vec<&str> = member.split_whitespace().collect();
         match words.as_slice() {
             [] => {}
             ["float2", name] if name.starts_with("uv_") => uvs.push(name["uv".len()..].to_string()),
+            ["float4", "color", ":", "COLOR"] => color = true,
             _ => {
                 return Err(format!(
                     "Input member `{}` not supported yet",
@@ -178,9 +182,6 @@ fn parse_surface(body: &str) -> Result<Surface, String> {
             .ok_or("surface function without {")?;
     let close = matching_brace(body, open).ok_or("surface function without closing }")?;
     let field_uvs = field_uvs(&body[open + 1..close], in_param, out_param)?;
-    if field_uvs.contains_key("Occlusion") {
-        return Err("surface function writing o.Occlusion not supported yet".into());
-    }
     let normal = field_uvs.contains_key("Normal");
     if lighting == "Lambert" && field_uvs.keys().any(|f| f == "Emission" || f == "Normal") {
         return Err("Lambert surface writing Emission or Normal not supported yet".into());
@@ -190,6 +191,7 @@ fn parse_surface(body: &str) -> Result<Surface, String> {
         lighting: lighting.clone(),
         target,
         uvs,
+        color,
         emission: field_uvs.contains_key("Emission"),
         normal,
         field_uvs,
@@ -233,6 +235,7 @@ fn field_uvs(
     let mut locals: HashMap<String, HashSet<String>> = HashMap::new();
     let mut fields: HashMap<String, HashSet<String>> = HashMap::new();
     let uv_prefix = format!("{in_param}.uv");
+    let color = format!("{in_param}.color");
     for stmt in func_body
         .split(';')
         .map(str::trim)
@@ -263,6 +266,8 @@ fn field_uvs(
         for w in words(&stmt[eq + 1..]) {
             if let Some(uv) = w.strip_prefix(&uv_prefix) {
                 deps.insert(uv.split('.').next().unwrap_or(uv).to_string());
+            } else if w == color || w.starts_with(&format!("{color}.")) {
+                deps.insert("color".to_string());
             } else if let Some(d) = locals.get(w.split('.').next().unwrap_or(&w)) {
                 deps.extend(d.iter().cloned());
             }
@@ -300,13 +305,13 @@ fn snippet(body: &str) -> String {
 }
 
 /// The analysis summary Unity writes ahead of each variant.
-fn analysis(s: &Surface, reads_normal: bool, uvs: &[&String]) -> String {
+fn analysis(s: &Surface, reads_normal: bool, uvs: &[&String], color: bool) -> String {
     let yes = |b: bool| if b { "YES" } else { "no" };
     let mut a = String::from("// Surface shader code generated based on:\n");
     for (what, v) in [
         ("writes to per-pixel normal", s.normal),
         ("writes to emission", s.emission),
-        ("writes to occlusion", false),
+        ("writes to occlusion", s.field_uvs.contains_key("Occlusion")),
         ("needs world space reflection vector", false),
         ("needs world space normal vector", false),
         ("needs screen space position", false),
@@ -319,7 +324,7 @@ fn analysis(s: &Surface, reads_normal: bool, uvs: &[&String]) -> String {
             s.lighting == "Standard",
         ),
         ("needs world space view direction for lightmaps", false),
-        ("needs vertex color", false),
+        ("needs vertex color", color),
         ("needs VFACE", false),
         ("needs SV_IsFrontFace", false),
         ("passes tangent-to-world matrix to pixel shader", s.normal),
@@ -335,8 +340,27 @@ fn analysis(s: &Surface, reads_normal: bool, uvs: &[&String]) -> String {
 }
 
 /// Fills a pass body template; `uvs`: the texcoords this pass reads.
-fn fill(template: &str, s: &Surface, uvs: &[&String], snippet: &str, line: usize) -> String {
+fn fill(
+    template: &str,
+    s: &Surface,
+    uvs: &[&String],
+    color: bool,
+    snippet: &str,
+    line: usize,
+) -> String {
+    let used = |text: &'static str| if color { text } else { "" };
     let mut t = template
+        .replace("@COLORDECL@", used("  fixed4 color : COLOR0;\n"))
+        .replace("@COLORVERT@", used("  o.color = v.color;\n"))
+        .replace("@COLORIN@", used("  surfIN.color = IN.color;\n"))
+        .replace(
+            "@COLORINIT@",
+            if s.color {
+                "  surfIN.color.x = 1.0;\n"
+            } else {
+                ""
+            },
+        )
         .replace("@LINE@", &line.to_string())
         .replace("@SNIPPET@", snippet)
         .replace("@SURF@", &s.func)
@@ -556,22 +580,27 @@ fn generate(body: &str, cg_line: usize, end_line: usize) -> Result<String, Strin
                 p.comment, s.lighting
             )
         })?;
-        let uvs: Vec<&String> = s
-            .uvs
-            .iter()
-            .filter(|uv| {
-                s.field_uvs.iter().any(|(field, deps)| {
-                    deps.contains(*uv) && p.fields.is_none_or(|f| f.contains(&field.as_str()))
-                })
+        // Whether this pass reads an Input member (texcoord texture name, or `color`).
+        let reads = |member: &str| {
+            s.field_uvs.iter().any(|(field, deps)| {
+                deps.contains(member) && p.fields.is_none_or(|f| f.contains(&field.as_str()))
             })
-            .collect();
+        };
+        let uvs: Vec<&String> = s.uvs.iter().filter(|uv| reads(uv)).collect();
+        let color = s.color && reads("color");
+        if s.color && !template.contains("@COLORINIT@") {
+            return Err(format!(
+                "vertex color in the {} for {} lighting (mode {mode:?}) not supported yet",
+                p.comment, s.lighting
+            ));
+        }
         for (label, cond) in variants {
             g.push_str(&format!("// -------- variant for: {label}\n#if {cond}\n"));
-            g.push_str(&analysis(&s, p.reads_normal && !s.normal, &uvs));
+            g.push_str(&analysis(&s, p.reads_normal && !s.normal, &uvs, color));
             if s.alpha && p.template.starts_with("forward") {
                 g.push_str("#define _ALPHABLEND_ON 1\n");
             }
-            g.push_str(&fill(template, &s, &uvs, &snippet, cg_line - 2));
+            g.push_str(&fill(template, &s, &uvs, color, &snippet, cg_line - 2));
             g.push_str("\n\n#endif\n\n");
         }
         g.push_str("\nENDCG\n\n}\n\n");

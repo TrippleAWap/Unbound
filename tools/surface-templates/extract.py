@@ -7,7 +7,8 @@ Each pass's first variant body (from '#include "UnityCG.cginc"' to the fragment 
 brace) becomes <pass><suffix>.txt with the shader-specific parts replaced by the @...@
 placeholders surface.rs fills in. Templates are per lighting model (one out dir each).
 
-  standard: ref-surfaceaddshadow (base set + shadow_caster), ref-surfacenormal (suffix _normal)
+  standard: ref-surfacevertexcolor (base set; vertex color placeholders),
+            ref-surfaceaddshadow (shadow_caster), ref-surfacenormal (suffix _normal)
   standard: ref-surfacealpha (suffix _alpha; its meta.txt equals the plain one)
   lambert:  ref-surfacelambert
 """
@@ -78,6 +79,10 @@ def template(name, text, uvs, all_uvs):
     text = text if n is None else re.sub(r'((?:UNITY_(?:LIGHTING|FOG|SHADOW)|DECLARE_LIGHT)_COORDS)\(([\d,]+)\)',
                   lambda m: m.group(1) + '(' + ','.join(reg(r) for r in m.group(2).split(',')) + ')', text)
 
+    # Vertex color (`float4 color : COLOR` in Input).
+    for line, ph in [('  fixed4 color : COLOR0;\n', '@COLORDECL@'), ('  o.color = v.color;\n', '@COLORVERT@'),
+                     ('  surfIN.color.x = 1.0;\n', '@COLORINIT@'), ('  surfIN.color = IN.color;\n', '@COLORIN@')]:
+        text = text.replace(line, ph)
     text = text.replace('  surf (surfIN, o);\n', '  @SURF@ (surfIN, o);\n')
     if name == 'forward_base':
         text = text.replace('  c.rgb += o.Emission;\n', '')
