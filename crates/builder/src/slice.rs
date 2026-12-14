@@ -40,6 +40,10 @@ pub struct SliceOptions {
     pub animator: bool,
     /// The cube's material.
     pub material: SliceMaterial,
+    /// Shader asset JSON (class 48, see [`crate::json_value`]) for [`SliceMaterial::InlineShader`].
+    pub shader: Option<serde_json::Value>,
+    /// Material color properties for [`SliceMaterial::InlineShader`].
+    pub colors: Vec<(String, [f32; 4])>,
 }
 
 /// Material choices for the slice cube.
@@ -58,6 +62,9 @@ pub enum SliceMaterial {
     InlineStandard,
     /// Material inside the bundle with no shader (loads in VRChat).
     InlineNoShader,
+    /// Material inside the bundle using [`SliceOptions::shader`], a Shader built into the
+    /// bundle, with [`SliceOptions::colors`].
+    InlineShader,
 }
 
 impl Default for SliceOptions {
@@ -72,6 +79,8 @@ impl Default for SliceOptions {
             descriptor: true,
             animator: true,
             material: SliceMaterial::InlineNoShader,
+            shader: None,
+            colors: Vec::new(),
         }
     }
 }
@@ -219,17 +228,51 @@ pub fn build_slice(trees: &TypeTrees, opts: &SliceOptions) -> Result<Vec<u8>, St
         SliceMaterial::BuiltinExtra => {
             vec![b.external(builtin::BUILTIN_EXTRA, builtin::DEFAULT_MATERIAL)]
         }
-        SliceMaterial::InlineStandard | SliceMaterial::InlineNoShader => {
-            let shader = if opts.material == SliceMaterial::InlineStandard {
-                b.external(builtin::BUILTIN_EXTRA, builtin::STANDARD_SHADER)
-            } else {
-                pptr(0, 0)
+        SliceMaterial::InlineStandard
+        | SliceMaterial::InlineNoShader
+        | SliceMaterial::InlineShader => {
+            let shader = match opts.material {
+                SliceMaterial::InlineStandard => {
+                    b.external(builtin::BUILTIN_EXTRA, builtin::STANDARD_SHADER)
+                }
+                SliceMaterial::InlineShader => {
+                    let json = opts
+                        .shader
+                        .as_ref()
+                        .ok_or("InlineShader needs SliceOptions::shader")?;
+                    let tree = trees.class(class::SHADER).ok_or("no Shader type tree")?;
+                    let value = crate::json_value::value_from_json(tree, json)?;
+                    let id = b.alloc();
+                    b.add(id, class::SHADER, value);
+                    pptr(0, id)
+                }
+                _ => pptr(0, 0),
             };
             let mat_id = b.alloc();
             let mut mat = b.new_value(class::MATERIAL)?;
             e(mat.set("m_Name", Value::String("Default-Material".into())))?;
             e(mat.set("m_Shader", shader))?;
             e(mat.set("m_CustomRenderQueue", Value::Int(-1)))?;
+            if opts.material == SliceMaterial::InlineShader {
+                // As Unity writes a new material (RefMaterial in the ref-unlit fixture).
+                e(mat.set("m_LightmapFlags", Value::UInt(4)))?;
+                let mut saved = mat
+                    .get("m_SavedProperties")
+                    .cloned()
+                    .ok_or("Material without m_SavedProperties")?;
+                let colors = opts
+                    .colors
+                    .iter()
+                    .map(|(n, c)| {
+                        (
+                            Value::String(n.clone()),
+                            crate::assetbundle::floats(&["r", "g", "b", "a"], c),
+                        )
+                    })
+                    .collect();
+                e(saved.set("m_Colors", Value::Map(colors)))?;
+                e(mat.set("m_SavedProperties", saved))?;
+            }
             b.add(mat_id, class::MATERIAL, mat);
             vec![pptr(0, mat_id)]
         }

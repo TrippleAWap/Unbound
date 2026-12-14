@@ -1,16 +1,25 @@
 //! Writes the Phase 1 slice avatar.
 //!
-//! `build-slice <out.vrca> [--name NAME] [--no-test-marker] [--no-pipeline] [--no-descriptor] [--no-animator] [--material none|builtin-extra|inline-standard|inline-no-shader]`
+//! `build-slice <out.vrca> [--name NAME] [--no-test-marker] [--no-pipeline] [--no-descriptor]
+//! [--no-animator] [--material none|builtin-extra|inline-standard|inline-no-shader]
+//! [--shader <file.shader> --cg-includes <CGIncludes dir> [--color NAME=r,g,b,a]...]`
+//!
+//! `--shader` compiles the shader into the bundle and puts it on the cube (Windows only).
+
+use std::path::{Path, PathBuf};
 
 use builder::slice::{SliceMaterial, SliceOptions, build_slice};
 use builder::typetrees::TypeTrees;
 
+const USAGE: &str = "usage: build-slice <out.vrca> [--name NAME] [--no-test-marker] [--no-pipeline] [--no-descriptor] [--no-animator] [--material none|builtin-extra|inline-standard|inline-no-shader] [--shader FILE --cg-includes DIR [--color NAME=r,g,b,a]...]";
+
 fn main() {
     let mut args = std::env::args().skip(1);
-    let out = args
-        .next()
-        .expect("usage: build-slice <out.vrca> [--name NAME] [--no-test-marker] [--no-pipeline] [--no-descriptor] [--no-animator] [--material none|builtin-extra|inline-standard|inline-no-shader]");
+    let out = args.next().expect(USAGE);
+    assert!(!out.starts_with("--"), "{USAGE}");
     let mut opts = SliceOptions::default();
+    let mut shader_file = None;
+    let mut cg_includes = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--name" => opts.name = args.next().expect("--name value"),
@@ -27,11 +36,52 @@ fn main() {
                     m => panic!("unknown material {m}"),
                 }
             }
-            _ => panic!("unknown arg {a}"),
+            "--shader" => shader_file = Some(PathBuf::from(args.next().expect("--shader value"))),
+            "--cg-includes" => {
+                cg_includes = Some(PathBuf::from(args.next().expect("--cg-includes value")));
+            }
+            "--color" => {
+                let v = args.next().expect("--color NAME=r,g,b,a");
+                let (name, rgba) = v.split_once('=').expect("--color NAME=r,g,b,a");
+                let c: Vec<f32> = rgba
+                    .split(',')
+                    .map(|x| x.trim().parse().expect("--color component"))
+                    .collect();
+                let c: [f32; 4] = c.try_into().expect("--color needs 4 components");
+                opts.colors.push((name.to_string(), c));
+            }
+            _ => panic!("unknown arg {a}\n{USAGE}"),
         }
+    }
+    if let Some(file) = shader_file {
+        let includes = cg_includes.expect("--shader needs --cg-includes");
+        opts.shader = Some(compile_shader(&file, includes));
+        opts.material = SliceMaterial::InlineShader;
     }
     let trees = TypeTrees::unity_2022_3_22f1();
     let bytes = build_slice(&trees, &opts).unwrap_or_else(|e| panic!("build failed: {e}"));
     std::fs::write(&out, &bytes).expect("write");
     println!("wrote {out} ({} bytes)", bytes.len());
+}
+
+#[cfg(windows)]
+fn compile_shader(file: &Path, cg_includes: PathBuf) -> serde_json::Value {
+    use builder::shader::{ShaderOptions, build_shader};
+    let text = std::fs::read_to_string(file).expect("read shader");
+    let opts = ShaderOptions {
+        env: shader_compiler::unity::Environment {
+            cg_includes,
+            project_root: None,
+            linear: true,
+        },
+        source_dir: file.parent().unwrap_or(Path::new(".")).to_path_buf(),
+    };
+    build_shader(&text, &opts)
+        .unwrap_or_else(|e| panic!("{}: {e}", file.display()))
+        .json
+}
+
+#[cfg(not(windows))]
+fn compile_shader(_: &Path, _: PathBuf) -> serde_json::Value {
+    panic!("--shader needs Windows (d3dcompiler_47.dll)")
 }

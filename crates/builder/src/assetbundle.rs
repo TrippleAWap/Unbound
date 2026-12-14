@@ -18,6 +18,7 @@ pub mod class {
     pub const MESH_RENDERER: i32 = 23;
     pub const MESH_FILTER: i32 = 33;
     pub const MESH: i32 = 43;
+    pub const SHADER: i32 = 48;
     pub const ANIMATOR: i32 = 95;
     pub const MONO_BEHAVIOUR: i32 = 114;
     pub const MONO_SCRIPT: i32 = 115;
