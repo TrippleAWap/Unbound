@@ -1,0 +1,95 @@
+#include "UnityCG.cginc"
+#include "Lighting.cginc"
+#include "UnityPBSLighting.cginc"
+#include "AutoLight.cginc"
+
+#define INTERNAL_DATA
+#define WorldReflectionVector(data,normal) data.worldRefl
+#define WorldNormalVector(data,normal) normal
+
+// Original surface shader snippet:
+#line @LINE@ ""
+#ifdef DUMMY_PREPROCESSOR_TO_WORK_AROUND_HLSL_COMPILER_LINE_HANDLING
+#endif
+/* UNITY: Original start of shader */@SNIPPET@
+
+// vertex-to-fragment interpolation data
+struct v2f_surf {
+  UNITY_POSITION(pos);
+@PACKS@  float3 worldNormal : TEXCOORD@R0@;
+  float3 worldPos : TEXCOORD@R1@;
+  DECLARE_LIGHT_COORDS(@R2@)
+  UNITY_FOG_COORDS(@R3@)
+  UNITY_VERTEX_INPUT_INSTANCE_ID
+  UNITY_VERTEX_OUTPUT_STEREO
+};
+@TEXST@
+// vertex shader
+v2f_surf vert_surf (appdata_full v) {
+  UNITY_SETUP_INSTANCE_ID(v);
+  v2f_surf o;
+  UNITY_INITIALIZE_OUTPUT(v2f_surf,o);
+  UNITY_TRANSFER_INSTANCE_ID(v,o);
+  UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
+  o.pos = UnityObjectToClipPos(v.vertex);
+@XFORM@  float3 worldPos = mul(unity_ObjectToWorld, v.vertex).xyz;
+  float3 worldNormal = UnityObjectToWorldNormal(v.normal);
+  o.worldPos.xyz = worldPos;
+  o.worldNormal = worldNormal;
+
+  COMPUTE_LIGHT_COORDS(o); // pass light cookie coordinates to pixel shader
+  UNITY_TRANSFER_FOG(o,o.pos); // pass fog coordinates to pixel shader
+  return o;
+}
+
+// fragment shader
+fixed4 frag_surf (v2f_surf IN) : SV_Target {
+  UNITY_SETUP_INSTANCE_ID(IN);
+  UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(IN);
+  // prepare and unpack data
+  Input surfIN;
+  #ifdef FOG_COMBINED_WITH_TSPACE
+    UNITY_EXTRACT_FOG_FROM_TSPACE(IN);
+  #elif defined FOG_COMBINED_WITH_WORLD_POS
+    UNITY_EXTRACT_FOG_FROM_WORLD_POS(IN);
+  #else
+    UNITY_EXTRACT_FOG(IN);
+  #endif
+  UNITY_INITIALIZE_OUTPUT(Input,surfIN);
+@UVINIT@@SURFIN@  float3 worldPos = IN.worldPos.xyz;
+  #ifndef USING_DIRECTIONAL_LIGHT
+    fixed3 lightDir = normalize(UnityWorldSpaceLightDir(worldPos));
+  #else
+    fixed3 lightDir = _WorldSpaceLightPos0.xyz;
+  #endif
+  float3 worldViewDir = normalize(UnityWorldSpaceViewDir(worldPos));
+  #ifdef UNITY_COMPILER_HLSL
+  SurfaceOutputStandard o = (SurfaceOutputStandard)0;
+  #else
+  SurfaceOutputStandard o;
+  #endif
+  o.Albedo = 0.0;
+  o.Emission = 0.0;
+  o.Alpha = 0.0;
+  o.Occlusion = 1.0;
+  fixed3 normalWorldVertex = fixed3(0,0,1);
+  o.Normal = IN.worldNormal;
+  normalWorldVertex = IN.worldNormal;
+
+  // call surface function
+  @SURF@ (surfIN, o);
+  UNITY_LIGHT_ATTENUATION(atten, IN, worldPos)
+  fixed4 c = 0;
+
+  // Setup lighting environment
+  UnityGI gi;
+  UNITY_INITIALIZE_OUTPUT(UnityGI, gi);
+  gi.indirect.diffuse = 0;
+  gi.indirect.specular = 0;
+  gi.light.color = _LightColor0.rgb;
+  gi.light.dir = lightDir;
+  gi.light.color *= atten;
+  c += LightingStandard (o, worldViewDir, gi);
+  UNITY_APPLY_FOG(_unity_fogCoord, c); // apply fog
+  return c;
+}

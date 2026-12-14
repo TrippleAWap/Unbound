@@ -6,33 +6,38 @@
 //! `surface/<model>/*.txt` are that output with the shader-specific parts replaced by `@...@`
 //! placeholders, extracted by tools/surface-templates/extract.py.
 //!
-//! Supported so far: Standard lighting (optionally `addshadow`, per-pixel normal) and Lambert
+//! Supported so far: Standard lighting (optionally `addshadow`, `alpha:fade` or a per-pixel
+//! normal, one at a time) and Lambert
 //! lighting (no Emission/Normal), `fullforwardshadows` or not, an optional `#pragma target`,
 //! `Input` members `uv_<Texture>`, and a straight-line `surf` writing any output but
 //! Occlusion. Anything else is refused, never guessed.
 
-/// Pass body template (`surface/<model>/<pass>[_normal].txt`) for a lighting model, with or
-/// without a per-pixel normal; None where no Unity fixture shows the generated code yet.
-fn template(lighting: &str, pass: &str, normal: bool) -> Option<&'static str> {
+/// Pass body template (`surface/<model>/<pass><mode>.txt`) for a lighting model and mode (`""`,
+/// `"_normal"`: per-pixel normal, `"_alpha"`: `alpha:fade`); None where no Unity fixture shows
+/// the generated code yet.
+fn template(lighting: &str, pass: &str, mode: &str) -> Option<&'static str> {
     macro_rules! t {
         ($dir:literal, $file:literal) => {
             include_str!(concat!("surface/", $dir, "/", $file, ".txt"))
         };
     }
-    Some(match (lighting, pass, normal) {
-        ("Standard", "forward_base", false) => t!("standard", "forward_base"),
-        ("Standard", "forward_add", false) => t!("standard", "forward_add"),
-        ("Standard", "deferred", false) => t!("standard", "deferred"),
-        ("Standard", "shadow_caster", false) => t!("standard", "shadow_caster"),
-        ("Standard", "meta", false) => t!("standard", "meta"),
-        ("Standard", "forward_base", true) => t!("standard", "forward_base_normal"),
-        ("Standard", "forward_add", true) => t!("standard", "forward_add_normal"),
-        ("Standard", "deferred", true) => t!("standard", "deferred_normal"),
-        ("Standard", "meta", true) => t!("standard", "meta_normal"),
-        ("Lambert", "forward_base", false) => t!("lambert", "forward_base"),
-        ("Lambert", "forward_add", false) => t!("lambert", "forward_add"),
-        ("Lambert", "deferred", false) => t!("lambert", "deferred"),
-        ("Lambert", "meta", false) => t!("lambert", "meta"),
+    Some(match (lighting, pass, mode) {
+        ("Standard", "forward_base", "") => t!("standard", "forward_base"),
+        ("Standard", "forward_add", "") => t!("standard", "forward_add"),
+        ("Standard", "deferred", "") => t!("standard", "deferred"),
+        ("Standard", "shadow_caster", "") => t!("standard", "shadow_caster"),
+        ("Standard", "meta", "") => t!("standard", "meta"),
+        ("Standard", "forward_base", "_normal") => t!("standard", "forward_base_normal"),
+        ("Standard", "forward_add", "_normal") => t!("standard", "forward_add_normal"),
+        ("Standard", "deferred", "_normal") => t!("standard", "deferred_normal"),
+        ("Standard", "meta", "_normal") => t!("standard", "meta_normal"),
+        ("Standard", "forward_base", "_alpha") => t!("standard", "forward_base_alpha"),
+        ("Standard", "forward_add", "_alpha") => t!("standard", "forward_add_alpha"),
+        ("Standard", "meta", "_alpha") => t!("standard", "meta"),
+        ("Lambert", "forward_base", "") => t!("lambert", "forward_base"),
+        ("Lambert", "forward_add", "") => t!("lambert", "forward_add"),
+        ("Lambert", "deferred", "") => t!("lambert", "deferred"),
+        ("Lambert", "meta", "") => t!("lambert", "meta"),
         _ => return None,
     })
 }
@@ -92,6 +97,8 @@ struct Surface {
     add_shadow: bool,
     /// `fullforwardshadows`: forward add lights get shadows (`multi_compile_fwdadd_fullshadows`).
     full_forward_shadows: bool,
+    /// `alpha:fade`: blended forward passes only.
+    alpha: bool,
 }
 
 fn parse_surface(body: &str) -> Result<Surface, String> {
@@ -121,11 +128,13 @@ fn parse_surface(body: &str) -> Result<Surface, String> {
         ));
     }
     let mut add_shadow = false;
+    let mut alpha = false;
     let mut full_forward_shadows = false;
     for o in options {
         match o.as_str() {
             "fullforwardshadows" => full_forward_shadows = true,
             "addshadow" => add_shadow = true,
+            "alpha:fade" => alpha = true,
             _ => return Err(format!("#pragma surface option {o} not supported yet")),
         }
     }
@@ -186,6 +195,7 @@ fn parse_surface(body: &str) -> Result<Surface, String> {
         field_uvs,
         add_shadow,
         full_forward_shadows,
+        alpha,
     })
 }
 
@@ -465,28 +475,63 @@ fn generate(body: &str, cg_line: usize, end_line: usize) -> Result<String, Strin
     let s = parse_surface(body)?;
     let snippet = snippet(body);
     let mut g = String::from(
-        "\n\t// ------------------------------------------------------------\n\t// Surface shader code generated out of a CGPROGRAM block:\n\t\n\n",
+        "\n\t// ------------------------------------------------------------\n\t// Surface shader code generated out of a CGPROGRAM block:\n",
     );
-    let mut passes: Vec<&PassSpec> = PASSES.iter().collect();
+    if s.alpha {
+        g.push_str("\tZWrite Off ColorMask RGB\n");
+    }
+    g.push_str("\t\n\n");
+    let mode = match (s.normal, s.alpha) {
+        (false, false) => "",
+        (true, false) => "_normal",
+        (false, true) => "_alpha",
+        (true, true) => return Err("alpha:fade with a per-pixel normal not supported yet".into()),
+    };
+    let mut passes: Vec<&PassSpec> = PASSES
+        .iter()
+        .filter(|p| !(s.alpha && p.template == "deferred"))
+        .collect();
     if s.add_shadow {
         passes.insert(3, &SHADOW_PASS);
     }
     for p in passes {
+        let (mut state, mut pragmas) = (p.state.to_string(), p.pragmas.to_string());
+        if !s.full_forward_shadows {
+            pragmas = pragmas.replace("fwdadd_fullshadows", "fwdadd");
+        }
+        if s.alpha {
+            match p.template {
+                "forward_base" => state = "\t\tBlend SrcAlpha OneMinusSrcAlpha\n".into(),
+                "forward_add" => state.push_str("\t\tBlend SrcAlpha One\n"),
+                _ => {}
+            }
+            for set in ["fwdbase", "fwdadd_fullshadows", "fwdadd"] {
+                let line = format!("#pragma multi_compile_{set}\n");
+                if pragmas.contains(&line) {
+                    let alpha_set = if set == "fwdbase" {
+                        "fwdbasealpha"
+                    } else {
+                        set
+                    };
+                    pragmas = pragmas.replace(
+                        &line,
+                        &format!("#pragma multi_compile_{alpha_set} noshadow\n"),
+                    );
+                    break;
+                }
+            }
+        }
         g.push_str(&format!(
             "\t// ---- {}:\n\tPass {{\n\t\tName \"{}\"\n\t\tTags {{ \"LightMode\" = \"{}\" }}\n{}\nCGPROGRAM\n// compile directives\n#pragma vertex vert_surf\n#pragma fragment frag_surf\n{}{}",
             p.comment,
             p.name,
             p.light_mode,
-            p.state,
+            state,
             s.target
                 .as_ref()
                 .map(|t| format!("#pragma target {t}\n"))
                 .unwrap_or_default(),
-            if s.full_forward_shadows {
-                p.pragmas.to_string()
-            } else {
-                p.pragmas.replace("fwdadd_fullshadows", "fwdadd")
-            }
+            pragmas
         ));
         g.push_str(
             "#include \"HLSLSupport.cginc\"\n#define UNITY_INSTANCED_LOD_FADE\n#define UNITY_INSTANCED_SH\n#define UNITY_INSTANCED_LIGHTMAPSTS\n#define UNITY_INSTANCED_RENDERER_BOUNDS\n#include \"UnityShaderVariables.cginc\"\n#include \"UnityShaderUtilities.cginc\"\n",
@@ -505,16 +550,10 @@ fn generate(body: &str, cg_line: usize, end_line: usize) -> Result<String, Strin
                 "!defined(INSTANCING_ON)",
             )]
         };
-        let template = template(&s.lighting, p.template, s.normal).ok_or_else(|| {
+        let template = template(&s.lighting, p.template, mode).ok_or_else(|| {
             format!(
-                "{} for {} lighting{} not supported yet",
-                p.comment,
-                s.lighting,
-                if s.normal {
-                    " with a per-pixel normal"
-                } else {
-                    ""
-                }
+                "{} for {} lighting (mode {mode:?}) not supported yet",
+                p.comment, s.lighting
             )
         })?;
         let uvs: Vec<&String> = s
@@ -529,6 +568,9 @@ fn generate(body: &str, cg_line: usize, end_line: usize) -> Result<String, Strin
         for (label, cond) in variants {
             g.push_str(&format!("// -------- variant for: {label}\n#if {cond}\n"));
             g.push_str(&analysis(&s, p.reads_normal && !s.normal, &uvs));
+            if s.alpha && p.template.starts_with("forward") {
+                g.push_str("#define _ALPHABLEND_ON 1\n");
+            }
             g.push_str(&fill(template, &s, &uvs, &snippet, cg_line - 2));
             g.push_str("\n\n#endif\n\n");
         }

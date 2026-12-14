@@ -8,6 +8,7 @@ brace) becomes <pass><suffix>.txt with the shader-specific parts replaced by the
 placeholders surface.rs fills in. Templates are per lighting model (one out dir each).
 
   standard: ref-surfaceaddshadow (base set + shadow_caster), ref-surfacenormal (suffix _normal)
+  standard: ref-surfacealpha (suffix _alpha; its meta.txt equals the plain one)
   lambert:  ref-surfacelambert
 """
 import re
@@ -74,7 +75,7 @@ def template(name, text, uvs, all_uvs):
     reg = lambda r: '@R%d@' % (int(r) - n)
     if n is not None:
         text = re.sub(r'TEXCOORD(\d+)', lambda m: 'TEXCOORD' + reg(m.group(1)) if int(m.group(1)) >= n else m.group(0), text)
-    text = text if n is None else re.sub(r'(UNITY_(?:LIGHTING|FOG|SHADOW)_COORDS)\(([\d,]+)\)',
+    text = text if n is None else re.sub(r'((?:UNITY_(?:LIGHTING|FOG|SHADOW)|DECLARE_LIGHT)_COORDS)\(([\d,]+)\)',
                   lambda m: m.group(1) + '(' + ','.join(reg(r) for r in m.group(2).split(',')) + ')', text)
 
     text = text.replace('  surf (surfIN, o);\n', '  @SURF@ (surfIN, o);\n')
