@@ -1,0 +1,33 @@
+// Dev-only reference shader: the smallest useful vertex/fragment pair, for working out how
+// Unity stores a compiled shader in a bundle (see tools/unity-ref/README.md).
+Shader "Ref/Unlit"
+{
+    Properties
+    {
+        _Color ("Color", Color) = (1, 0.5, 0, 1)
+    }
+    SubShader
+    {
+        Tags { "RenderType"="Opaque" }
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #include "UnityCG.cginc"
+
+            fixed4 _Color;
+
+            float4 vert(float4 vertex : POSITION) : SV_POSITION
+            {
+                return UnityObjectToClipPos(vertex);
+            }
+
+            fixed4 frag() : SV_Target
+            {
+                return _Color;
+            }
+            ENDCG
+        }
+    }
+}

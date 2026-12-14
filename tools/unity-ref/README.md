@@ -3,7 +3,24 @@
 Generates reference fixtures (bundles, Avatar assets, shader blobs, screenshots) from Unity
 so tests can diff our output against it. **Never invoked by product code or `cargo test`.**
 
-Run rules (enforced by the runner script when written):
+Run rules (enforced by `run-ref.ps1`):
 - `-batchmode -nographics -quit`, one Unity instance at a time
 - BelowNormal process priority, memory cap (job object), hard timeout
 - Output goes to `fixtures/` (large files gitignored)
+
+## Usage
+
+`run-ref.ps1` does all of the above (job-object memory cap `-MemoryCapMB`, default 8192):
+
+```powershell
+# Reference cube avatar (RefCube.Build); -Shader puts that shader on the cube via a material.
+./run-ref.ps1 -Unity <Unity.exe> -SdkBase <com.vrchat.base> -SdkAvatars <com.vrchat.avatars> `
+  -ProjectDir <scratch project> -Out <dir> [-Shader 'Ref/Unlit' -Name ref-unlit]
+
+# What Unity feeds its shader compiler (preprocessed source per pass/stage/variant, platform
+# defines): RefShaderDump.Dump.
+./run-ref.ps1 ... -Shader 'Ref/Unlit' -Name dump-unlit -Method RefShaderDump.Dump
+```
+
+Both switch the project to StandaloneWindows64 and linear color space, as VRChat projects use.
+Reference shaders live in `template/Assets/RefShaders/`.

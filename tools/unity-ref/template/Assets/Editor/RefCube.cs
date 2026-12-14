@@ -23,6 +23,8 @@ public static class RefCube
 
         if (EditorUserBuildSettings.activeBuildTarget != BuildTarget.StandaloneWindows64)
             EditorUserBuildSettings.SwitchActiveBuildTarget(BuildTargetGroup.Standalone, BuildTarget.StandaloneWindows64);
+        // VRChat projects use linear color space; it changes the shader defines.
+        PlayerSettings.colorSpace = ColorSpace.Linear;
 
         var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
 
@@ -40,6 +42,20 @@ public static class RefCube
         body.transform.SetParent(root.transform, false);
         body.transform.localPosition = new Vector3(0f, 0.8f, 0f);
         body.transform.localScale = new Vector3(0.5f, 1.6f, 0.3f);
+
+        // REF_SHADER (optional): shader name to put on the cube via a saved material asset,
+        // e.g. "Ref/Unlit" from Assets/RefShaders.
+        var shaderName = Environment.GetEnvironmentVariable("REF_SHADER");
+        if (!string.IsNullOrEmpty(shaderName))
+        {
+            var shader = Shader.Find(shaderName);
+            if (shader == null) throw new Exception("shader not found: " + shaderName);
+            var mat = new Material(shader) { name = "RefMaterial" };
+            AssetDatabase.CreateAsset(mat, "Assets/RefMaterial.mat");
+            body.GetComponent<MeshRenderer>().sharedMaterial = mat;
+        }
+        var outName = Environment.GetEnvironmentVariable("REF_NAME");
+        if (string.IsNullOrEmpty(outName)) outName = "ref-cube";
 
         EditorSceneManager.SaveScene(scene, "Assets/RefCube.unity");
 
@@ -69,9 +85,9 @@ public static class RefCube
         Directory.CreateDirectory(tmpU);
         BuildPipeline.BuildAssetBundles(tmpU, new[] { build }, BuildAssetBundleOptions.UncompressedAssetBundle, BuildTarget.StandaloneWindows64);
 
-        File.Copy(Path.Combine(tmp, build.assetBundleName), Path.Combine(outDir, "ref-cube.vrca"), true);
-        File.Copy(Path.Combine(tmpU, build.assetBundleName), Path.Combine(outDir, "ref-cube-uncompressed.unity3d"), true);
-        File.Copy(prefabPath, Path.Combine(outDir, "ref-cube.prefab"), true);
+        File.Copy(Path.Combine(tmp, build.assetBundleName), Path.Combine(outDir, outName + ".vrca"), true);
+        File.Copy(Path.Combine(tmpU, build.assetBundleName), Path.Combine(outDir, outName + "-uncompressed.unity3d"), true);
+        File.Copy(prefabPath, Path.Combine(outDir, outName + ".prefab"), true);
         Debug.Log("RefCube: wrote " + outDir);
     }
 }

@@ -8,7 +8,10 @@ param(
     [Parameter(Mandatory)] [string] $ProjectDir,  # scratch project dir (created)
     [string] $Out = (Join-Path $PSScriptRoot '..\..\fixtures\large\ref-cube'),
     [string] $Method = 'RefCube.Build',
-    [int] $TimeoutSec = 1800
+    [int] $TimeoutSec = 1800,
+    [int] $MemoryCapMB = 8192,                    # job-object cap on Unity and its children
+    [string] $Shader = '',                        # optional REF_SHADER, e.g. 'Ref/Unlit'
+    [string] $Name = 'ref-cube'                   # output file prefix (REF_NAME)
 )
 $ErrorActionPreference = 'Stop'
 
@@ -37,11 +40,38 @@ $json = @{ dependencies = $deps } | ConvertTo-Json
 $Out = [IO.Path]::GetFullPath($Out)
 New-Item -ItemType Directory -Force $Out | Out-Null
 $env:REF_OUT = $Out
-$log = Join-Path $Out 'unity.log'
+$env:REF_SHADER = $Shader
+$env:REF_NAME = $Name
+$log = Join-Path $Out "$Name-unity.log"
+
+# Job object: caps committed memory of Unity and every child (shader compilers, etc.) and
+# kills them all if this script dies.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class RefJob {
+    [StructLayout(LayoutKind.Sequential)] struct BASIC { public long a, b; public uint LimitFlags; public UIntPtr c, d; public uint e; public UIntPtr f; public uint g, h; }
+    [StructLayout(LayoutKind.Sequential)] struct IO { public ulong a, b, c, d, e, f; }
+    [StructLayout(LayoutKind.Sequential)] struct EXT { public BASIC Basic; public IO Io; public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcess, PeakJob; }
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr CreateJobObject(IntPtr a, string n);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetInformationJobObject(IntPtr j, int c, ref EXT i, uint l);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr j, IntPtr p);
+    public static IntPtr Cap(IntPtr process, long bytes) {
+        IntPtr job = CreateJobObject(IntPtr.Zero, null);
+        var i = new EXT();
+        i.Basic.LimitFlags = 0x200 | 0x2000; // JOB_MEMORY | KILL_ON_JOB_CLOSE
+        i.JobMemoryLimit = new UIntPtr((ulong)bytes);
+        if (!SetInformationJobObject(job, 9, ref i, (uint)Marshal.SizeOf(typeof(EXT)))) throw new System.ComponentModel.Win32Exception();
+        if (!AssignProcessToJobObject(job, process)) throw new System.ComponentModel.Win32Exception();
+        return job;
+    }
+}
+'@
 
 $p = Start-Process -FilePath $Unity -PassThru -ArgumentList @(
     '-batchmode', '-nographics', '-quit', '-buildTarget', 'Win64',
     '-projectPath', "`"$ProjectDir`"", '-executeMethod', $Method, '-logFile', "`"$log`"")
+$job = [RefJob]::Cap($p.Handle, [long]$MemoryCapMB * 1MB)
 $p.PriorityClass = 'BelowNormal'
 if (-not $p.WaitForExit($TimeoutSec * 1000)) {
     $p.Kill()
