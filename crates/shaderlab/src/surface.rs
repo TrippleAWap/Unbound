@@ -6,6 +6,7 @@
 //! are that output with the shader-specific parts replaced by `@...@` placeholders.
 //!
 //! Supported so far: the shape of the reference (Standard lighting, `fullforwardshadows`,
+//! optional `addshadow`,
 //! optional `#pragma target`, `Input` members `uv_<Texture>`, `surf` writing Emission but not
 //! Normal or Occlusion). Anything else is refused, never guessed.
 
@@ -13,6 +14,7 @@ const FORWARD_BASE: &str = include_str!("surface/forward_base.txt");
 const FORWARD_ADD: &str = include_str!("surface/forward_add.txt");
 const DEFERRED: &str = include_str!("surface/deferred.txt");
 const META: &str = include_str!("surface/meta.txt");
+const SHADOW_CASTER: &str = include_str!("surface/shadow_caster.txt");
 
 /// Expands every surface program in a `.shader` text; text without one is returned unchanged.
 pub fn expand(text: &str) -> Result<String, String> {
@@ -59,6 +61,8 @@ struct Surface {
     uvs: Vec<String>,
     /// `surf` writes `o.Emission` (textual check, like Unity's analysis of the result).
     emission: bool,
+    /// `addshadow`: generate a shadow caster pass.
+    add_shadow: bool,
 }
 
 fn parse_surface(body: &str) -> Result<Surface, String> {
@@ -87,10 +91,17 @@ fn parse_surface(body: &str) -> Result<Surface, String> {
             "surface lighting model {lighting} not supported yet"
         ));
     }
-    if options != ["fullforwardshadows"] {
-        return Err(format!(
-            "#pragma surface options {options:?} not supported yet (only fullforwardshadows)"
-        ));
+    let mut add_shadow = false;
+    let mut full_forward_shadows = false;
+    for o in options {
+        match o.as_str() {
+            "fullforwardshadows" => full_forward_shadows = true,
+            "addshadow" => add_shadow = true,
+            _ => return Err(format!("#pragma surface option {o} not supported yet")),
+        }
+    }
+    if !full_forward_shadows {
+        return Err("#pragma surface without fullforwardshadows not supported yet".into());
     }
 
     // `struct Input { ... };`
@@ -141,6 +152,7 @@ fn parse_surface(body: &str) -> Result<Surface, String> {
         target,
         uvs,
         emission: writes("Emission"),
+        add_shadow,
     })
 }
 
@@ -160,7 +172,7 @@ fn snippet(body: &str) -> String {
 }
 
 /// The analysis summary Unity writes ahead of each variant.
-fn analysis(s: &Surface, reads_normal: bool) -> String {
+fn analysis(s: &Surface, reads_normal: bool, uvs: &[String]) -> String {
     let yes = |b: bool| if b { "YES" } else { "no" };
     let mut a = String::from("// Surface shader code generated based on:\n");
     for (what, v) in [
@@ -184,8 +196,8 @@ fn analysis(s: &Surface, reads_normal: bool) -> String {
     ] {
         a.push_str(&format!("// {what}: {}\n", yes(v)));
     }
-    a.push_str(&format!("// {} texcoords actually used\n", s.uvs.len()));
-    for t in &s.uvs {
+    a.push_str(&format!("// {} texcoords actually used\n", uvs.len()));
+    for t in uvs {
         a.push_str(&format!("//   float2 {t}\n"));
     }
     a
@@ -208,9 +220,15 @@ fn fill(template: &str, s: &Surface, snippet: &str, line: usize) -> String {
             },
         );
     let packs = s.uvs.len();
-    let (mut pack_lines, mut st, mut xform, mut surfin) =
-        (String::new(), String::new(), String::new(), String::new());
+    let (mut pack_lines, mut st, mut xform, mut surfin, mut uvinit) = (
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+    );
     for (i, tex) in s.uvs.iter().enumerate() {
+        uvinit.push_str(&format!("  surfIN.uv{tex}.x = 1.0;\n"));
         pack_lines.push_str(&format!("  float2 pack{i} : TEXCOORD{i}; // {tex}\n"));
         st.push_str(&format!("float4 {tex}_ST;\n"));
         xform.push_str(&format!(
@@ -224,7 +242,8 @@ fn fill(template: &str, s: &Surface, snippet: &str, line: usize) -> String {
         .replace("@PACKS@", &pack_lines)
         .replace("@TEXST@", &st)
         .replace("@XFORM@", &xform)
-        .replace("@SURFIN@", &surfin);
+        .replace("@SURFIN@", &surfin)
+        .replace("@UVINIT@", &uvinit);
     for r in (0..10).rev() {
         t = t.replace(&format!("@R{r}@"), &(packs + r).to_string());
     }
@@ -242,8 +261,23 @@ struct PassSpec {
     template: &'static str,
     reads_normal: bool,
     instancing_variant: bool,
+    /// The pass reads the `Input` texcoords (the shadow caster of an opaque shader doesn't).
+    uses_uvs: bool,
 }
 
+const SHADOW_PASS: PassSpec = PassSpec {
+    comment: "shadow caster pass",
+    name: "ShadowCaster",
+    light_mode: "ShadowCaster",
+    state: "\t\tZWrite On ZTest LEqual\n",
+    pragmas: "#pragma multi_compile_instancing\n#pragma skip_variants FOG_LINEAR FOG_EXP FOG_EXP2\n#pragma multi_compile_shadowcaster\n",
+    template: SHADOW_CASTER,
+    reads_normal: false,
+    instancing_variant: true,
+    uses_uvs: false,
+};
+
+/// Forward base, forward add, deferred, meta.
 const PASSES: [PassSpec; 4] = [
     PassSpec {
         comment: "forward rendering base pass",
@@ -254,6 +288,7 @@ const PASSES: [PassSpec; 4] = [
         template: FORWARD_BASE,
         reads_normal: false,
         instancing_variant: true,
+        uses_uvs: true,
     },
     PassSpec {
         comment: "forward rendering additive lights pass",
@@ -264,6 +299,7 @@ const PASSES: [PassSpec; 4] = [
         template: FORWARD_ADD,
         reads_normal: false,
         instancing_variant: false,
+        uses_uvs: true,
     },
     PassSpec {
         comment: "deferred shading pass",
@@ -274,6 +310,7 @@ const PASSES: [PassSpec; 4] = [
         template: DEFERRED,
         reads_normal: true,
         instancing_variant: true,
+        uses_uvs: true,
     },
     PassSpec {
         comment: "meta information extraction pass",
@@ -284,6 +321,7 @@ const PASSES: [PassSpec; 4] = [
         template: META,
         reads_normal: false,
         instancing_variant: true,
+        uses_uvs: true,
     },
 ];
 
@@ -295,7 +333,11 @@ fn generate(body: &str, cg_line: usize, end_line: usize) -> Result<String, Strin
     let mut g = String::from(
         "\n\t// ------------------------------------------------------------\n\t// Surface shader code generated out of a CGPROGRAM block:\n\t\n\n",
     );
-    for p in &PASSES {
+    let mut passes: Vec<&PassSpec> = PASSES.iter().collect();
+    if s.add_shadow {
+        passes.insert(3, &SHADOW_PASS);
+    }
+    for p in passes {
         g.push_str(&format!(
             "\t// ---- {}:\n\tPass {{\n\t\tName \"{}\"\n\t\tTags {{ \"LightMode\" = \"{}\" }}\n{}\nCGPROGRAM\n// compile directives\n#pragma vertex vert_surf\n#pragma fragment frag_surf\n{}{}",
             p.comment,
@@ -327,7 +369,8 @@ fn generate(body: &str, cg_line: usize, end_line: usize) -> Result<String, Strin
         };
         for (label, cond) in variants {
             g.push_str(&format!("// -------- variant for: {label}\n#if {cond}\n"));
-            g.push_str(&analysis(&s, p.reads_normal));
+            let uvs: &[String] = if p.uses_uvs { &s.uvs } else { &[] };
+            g.push_str(&analysis(&s, p.reads_normal, uvs));
             g.push_str(&fill(p.template, &s, &snippet, cg_line - 2));
             g.push_str("\n\n#endif\n\n");
         }
