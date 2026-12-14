@@ -640,7 +640,9 @@ fn build_pass(
 
 /// Builds the Shader asset JSON for a `.shader` file.
 pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, String> {
-    let shader = shaderlab::parse(text).map_err(|e| e.to_string())?;
+    // Surface programs become the vertex/fragment passes Unity generates for them.
+    let text = shaderlab::surface::expand(text)?;
+    let shader = shaderlab::parse(&text).map_err(|e| e.to_string())?;
     if shader.fallback.is_some() || !shader.custom_editor_for_pipelines.is_empty() {
         return Err("Fallback / CustomEditorForRenderPipeline not supported yet".into());
     }

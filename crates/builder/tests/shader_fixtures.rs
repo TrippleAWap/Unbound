@@ -32,6 +32,8 @@ const FIXTURES: &[(&str, &str, &[&str])] = &[
         "ref-surface",
         &[],
     ),
+    // The surface shader itself, through our generator.
+    ("RefSurface.shader", "ref-surface", &[]),
 ];
 
 fn read_shader(opts: &ShaderOptions, file: &str) -> String {
