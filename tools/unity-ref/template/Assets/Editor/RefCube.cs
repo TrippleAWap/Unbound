@@ -17,6 +17,26 @@ public static class RefCube
 {
     public static void Build()
     {
+        BuildOne(Environment.GetEnvironmentVariable("REF_SHADER"),
+            Environment.GetEnvironmentVariable("REF_KEYWORDS"),
+            Environment.GetEnvironmentVariable("REF_NAME"));
+    }
+
+    // Several fixtures in one Unity run: REF_SHADERS = "<shader>|<name>[|<keywords>];...",
+    // e.g. "Ref/RefSurfaceLambert|ref-surfacelambert;Ref/RefSurfaceAlpha|ref-surfacealpha".
+    public static void BuildAll()
+    {
+        var list = Environment.GetEnvironmentVariable("REF_SHADERS");
+        if (string.IsNullOrEmpty(list)) throw new Exception("REF_SHADERS not set");
+        foreach (var entry in list.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var f = entry.Split('|');
+            BuildOne(f[0], f.Length > 2 ? f[2] : null, f[1]);
+        }
+    }
+
+    static void BuildOne(string shaderName, string keywords, string outName)
+    {
         var outDir = Environment.GetEnvironmentVariable("REF_OUT");
         if (string.IsNullOrEmpty(outDir)) throw new Exception("REF_OUT not set");
         Directory.CreateDirectory(outDir);
@@ -45,7 +65,6 @@ public static class RefCube
 
         // REF_SHADER (optional): shader name to put on the cube via a saved material asset,
         // e.g. "Ref/Unlit" from Assets/RefShaders.
-        var shaderName = Environment.GetEnvironmentVariable("REF_SHADER");
         if (!string.IsNullOrEmpty(shaderName))
         {
             var shader = Shader.Find(shaderName);
@@ -53,14 +72,13 @@ public static class RefCube
             var mat = new Material(shader) { name = "RefMaterial" };
             // REF_KEYWORDS (optional): space-separated keywords enabled on the material, so
             // shader_feature variants using them are built.
-            var keywords = Environment.GetEnvironmentVariable("REF_KEYWORDS");
             if (!string.IsNullOrEmpty(keywords))
                 foreach (var k in keywords.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
                     mat.EnableKeyword(k);
+            AssetDatabase.DeleteAsset("Assets/RefMaterial.mat");
             AssetDatabase.CreateAsset(mat, "Assets/RefMaterial.mat");
             body.GetComponent<MeshRenderer>().sharedMaterial = mat;
         }
-        var outName = Environment.GetEnvironmentVariable("REF_NAME");
         if (string.IsNullOrEmpty(outName)) outName = "ref-cube";
         if (!string.IsNullOrEmpty(shaderName))
             DumpSurfaceCode(Shader.Find(shaderName), Path.Combine(outDir, outName + ".generated.shader"));

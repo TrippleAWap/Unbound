@@ -12,7 +12,8 @@ param(
     [int] $MemoryCapMB = 8192,                    # job-object cap on Unity and its children
     [string] $Shader = '',                        # optional REF_SHADER, e.g. 'Ref/Unlit'
     [string] $Name = 'ref-cube',                  # output file prefix (REF_NAME)
-    [string] $Keywords = ''                       # optional REF_KEYWORDS enabled on the material
+    [string] $Keywords = '',                      # optional REF_KEYWORDS enabled on the material
+    [string] $Shaders = ''                        # REF_SHADERS for -Method RefCube.BuildAll
 )
 $ErrorActionPreference = 'Stop'
 
@@ -44,6 +45,7 @@ $env:REF_OUT = $Out
 $env:REF_SHADER = $Shader
 $env:REF_NAME = $Name
 $env:REF_KEYWORDS = $Keywords
+$env:REF_SHADERS = $Shaders
 $log = Join-Path $Out "$Name-unity.log"
 
 # Job object: caps committed memory of Unity and every child (shader compilers, etc.) and
