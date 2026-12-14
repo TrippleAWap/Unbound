@@ -179,6 +179,23 @@ fn builtin_set(b: &BuiltinSet, stage: KwStage) -> Result<(Vec<String>, Dimension
                 &["POINT_COOKIE", "SHADOWS_SOFT", "SHADOWS_CUBE"],
             ]),
         ),
+        // [uncertain] declaration order of the keywords other sets declared first.
+        "multi_compile_prepassfinal" => (
+            words(&[
+                "LIGHTPROBE_SH",
+                "SHADOWS_SHADOWMASK",
+                "DYNAMICLIGHTMAP_ON",
+                "LIGHTMAP_ON",
+                "DIRLIGHTMAP_COMBINED",
+                "UNITY_HDR_ON",
+            ]),
+            combos(&[
+                &[],
+                &["LIGHTPROBE_SH"],
+                &["UNITY_HDR_ON"],
+                &["LIGHTPROBE_SH", "UNITY_HDR_ON"],
+            ]),
+        ),
         "multi_compile_shadowcaster" => (
             words(&["SHADOWS_DEPTH", "SHADOWS_CUBE"]),
             combos(&[&["SHADOWS_DEPTH"], &["SHADOWS_CUBE"]]),
@@ -318,6 +335,17 @@ pub fn stage_variants(
         });
     }
     sets.sort_by_key(|s| s.order);
+    // `skip_variants`: the keywords leave the stage entirely (state mask included), and so do
+    // the variants using them.
+    for s in &mut sets {
+        s.declared.retain(|k| !pragmas.skip_variants.contains(k));
+        if let Some(options) = &mut s.options {
+            options.retain(|o| !o.iter().any(|k| pragmas.skip_variants.contains(k)));
+        }
+        if let Some(feature) = &mut s.feature {
+            feature.retain(|k| !pragmas.skip_variants.contains(k));
+        }
+    }
 
     let mut mask: Vec<usize> = (0..STEREO_KEYWORDS.len()).collect();
     for s in &sets {
@@ -460,6 +488,7 @@ pub fn has_instancing(pragmas: &Pragmas) -> bool {
         .builtin_sets
         .iter()
         .any(|b| b.name == "multi_compile_instancing")
+        && !pragmas.skip_variants.iter().any(|k| k == "INSTANCING_ON")
 }
 
 #[cfg(test)]

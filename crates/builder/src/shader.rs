@@ -13,13 +13,15 @@ use std::path::PathBuf;
 
 use serde_json::{Value as Json, json};
 use shader_compiler::entries::{BlobBuilder, CompiledVariant, VariantParams};
-use shader_compiler::unity::{BlockKind, Environment, Stage, VariantRequest, compile_variant};
+use shader_compiler::unity::{
+    BlockKind, Environment, Stage, VariantRequest, compile_variant, off_platform_keywords,
+};
 use shaderlab::{Arg, NormalPass, Pass, Property, PropertyKind, StateCommand, SubShader};
 use unity_assets::typehash::Md4;
 
 use crate::shader_keywords::{
-    KeywordTable, KwStage, has_instancing, shadow_support, stage_variants, stereo_requirements,
-    variant_target,
+    KeywordTable, KwStage, STEREO_KEYWORDS, has_instancing, shadow_support, stage_variants,
+    stereo_requirements, variant_target,
 };
 
 /// Options for [`build_shader`].
@@ -374,14 +376,11 @@ impl Names {
     }
 }
 
-/// `m_CommonParameters` of a stage; assigns names: textures, cbuffer bindings, cbuffer names,
-/// then each cbuffer's vectors and matrices.
+/// `m_CommonParameters` of a stage; assigns names: textures, cbuffer names, each cbuffer's
+/// vectors and matrices, then cbuffer bindings.
 fn common_json(c: &VariantParams, names: &mut Names) -> Json {
     for t in &c.textures {
         names.get(&t.name);
-    }
-    for b in &c.cbuffer_bindings {
-        names.get(&b.name);
     }
     for cb in &c.cbuffers {
         names.get(&cb.name);
@@ -390,6 +389,9 @@ fn common_json(c: &VariantParams, names: &mut Names) -> Json {
         for v in cb.vectors.iter().chain(&cb.matrices) {
             names.get(&v.name);
         }
+    }
+    for b in &c.cbuffer_bindings {
+        names.get(&b.name);
     }
     let textures: Vec<Json> = c
         .textures
@@ -476,6 +478,28 @@ fn build_pass(
     } else {
         BlockKind::Cg
     };
+    // Unity defines UNITY_PASS_<LIGHTMODE> for passes with a known LightMode (the surface
+    // generator relies on it: Ref/Surface's DEFERRED pass skips reflection probes with it).
+    let light_mode = pass
+        .tags
+        .iter()
+        .chain(&sub.tags)
+        .find(|(k, _)| k.eq_ignore_ascii_case("LightMode"))
+        .map(|(_, v)| v.to_ascii_uppercase());
+    let pass_define = light_mode.as_deref().and_then(|m| {
+        matches!(
+            m,
+            "FORWARDBASE"
+                | "FORWARDADD"
+                | "DEFERRED"
+                | "SHADOWCASTER"
+                | "META"
+                | "PREPASSBASE"
+                | "PREPASSFINAL"
+        )
+        .then(|| format!("UNITY_PASS_{m}"))
+    });
+    let has_sets = !pragmas.keyword_sets.is_empty() || !pragmas.builtin_sets.is_empty();
     let mut names = Names::default();
     let mut stages = BTreeMap::new();
     let mut mask = 0;
@@ -505,6 +529,16 @@ fn build_pass(
             .iter()
             .map(|v| {
                 let target = variant_target(pass_target, &v.keywords);
+                let defines: Vec<String> = pass_define.iter().chain(&v.keywords).cloned().collect();
+                // Keywords the stage declares that are off here (stereo ones never listed),
+                // then the platform's off keywords.
+                let off: Vec<String> = sv
+                    .mask
+                    .iter()
+                    .filter(|&&i| i >= STEREO_KEYWORDS.len() && !v.indices.contains(&i))
+                    .map(|&i| table.names[i].clone())
+                    .chain(off_platform_keywords(&opts.env).map(String::from))
+                    .collect();
                 compile_variant(
                     &opts.env,
                     &VariantRequest {
@@ -514,7 +548,8 @@ fn build_pass(
                         stage,
                         entry,
                         target,
-                        keywords: &v.keywords,
+                        keywords: &defines,
+                        off_keywords: has_sets.then_some(&off[..]),
                     },
                 )
             })
@@ -621,11 +656,18 @@ pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, Str
             let Pass::Normal(p) = pass else {
                 return Err("UsePass/GrabPass not supported yet".into());
             };
-            // Unity strips lightmap-baking Meta passes from player builds.
+            // Unity strips lightmap-baking Meta passes from player builds, but their keywords
+            // still enter the shader's keyword table (Ref/Surface: EDITOR_VISUALIZATION).
             if p.tags
                 .iter()
                 .any(|(k, v)| k.eq_ignore_ascii_case("LightMode") && v.eq_ignore_ascii_case("Meta"))
             {
+                if let Some(source) = shader.program_source(sub, p) {
+                    let pragmas = shaderlab::pragmas::parse(&source);
+                    for stage in [KwStage::Vertex, KwStage::Fragment] {
+                        stage_variants(&pragmas, stage, &opts.material_keywords, &mut table)?;
+                    }
+                }
                 continue;
             }
             passes.push(build_pass(&shader, sub, p, opts, &mut blob, &mut table)?);

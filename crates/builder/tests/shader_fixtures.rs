@@ -12,7 +12,8 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// (shader file, fixture name, keywords the reference material enabled).
+/// (shader file, fixture name, keywords the reference material enabled). A file with a `/` is
+/// relative to the repo root, else to the RefShaders directory.
 const FIXTURES: &[(&str, &str, &[&str])] = &[
     ("RefUnlit.shader", "ref-unlit", &[]),
     ("RefInputs.shader", "ref-inputs", &[]),
@@ -24,7 +25,23 @@ const FIXTURES: &[(&str, &str, &[&str])] = &[
         "ref-keywordsmix",
         &["_FX", "P_SF", "SFB"],
     ),
+    // Unity's own expansion of RefSurface.shader ("Show generated code"): checks the compile
+    // path for surface shaders separately from our generator.
+    (
+        "fixtures/unity-ref/shaders/ref-surface.generated.shader",
+        "ref-surface",
+        &[],
+    ),
 ];
+
+fn read_shader(opts: &ShaderOptions, file: &str) -> String {
+    let path = if file.contains('/') {
+        root().join(file)
+    } else {
+        opts.source_dir.join(file)
+    };
+    std::fs::read_to_string(path).unwrap()
+}
 
 fn options(material_keywords: &[&str]) -> ShaderOptions {
     ShaderOptions {
@@ -102,7 +119,7 @@ fn shaders_match_unity() {
     let mut failures = Vec::new();
     for &(file, name, keywords) in FIXTURES {
         let opts = options(keywords);
-        let text = std::fs::read_to_string(opts.source_dir.join(file)).unwrap();
+        let text = read_shader(&opts, file);
         let built = build_shader(&text, &opts).unwrap_or_else(|e| panic!("{file}: {e}"));
         let fx = root().join("fixtures/unity-ref/shaders");
         if built.blob != std::fs::read(fx.join(format!("{name}.d3d11.blob"))).unwrap() {
@@ -169,7 +186,7 @@ fn shader_objects_match_unity_bytes() {
     let fx = root().join("fixtures/unity-ref/shaders");
     for &(file, name, keywords) in FIXTURES {
         let opts = options(keywords);
-        let text = std::fs::read_to_string(opts.source_dir.join(file)).unwrap();
+        let text = read_shader(&opts, file);
         let mut ours = build_shader(&text, &opts).unwrap().json;
         let raw = std::fs::read(fx.join(format!("{name}.shader.raw"))).unwrap();
         let mut unity: Json =
