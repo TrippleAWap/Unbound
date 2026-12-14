@@ -97,14 +97,14 @@ void frag_surf (v2f_surf IN,
     UNITY_EXTRACT_FOG(IN);
   #endif
   UNITY_INITIALIZE_OUTPUT(Input,surfIN);
-@UVINIT@@COLORINIT@@SURFIN@  float3 worldPos = IN.worldPos.xyz;
+@UVINIT@@INPUTINIT@@SURFIN@  float3 worldPos = IN.worldPos.xyz;
   #ifndef USING_DIRECTIONAL_LIGHT
     fixed3 lightDir = normalize(UnityWorldSpaceLightDir(worldPos));
   #else
     fixed3 lightDir = _WorldSpaceLightPos0.xyz;
   #endif
   float3 worldViewDir = normalize(UnityWorldSpaceViewDir(worldPos));
-@COLORIN@  #ifdef UNITY_COMPILER_HLSL
+@INPUTIN@  #ifdef UNITY_COMPILER_HLSL
   SurfaceOutputStandard o = (SurfaceOutputStandard)0;
   #else
   SurfaceOutputStandard o;

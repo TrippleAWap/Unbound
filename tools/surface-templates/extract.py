@@ -86,7 +86,7 @@ def template(name, text, uvs, all_uvs):
 
     # Vertex color (`float4 color : COLOR` in Input).
     for line, ph in [('  fixed4 color : COLOR0;\n', '@COLORDECL@'), ('  o.color = v.color;\n', '@COLORVERT@'),
-                     ('  surfIN.color.x = 1.0;\n', '@COLORINIT@'), ('  surfIN.color = IN.color;\n', '@COLORIN@')]:
+                     ('  surfIN.color.x = 1.0;\n', '@INPUTINIT@'), ('  surfIN.color = IN.color;\n', '@INPUTIN@')]:
         text = text.replace(line, ph)
     text = text.replace('  surf (surfIN, o);\n', '  @SURF@ (surfIN, o);\n')
     # alphatest:<property>

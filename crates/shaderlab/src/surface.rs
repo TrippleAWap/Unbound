@@ -94,8 +94,9 @@ struct Surface {
     target: Option<String>,
     /// `Input` members `uv<Texture>` (`uv_MainTex`: `_MainTex`), in declaration order.
     uvs: Vec<String>,
-    /// `Input` has `float4 color : COLOR` (vertex color).
-    color: bool,
+    /// Other `Input` members in declaration order: `color` (`float4 color : COLOR`),
+    /// `worldPos` (`float3`), `viewDir` (`float3`).
+    members: Vec<String>,
     /// Texcoords each written output field depends on (`Albedo` → {`_MainTex`}).
     field_uvs: HashMap<String, HashSet<String>>,
     /// `surf` writes `o.Emission`.
@@ -164,13 +165,21 @@ fn parse_surface(body: &str) -> Result<Surface, String> {
     let open = input + body[input..].find('{').ok_or("struct Input without {")?;
     let close = open + body[open..].find('}').ok_or("struct Input without }")?;
     let mut uvs = Vec::new();
-    let mut color = false;
+    let mut members: Vec<String> = Vec::new();
     for member in body[open + 1..close].split(';') {
         let words: Vec<&str> = member.split_whitespace().collect();
         match words.as_slice() {
             [] => {}
-            ["float2", name] if name.starts_with("uv_") => uvs.push(name["uv".len()..].to_string()),
-            ["float4", "color", ":", "COLOR"] => color = true,
+            ["float2", name] if name.starts_with("uv_") => {
+                // Unity initialises texcoords first; a texcoord after another member would
+                // need a fixture.
+                if !members.is_empty() {
+                    return Err("Input texcoord after another member not supported yet".into());
+                }
+                uvs.push(name["uv".len()..].to_string())
+            }
+            ["float4", "color", ":", "COLOR"] => members.push("color".into()),
+            ["float3", m @ ("worldPos" | "viewDir")] => members.push(m.to_string()),
             _ => {
                 return Err(format!(
                     "Input member `{}` not supported yet",
@@ -218,7 +227,7 @@ fn parse_surface(body: &str) -> Result<Surface, String> {
         lighting: lighting.clone(),
         target,
         uvs,
-        color,
+        members,
         emission: field_uvs.contains_key("Emission"),
         normal,
         field_uvs,
@@ -264,7 +273,11 @@ fn field_uvs(
     let mut locals: HashMap<String, HashSet<String>> = HashMap::new();
     let mut fields: HashMap<String, HashSet<String>> = HashMap::new();
     let uv_prefix = format!("{in_param}.uv");
-    let color = format!("{in_param}.color");
+    let member_of = |w: &str| -> Option<String> {
+        let rest = w.strip_prefix(in_param)?.strip_prefix('.')?;
+        let m = rest.split('.').next().unwrap_or(rest);
+        (!m.starts_with("uv")).then(|| m.to_string())
+    };
     for stmt in func_body
         .split(';')
         .map(str::trim)
@@ -295,8 +308,8 @@ fn field_uvs(
         for w in words(&stmt[eq + 1..]) {
             if let Some(uv) = w.strip_prefix(&uv_prefix) {
                 deps.insert(uv.split('.').next().unwrap_or(uv).to_string());
-            } else if w == color || w.starts_with(&format!("{color}.")) {
-                deps.insert("color".to_string());
+            } else if let Some(m) = member_of(&w) {
+                deps.insert(m);
             } else if let Some(d) = locals.get(w.split('.').next().unwrap_or(&w)) {
                 deps.extend(d.iter().cloned());
             }
@@ -334,7 +347,9 @@ fn snippet(body: &str) -> String {
 }
 
 /// The analysis summary Unity writes ahead of each variant.
-fn analysis(s: &Surface, reads_normal: bool, uvs: &[&String], color: bool) -> String {
+/// `used`: the non-texcoord `Input` members this pass reads.
+fn analysis(s: &Surface, reads_normal: bool, uvs: &[&String], used: &[&str]) -> String {
+    let uses = |m: &str| used.contains(&m);
     let yes = |b: bool| if b { "YES" } else { "no" };
     let mut a = String::from("// Surface shader code generated based on:\n");
     if let Some(v) = &s.vertex {
@@ -347,8 +362,8 @@ fn analysis(s: &Surface, reads_normal: bool, uvs: &[&String], color: bool) -> St
         ("needs world space reflection vector", false),
         ("needs world space normal vector", false),
         ("needs screen space position", false),
-        ("needs world space position", false),
-        ("needs view direction", false),
+        ("needs world space position", uses("worldPos")),
+        ("needs view direction", uses("viewDir")),
         ("needs world space view direction", false),
         ("needs world space position for lighting", true),
         (
@@ -356,7 +371,7 @@ fn analysis(s: &Surface, reads_normal: bool, uvs: &[&String], color: bool) -> St
             s.lighting == "Standard",
         ),
         ("needs world space view direction for lightmaps", false),
-        ("needs vertex color", color),
+        ("needs vertex color", uses("color")),
         ("needs VFACE", false),
         ("needs SV_IsFrontFace", false),
         ("passes tangent-to-world matrix to pixel shader", s.normal),
@@ -374,25 +389,40 @@ fn analysis(s: &Surface, reads_normal: bool, uvs: &[&String], color: bool) -> St
 /// Fills a pass body template; `uvs`: the texcoords this pass reads.
 fn fill(
     template: &str,
+    pass: &str,
     s: &Surface,
     uvs: &[&String],
-    color: bool,
+    used: &[&str],
     snippet: &str,
     line: usize,
 ) -> String {
-    let used = |text: &'static str| if color { text } else { "" };
+    let color = used.contains(&"color");
+    let if_color = |text: &'static str| if color { text } else { "" };
+    let init: String = s
+        .members
+        .iter()
+        .map(|m| format!("  surfIN.{m}.x = 1.0;\n"))
+        .collect();
+    // Computed values first (Ref/SurfaceWorldPos), then the copies in declaration order.
+    let mut unpack = String::new();
+    if used.contains(&"viewDir") {
+        unpack.push_str(match pass {
+            "deferred" => "  fixed3 viewDir = normalize(IN.viewDir);\n",
+            "meta" => "  float3 worldViewDir = normalize(UnityWorldSpaceViewDir(worldPos));\n  fixed3 viewDir = worldViewDir;\n",
+            _ => "  fixed3 viewDir = worldViewDir;\n",
+        });
+    }
+    for m in s.members.iter().filter(|m| used.contains(&m.as_str())) {
+        unpack.push_str(&match m.as_str() {
+            "color" => "  surfIN.color = IN.color;\n".to_string(),
+            m => format!("  surfIN.{m} = {m};\n"),
+        });
+    }
     let mut t = template
-        .replace("@COLORDECL@", used("  fixed4 color : COLOR0;\n"))
-        .replace("@COLORVERT@", used("  o.color = v.color;\n"))
-        .replace("@COLORIN@", used("  surfIN.color = IN.color;\n"))
-        .replace(
-            "@COLORINIT@",
-            if s.color {
-                "  surfIN.color.x = 1.0;\n"
-            } else {
-                ""
-            },
-        )
+        .replace("@COLORDECL@", if_color("  fixed4 color : COLOR0;\n"))
+        .replace("@COLORVERT@", if_color("  o.color = v.color;\n"))
+        .replace("@INPUTIN@", &unpack)
+        .replace("@INPUTINIT@", &init)
         .replace("@LINE@", &line.to_string())
         .replace("@SNIPPET@", snippet)
         .replace("@SURF@", &s.func)
@@ -639,13 +669,15 @@ fn generate(body: &str, cg_line: usize, end_line: usize) -> Result<String, Strin
                 s.lighting
             ));
         }
-        let template = template(&s.lighting, p.template, mode).ok_or_else(|| {
-            format!(
-                "{} for {} lighting (mode {mode:?}) not supported yet",
-                p.comment, s.lighting
-            )
-        })?;
-        // Whether this pass reads an Input member (texcoord texture name, or `color`).
+        let mut template: std::borrow::Cow<str> = template(&s.lighting, p.template, mode)
+            .ok_or_else(|| {
+                format!(
+                    "{} for {} lighting (mode {mode:?}) not supported yet",
+                    p.comment, s.lighting
+                )
+            })?
+            .into();
+        // Whether this pass reads an Input member (texcoord texture name, or another member).
         let reads = |member: &str| {
             s.field_uvs.iter().any(|(field, deps)| {
                 deps.contains(member)
@@ -654,20 +686,54 @@ fn generate(body: &str, cg_line: usize, end_line: usize) -> Result<String, Strin
             })
         };
         let uvs: Vec<&String> = s.uvs.iter().filter(|uv| reads(uv)).collect();
-        let color = s.color && reads("color");
-        if s.color && !template.contains("@COLORINIT@") {
+        let used: Vec<&str> = s
+            .members
+            .iter()
+            .map(String::as_str)
+            .filter(|m| reads(m))
+            .collect();
+        // Placeholders exist in the plain Standard templates only; the shadow caster's unpack
+        // has no fixture yet.
+        if !s.members.is_empty()
+            && (!template.contains("@INPUTINIT@")
+                || (!used.is_empty() && !template.contains("@INPUTIN@")))
+        {
             return Err(format!(
-                "vertex color in the {} for {} lighting (mode {mode:?}) not supported yet",
-                p.comment, s.lighting
+                "Input {:?} in the {} for {} lighting (mode {mode:?}) not supported yet",
+                s.members, p.comment, s.lighting
             ));
+        }
+        if used.contains(&"viewDir") && p.template == "deferred" {
+            // The view direction interpolator is then always present (Ref/SurfaceViewDirAlbedo).
+            template = template
+                .replacen(
+                    "#ifndef DIRLIGHTMAP_OFF\n  float3 viewDir",
+                    "  float3 viewDir",
+                    1,
+                )
+                .replacen("TEXCOORD@R2@;\n#endif\n", "TEXCOORD@R2@;\n", 1)
+                .replacen(
+                    "  #ifndef DIRLIGHTMAP_OFF\n  o.viewDir = viewDirForLight;\n  #endif\n",
+                    "  o.viewDir = viewDirForLight;\n",
+                    1,
+                )
+                .into();
         }
         for (label, cond) in variants {
             g.push_str(&format!("// -------- variant for: {label}\n#if {cond}\n"));
-            g.push_str(&analysis(&s, p.reads_normal && !s.normal, &uvs, color));
+            g.push_str(&analysis(&s, p.reads_normal && !s.normal, &uvs, &used));
             if s.alpha && p.template.starts_with("forward") {
                 g.push_str("#define _ALPHABLEND_ON 1\n");
             }
-            let mut body = fill(template, &s, &uvs, color, &snippet, cg_line - 2);
+            let mut body = fill(
+                &template,
+                p.template,
+                &s,
+                &uvs,
+                &used,
+                &snippet,
+                cg_line - 2,
+            );
             if let Some(v) = &s.vertex {
                 // Every template has this line once, in the vertex shader.
                 const AT: &str = "  UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);\n";
