@@ -1,0 +1,51 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Status
+
+Planning/scaffold stage: crates are empty stubs. **PLAN.md is the source of truth**: read it before any work. Don't start feature work until the user explicitly says "build"; until then, discuss and update the plan.
+
+## Hard rules (PLAN §1)
+
+- **No Unity in the product**: not hidden, batchmode, or sidecar. Unity is allowed only in `tools/unity-ref/` to generate test fixtures, and never from `cargo test`.
+- Native Rust + wgpu only (no web/Electron UI). PC (VRChat DX11) first; keep the target platform a parameter so Quest/Android can follow.
+- Render the creator's actual shader code (ShaderLab/HLSL compiled per variant); don't hand-port shaders.
+- Don't redistribute third-party shaders, avatars, or VRChat SDK binaries. Read the user's local copies.
+- **Keep the dev PC responsive** (8 threads / 32 GB): don't raise `jobs` in `.cargo/config.toml`, keep GPU tests behind `--features gpu-tests`, run Unity fixture jobs one at a time at low priority with timeouts.
+
+## Commands
+
+`cargo` may not be on PATH on this machine (rustup's `.cargo\bin` is missing). If so, prefix it in PowerShell:
+
+```powershell
+$env:PATH = "$env:USERPROFILE\.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin;$env:PATH"
+```
+
+```powershell
+cargo check --workspace
+cargo fmt --all --check
+cargo clippy --workspace -- -D warnings
+cargo test --workspace
+cargo test -p <crate> <test_name>           # single test
+cargo test --workspace --features gpu-tests -- --test-threads=1   # GPU tests (once they exist)
+```
+
+## Architecture
+
+Cargo workspace: `crates/*` (libraries) and `apps/*` (binaries: `editor`, `mcp-server`).
+
+Data flow: `import` (glTF/VRM/FBX/PMX/.unitypackage) → `avatar` (the `avatar.json` recipe: humanoid map, VRChat components, expressions, animators) → `builder` → `unity-format` (UnityFS bundle + SerializedFile writer) → `.vrca`. The editor and the MCP server are two front ends over the same operations.
+
+Shaders: `shaderlab` parses ShaderLab (properties, passes, render state, keywords) → `shader-compiler` compiles each variant once: HLSL → DXBC via Windows' `d3dcompiler_47.dll` (shipped in the bundle), then that DXBC → SPIR-V (vkd3d-shader) for `renderer`, which emulates Unity's Built-in pipeline on wgpu. Never add a second HLSL compiler path; the preview must show what ships.
+
+Target Unity version is data, not code: format tables are keyed by version (2022.3.22f1 now, Unity 6 track planned). Phase 1 is a vertical slice proving VRChat loads our bundle; that gates everything else.
+
+Unity editor tools (Modular Avatar, NDMF, VRCFury, lilToon/Poiyomi lock-in): run their real C# in a separate .NET worker process (`crates/dotnet-host` launches it; IPC to Rust) against our own API-compatible `UnityEngine`/`UnityEditor` shim assemblies in `dotnet/` (PLAN §9). While tools run, the C# object graph is authoritative and is serialized back to the Rust model afterwards. Never copy Unity code or IL into the shim.
+
+`vrchat-api` implements upload by reverse-engineering the SDK upload flow (PLAN §6 D1, Phase 7); develop against a test account, keep credentials in the OS credential store. UI is egui on wgpu, sharing the renderer's device (no GPUI).
+
+## Conventions
+
+- Add a dependency only in the phase that needs it.
+- Commits: `<area>: <Imperative summary>`, e.g. `unity-format: Add UnityFS header reader`.

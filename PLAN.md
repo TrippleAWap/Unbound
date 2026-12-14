@@ -1,0 +1,223 @@
+# vrc-avatar-mcp — Plan
+
+A native Rust tool that imports avatars from any common source, renders them with
+their real shaders through wgpu, lets you edit them by hand or through an MCP
+server, and writes a VRChat-loadable PC avatar bundle, **without Unity in the
+product**.
+
+Status: **planning / scaffold only.** No feature code yet. Work starts when the user says "build".
+
+---
+
+## 1. Hard rules
+
+1. **No Unity in the product.** Not hidden, not batch mode, not as a sidecar. Unity may
+   only be used on a dev machine to produce *reference fixtures* for tests (see §7).
+2. **Native only.** Rust app with wgpu (DX12/Vulkan). No Electron or web UI.
+3. **PC (Windows, DX11 target in VRChat) first.** Quest/Android is a later phase and
+   must not be blocked by today's design choices (keep the platform as a parameter).
+4. **All shaders.** Render the creator's actual shader code; don't hand-port shaders.
+5. **All model sources:** glTF/glb, VRM, FBX, PMX, `.unitypackage`, later `.blend`.
+6. **Don't lag or crash the dev PC** (8 threads / 32 GB). See §8.
+7. **No redistribution** of third-party paid shaders, avatars or SDK binaries. We read
+   what the user has locally.
+
+## 2. Architecture
+
+```
+apps/editor        native UI (egui on wgpu): viewer, inspector, toggles, PhysBones
+apps/mcp-server    MCP server (rmcp, stdio): same operations as the editor, plus PNG renders
+        │
+        ▼
+crates/avatar          avatar.json recipe: humanoid map, components, expressions, animators
+crates/import          glTF/VRM, FBX (ufbx), PMX, .unitypackage (+ Unity YAML, .meta import settings)
+crates/shaderlab       ShaderLab parser: properties, passes, render state, keywords, variants
+crates/shader-compiler HLSL → DXBC once (d3dcompiler_47); DXBC → SPIR-V for the viewer (vkd3d-shader)
+crates/renderer        wgpu Built-in RP emulation: ForwardBase/Add, ShadowCaster, GrabPass, SH probes
+crates/unity-format    UnityFS bundles, SerializedFile v22, type trees: read + write
+crates/builder         avatar → Unity objects → .vrca bundle (PC)
+crates/vrchat-api      upload via the reverse-engineered SDK upload flow (§6 D1), behind an `upload` feature
+crates/dotnet-host     launches the .NET worker process and exposes the avatar model over IPC (§9)
+dotnet/                C# side: UnityEngine/UnityEditor API shim, bridge, NDMF host
+```
+
+One source of truth for shaders: compile each variant **once** with FXC (`d3dcompiler_47`)
+to DXBC, the same bytes that ship in the bundle. The viewer gets SPIR-V by translating that
+DXBC (vkd3d-shader, LGPL, dynamically linked; or HLSLcc), loaded via wgpu SPIR-V passthrough.
+No second HLSL compiler, so the preview shows what ships. This also avoids naga's frontend gaps.
+
+Target engine: VRChat creators build with **Unity 2022.3.22f1** (the player client moved to
+Unity 6 in Oct 2026; a Unity 6 SDK is in QA). Every format table (type trees, SerializedFile
+version, shader blob layout, keyword encoding) is keyed by Unity version, with a Unity 6 track
+planned from the start.
+
+## 3. Phases and exit criteria
+
+Each phase ends with tests passing and a short demo. Fixture-based checks use a pinned
+manifest per fixture (camera, lights, resolution, MSAA, background).
+
+### Phase 0: Scaffold (done)
+- Workspace, crates, plan, dev rules, resource limits. **Exit:** `cargo check` passes.
+
+### Phase 1: Vertical slice, "does VRChat load our bundle?" (the existential risk first)
+- `unity-format`: minimal reader + writer (UnityFS LZ4HC, SerializedFile, built-in type trees
+  from public dumps).
+- Type-tree generator for MonoBehaviours from the user's local VRChat SDK DLLs (Cecil-style,
+  following Unity's serialization rules).
+- Objects: GameObject, Transform, MeshFilter/MeshRenderer (cube), Material pointing at a
+  built-in shader by PPtr into `unity_builtin_extra` (no shader compiling yet),
+  `VRCAvatarDescriptor`, generic rig.
+- **Exit:** the bundle loads in the VRChat PC client via the local test path. If it's rejected,
+  stop and reassess the project before anything else.
+
+### Phase 2: Import + basic writer
+- `import`: glTF/glb + VRM, FBX via ufbx (match Unity's ModelImporter: scale, axes, blendshape
+  normals, **fileID assignment**: `internalIDToNameTable`/name hashing), PMX, `.unitypackage`
+  (guid folders → YAML; nested prefab variants, PrefabInstance + m_Modifications).
+- Writer: SkinnedMeshRenderer, Mesh (skin weights, blendshapes), Texture2D (BC7/DXT5 + mips).
+- **Exit:** semantic diff of our bundles vs Unity-built fixtures shows no differences in written
+  fields (byte-identical is a stretch goal); round-trips through AssetRipper/UnityPy.
+
+### Phase 3: Shaders (one compile path)
+- `shaderlab` parser; variant selection (multi_compile × shader_feature actually used);
+  variant budget per shader.
+- Includes: Unity's published built-in shader source (license check first) rather than
+  hand-written UnityCG shims.
+- **Surface shaders** (`#pragma surface`): our own expander to vertex/fragment, or a defined
+  fallback; decide after measuring how many target avatars need it.
+- FXC → DXBC + reflection → Unity SerializedShader d3d11 blob (bundle); DXBC → SPIR-V (viewer).
+- Poiyomi: accept only **pre-locked** materials until Phase 6 can run lock-in.
+- **Exit:** for each shader in the fixture set: SSIM ≥ 0.95 at 512² vs Unity reference, both
+  in our viewer and when our bundle is loaded in VRChat.
+
+### Phase 4: Renderer + editor + MCP
+- `renderer`: Built-in pipeline emulation (ForwardBase/Add, ShadowCaster, GrabPass, SH probes),
+  lighting presets. Request adapter limits (uber-shaders exceed default 16 sampled textures).
+- Editor (egui on wgpu, same device as `renderer`) and MCP server, with a **single owner process** for a project (the other front end
+  connects to it), so the two never edit one project at the same time.
+- **Exit:** fixture avatars render at SSIM ≥ 0.95; MCP `render_preview` matches editor output.
+
+### Phase 5: Avatar
+- Humanoid `Avatar` (AvatarConstant), validated vs ≥ 10 rigs.
+- **Compiled animator data:** AnimatorController `ControllerConstant` (hashed names) and
+  AnimationClip muscle clips (CRC-hashed binding paths). As hard as AvatarConstant; same
+  fixture-corpus approach.
+- VRChat components to the SDK's field layout: PhysBones, Contacts, constraints, expressions.
+- Performance rank estimate (PC limits).
+- **Exit:** in VRChat: visemes, eye look, toggles and PhysBones work on the fixture avatars.
+
+### Phase 6: Editor-only tools (.NET compat layer, §9)
+- NDMF host → Modular Avatar → Avatar Optimizer → lilToon/Poiyomi lock-in → VRCFury.
+- **Exit:** a named list of N booth avatars (§6, still open) builds without manual fixes and passes
+  the Phase 5 in-VRChat checks.
+
+### Phase 7: Upload
+- Reverse-engineer the VRChat SDK upload flow from the user's local SDK (login + 2FA, avatar
+  record create/update, file + version records, signature/delta files, chunked upload,
+  finalize). Capture with a proxy on a test account; document in `docs/upload-protocol.md`.
+- Credentials via the OS credential store; never logged.
+- **Exit:** a Phase 5 avatar uploads to a test account and loads for another user.
+
+### Phase 8: Later
+- Unity 6 SDK track, if not already forced earlier.
+- Quest/Android: ASTC textures, mobile shader fallbacks, stricter perf limits.
+- `.blend` import; geometry/tessellation shader emulation via compute.
+
+## 4. MCP server tools (draft)
+
+| Tool | Purpose |
+|---|---|
+| `project_open` / `project_save` | Load/save an avatar project (avatar.json + assets) |
+| `import_model` | glb/vrm/fbx/pmx/unitypackage |
+| `inspect` | Hierarchy, bones, meshes, blendshapes, materials |
+| `map_humanoid` | Auto-map + manual overrides |
+| `set_material` / `set_shader_property` | Material edits |
+| `add_toggle` / `add_physbone` / `add_contact` / `set_visemes` | VRChat features |
+| `render_preview` | Offscreen render → PNG (angle, lighting preset, size ≤ 1024) |
+| `perf_rank` | Estimated PC performance rank + what's driving it |
+| `build` | Write .vrca |
+| `upload` | Phase 6 only |
+
+## 5. Key risks
+
+| Risk | Mitigation |
+|---|---|
+| Unity's SerializedShader / d3d11 blob layout is undocumented | Start from AssetRipper/UnityPy readers; validate with dev-only Unity fixtures |
+| Humanoid AvatarConstant math is undocumented | Fixture corpus (≥ 10 rigs), diff field-by-field |
+| VRChat Unity version moves | Unity version + type trees are data, not code; one table per version |
+| VRChat rejects/blocks non-SDK bundles | Phase 1 vertical slice answers it before other work |
+| Unity 6 SDK lands mid-project | Version-keyed format tables; Unity 6 track |
+| Compiled animator/clip data undocumented | Fixture corpus, field-by-field diff (Phase 5) |
+| Surface shaders need Unity's closed generator | Own expander or fallback (Phase 3) |
+| Account action from non-SDK builds/uploads | Accepted by user (§6 D5); develop against a test account |
+| Upload protocol changes on VRChat's side | Protocol documented + integration test against test account |
+| DXBC→SPIR-V translation gaps | vkd3d-shader primary, HLSLcc fallback; SPIR-V passthrough avoids naga |
+| Geometry/tessellation shaders | Fallback variant first, compute emulation later |
+| Editor-only C# tooling (MA, VRCFury, lock-in) | Run it on .NET via our Unity API shim (§9); Rust rewrite as fallback |
+
+## 6. Decisions
+
+Decided 2026-12-13:
+
+| # | Topic | Decision |
+|---|---|---|
+| D1 | Upload | **In scope.** Reverse-engineer the SDK's upload flow (Phase 7). "Build .vrca locally" is the fallback if it can't be made to work. |
+| D2 | First priority | Vertical slice first (Phase 1: does VRChat load our bundle?). |
+| D3 | Unity version | 2022.3.22f1 now. Unity 6 is later (Phase 8); format tables stay version-keyed. |
+| D4 | UI | **egui on wgpu** (`egui-wgpu`), sharing the renderer's wgpu device. No GPUI. Why: lightest wgpu-native UI, draws only on input (0% CPU idle), sub-ms UI cost so the 3D viewport gets the GPU, viewport embeds as a plain wgpu texture, `egui_dock` for editor panels. Precedent: Rerun's viewer (egui + wgpu). Rejected: iced (heavier retained/Elm model, awkward custom 3D views), Slint (wgpu path less mature; licensing), Xilem (immature). |
+| D5 | Legal review | Deferred by the user (creative/personal use). Account risk on upload is accepted by the user. |
+
+Still open:
+- **Reference avatar list:** name the N booth avatars for Phase 3–6 exit criteria.
+
+## 7. Unity for tests only (dev machine)
+
+- Lives in `tools/unity-ref/`, never linked or invoked by product code.
+- Produces fixtures once; fixtures are committed (small) or cached in `fixtures/` (large, gitignored).
+- Bundle/Avatar/animator fixtures: `-batchmode -nographics -quit`.
+- **Render fixtures: `-batchmode -quit` without `-nographics`** (no graphics device means no
+  rendering).
+- One instance at a time, BelowNormal priority, memory cap via job object, hard timeout.
+  Normal `cargo test` never runs Unity.
+
+## 8. Keep the PC responsive
+
+- `.cargo/config.toml`: `jobs = 4` (half of 8 threads). Dev profile keeps debug info small.
+- Tests: GPU tests behind `--features gpu-tests`, run single-threaded, offscreen ≤ 512².
+- Editor: redraw on demand (no busy loop), vsync on, frame cap when unfocused.
+- Shader variant compiles: bounded worker pool (≤ 4), per-shader variant budget, on-disk cache
+  keyed by source hash. BC7 encoding uses a fast ISPC-class encoder in the same pool.
+- `jobs = 4` doesn't cap linker/rustc memory; fine at 32 GB, revisit if linking spikes.
+- Long jobs (Unity fixtures, big imports) run at BelowNormal priority with timeouts.
+- .NET runs in a child process only when a project uses editor tools; it exits after the build.
+
+## 9. .NET compat layer for Unity editor tools
+
+Goal: run the real C# of Modular Avatar, NDMF plugins, VRCFury, lilToon/Poiyomi editor
+scripts, so we inherit that ecosystem instead of rewriting it.
+
+- **Process model:** a separate `dotnet-worker` child process (IPC to the Rust side), because
+  CoreCLR can't be unloaded, has no per-plugin memory limits, and a StackOverflow kills its
+  process. OS job object enforces memory/CPU/time limits; a crash fails only that tool.
+- **Runtime:** .NET 8+ CoreCLR hosted via hostfxr (`netcorehost` crate) in the worker.
+  ~70 MB on disk, MIT, redistributable. Unity uses Mono/.NET Standard 2.1; most editor
+  code runs on CoreCLR. Mono embedding is the fallback if we hit gaps.
+- **Shim assemblies:** our own `UnityEngine.CoreModule`, `UnityEngine.AnimationModule`,
+  `UnityEditor` etc., with matching assembly/type names, so prebuilt DLLs bind to them.
+  Implemented from the public API docs; no Unity code or IL copied. Objects
+  calls cross to Rust over IPC (`crates/dotnet-host`).
+- **Serializer (own work item):** while tools run, the **C# object graph is authoritative**.
+  Needs a Unity-compatible serializer in the shim: prefab YAML → real C# instances,
+  `[SerializeReference]`, `[FormerlySerializedAs]`, `ISerializationCallbackReceiver`,
+  SerializedObject/Property over those objects, and writing results back to the Rust model.
+- **Source packages** (`.cs` in `.unitypackage`/VPM): compiled with Roslyn against the shim,
+  honoring `.asmdef` references and `#define`s Unity would set (UNITY_2022_3, UNITY_EDITOR, VRC_SDK_VRCSDK3…).
+- **API surface:** grow on demand. Record each tool's actually-used APIs (scan its IL),
+  implement those first. Expected core: Object/GameObject/Transform/Component, Mesh,
+  Material/Shader properties, AnimatorController (UnityEditor.Animations), AnimationClip,
+  AssetDatabase (in-memory), SerializedObject/SerializedProperty, EditorUtility, Undo (no-op).
+- **VRChat SDK:** load the user's local SDK assemblies (from VCC), not redistributed;
+  invoke `IVRCSDKPreprocessAvatarCallback` the way the SDK build does.
+- **Failure handling:** a failing tool gives a clear error and the option to build without it.
+- **Risks:** editor UI code (IMGUI/UIElements) referenced at load time → stub the types;
+  reflection into Unity internals (some tools do it) → per-tool patches; API surface size.

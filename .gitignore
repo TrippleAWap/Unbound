@@ -1,0 +1,5 @@
+/target
+/fixtures/large/
+/dotnet/**/bin/
+/dotnet/**/obj/
+*.vrca
