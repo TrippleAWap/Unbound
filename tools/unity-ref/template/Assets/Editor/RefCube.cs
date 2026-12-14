@@ -62,6 +62,8 @@ public static class RefCube
         }
         var outName = Environment.GetEnvironmentVariable("REF_NAME");
         if (string.IsNullOrEmpty(outName)) outName = "ref-cube";
+        if (!string.IsNullOrEmpty(shaderName))
+            DumpSurfaceCode(Shader.Find(shaderName), Path.Combine(outDir, outName + ".generated.shader"));
 
         EditorSceneManager.SaveScene(scene, "Assets/RefCube.unity");
 
@@ -95,5 +97,40 @@ public static class RefCube
         File.Copy(Path.Combine(tmpU, build.assetBundleName), Path.Combine(outDir, outName + "-uncompressed.unity3d"), true);
         File.Copy(prefabPath, Path.Combine(outDir, outName + ".prefab"), true);
         Debug.Log("RefCube: wrote " + outDir);
+    }
+
+    // For a surface shader, saves the code Unity's surface generator expands it to (what the
+    // inspector's "Show generated code" writes to Temp/GeneratedFromSurface-<name>.shader).
+    static void DumpSurfaceCode(Shader shader, string outPath)
+    {
+        var path = AssetDatabase.GetAssetPath(shader);
+        if (string.IsNullOrEmpty(path) || !File.ReadAllText(path).Contains("#pragma surface")) return;
+        var m = typeof(ShaderUtil).GetMethod("OpenParsedSurfaceShader",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+        if (m == null) throw new Exception("ShaderUtil.OpenParsedSurfaceShader not found");
+        Debug.Log("RefCube: " + m);
+        var generated = Path.Combine("Temp", "GeneratedFromSurface-" + shader.name.Replace('/', '-') + ".shader");
+        if (File.Exists(generated)) File.Delete(generated);
+        try
+        {
+            // Shader first; any other parameter gets its type's default.
+            var args = Array.ConvertAll(m.GetParameters(), p =>
+                p.ParameterType == typeof(Shader) ? shader
+                : p.ParameterType.IsValueType ? Activator.CreateInstance(p.ParameterType) : null);
+            m.Invoke(null, args);
+        }
+        catch (Exception e)
+        {
+            // Opening the file in an external editor may fail in batch mode; the file is
+            // written before that.
+            Debug.Log("RefCube: OpenParsedSurfaceShader threw " + e.InnerException?.Message);
+        }
+        if (!File.Exists(generated))
+        {
+            var found = Directory.GetFiles("Temp", "GeneratedFromSurface-*");
+            if (found.Length == 0) throw new Exception("no generated surface code in Temp");
+            generated = found[0];
+        }
+        File.Copy(generated, outPath, true);
     }
 }

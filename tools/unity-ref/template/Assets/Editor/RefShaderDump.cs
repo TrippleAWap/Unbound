@@ -45,11 +45,20 @@ public static class RefShaderDump
 
         var data = ShaderUtil.GetShaderData(shader);
         string[][] variants = { new string[0], new[] { "STEREO_INSTANCING_ON" }, new[] { "UNITY_SINGLE_PASS_STEREO" } };
+        // REF_DUMP_VARIANTS (optional): ';'-separated variants, each a space-separated keyword
+        // list ("-" = none), instead of the stereo ones. REF_DUMP_PASS (optional): pass index.
+        var variantsEnv = Environment.GetEnvironmentVariable("REF_DUMP_VARIANTS");
+        if (!string.IsNullOrEmpty(variantsEnv))
+            variants = variantsEnv.Split(';').Select(v => v.Trim() == "-" ? new string[0]
+                : v.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)).ToArray();
+        var passEnv = Environment.GetEnvironmentVariable("REF_DUMP_PASS");
+        int onlyPass = string.IsNullOrEmpty(passEnv) ? -1 : int.Parse(passEnv);
         for (int si = 0; si < data.SubshaderCount; si++)
         {
             var sub = data.GetSubshader(si);
             for (int pi = 0; pi < sub.PassCount; pi++)
             {
+                if (onlyPass >= 0 && pi != onlyPass) continue;
                 foreach (var stage in new[] { ShaderType.Vertex, ShaderType.Fragment })
                 {
                     foreach (var kw in variants)
@@ -76,7 +85,7 @@ public static class RefShaderDump
                         var t = result.GetType();
                         var code = (string)t.GetProperty("PreprocessedCode").GetValue(result);
                         var ok = t.GetProperty("Success").GetValue(result);
-                        var name = string.Format("s{0}p{1}-{2}-{3}.hlsl", si, pi, stage, kw.Length == 0 ? "none" : kw[0]);
+                        var name = string.Format("s{0}p{1}-{2}-{3}.hlsl", si, pi, stage, kw.Length == 0 ? "none" : string.Join("+", kw));
                         File.WriteAllText(Path.Combine(dir, name), code ?? "");
                         info.AppendLine(name + " success=" + ok);
                     }
