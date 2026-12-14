@@ -31,7 +31,8 @@ new source.
 | [`photon-messages.md`](photon-messages.md) | OperationRequest / OperationResponse / Event bodies, every Photon code enum, per-operation parameter sets | `crates/photon-proto`, `crates/photon-realtime` |
 | [`vrchat-events.md`](vrchat-events.md) | VRChat event codes and their payloads, moderation, player properties | `crates/vrc-net` |
 | [`vrchat-movement.md`](vrchat-movement.md) | Movement, IK and avatar-parameter bit packing | `crates/vrc-net/src/movement.rs` |
-| [`unity-assetbundle.md`](unity-assetbundle.md) | UnityFS bundles, SerializedFile, TypeTree, the asset classes the renderer loads | `crates/unity-assets` |
+| [`unity-assetbundle.md`](unity-assetbundle.md) | UnityFS bundles, SerializedFile, TypeTree, the asset classes the renderer loads | `crates/unity-format` |
+| [`unity-shader.md`](unity-shader.md) | Shader platform blob (d3d11 programs, parameters, bind channels), the DXBC pieces we read, Unity's d3d11 compile recipe | `crates/shader-compiler` |
 
 ## Status tags
 
