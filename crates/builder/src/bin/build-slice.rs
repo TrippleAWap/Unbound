@@ -1,15 +1,15 @@
 //! Writes the Phase 1 slice avatar.
 //!
-//! `build-slice <out.vrca> [--name NAME] [--no-test-marker] [--no-pipeline] [--no-descriptor] [--no-animator]`
+//! `build-slice <out.vrca> [--name NAME] [--no-test-marker] [--no-pipeline] [--no-descriptor] [--no-animator] [--material none|builtin-extra|inline-standard|inline-no-shader]`
 
-use builder::slice::{SliceOptions, build_slice};
+use builder::slice::{SliceMaterial, SliceOptions, build_slice};
 use builder::typetrees::TypeTrees;
 
 fn main() {
     let mut args = std::env::args().skip(1);
     let out = args
         .next()
-        .expect("usage: build-slice <out.vrca> [--name NAME] [--no-test-marker] [--no-pipeline] [--no-descriptor] [--no-animator]");
+        .expect("usage: build-slice <out.vrca> [--name NAME] [--no-test-marker] [--no-pipeline] [--no-descriptor] [--no-animator] [--material none|builtin-extra|inline-standard|inline-no-shader]");
     let mut opts = SliceOptions::default();
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -18,6 +18,15 @@ fn main() {
             "--no-pipeline" => opts.pipeline_manager = false,
             "--no-descriptor" => opts.descriptor = false,
             "--no-animator" => opts.animator = false,
+            "--material" => {
+                opts.material = match args.next().expect("--material value").as_str() {
+                    "none" => SliceMaterial::None,
+                    "builtin-extra" => SliceMaterial::BuiltinExtra,
+                    "inline-standard" => SliceMaterial::InlineStandard,
+                    "inline-no-shader" => SliceMaterial::InlineNoShader,
+                    m => panic!("unknown material {m}"),
+                }
+            }
             _ => panic!("unknown arg {a}"),
         }
     }

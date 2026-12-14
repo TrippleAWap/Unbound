@@ -34,3 +34,25 @@ dotnet run -c Release --project tools/typetree-gen -- --dump <InfoJson> --out cr
   --dll <VRC.Dynamics.dll> --script VRC.SDK3.Avatars.Components.VRCAvatarDescriptor --script VRC.Core.PipelineManager `
   --script VRC.SDK3.VRCTestMarker
 ```
+
+## Checked against a Unity-built reference (2026-12-13)
+
+`tools/unity-ref/run-ref.ps1` builds the same cube avatar with Unity 2022.3.22f1 and the VRChat
+SDK 3.10.7, following the SDK's Build & Test steps. Results of comparing and testing in VRChat:
+
+- Built-in class trees (1, 4, 23, 33, 115, 142) match Unity's exactly.
+- Our UnityFS and SerializedFile writers are fine: Unity's bundle re-emitted through
+  `rewrap`/`mutate` (see `crates/unity-format/examples`) loads in VRChat.
+- **`unity_builtin_extra` is not usable from avatar bundles.** VRChat's player copy lacks
+  Default-Material (10303) and the Standard shader (46); referencing either fails the whole load
+  with "Error unpacking asset from asset bundle. Current state: 5". Unity copies built-in-extra
+  assets (Material + Shader) into the bundle. `unity default resources` (e.g. Cube mesh 10202)
+  is referenced externally and works.
+- Generated script trees differ from Unity's in meta flags (`0x1` hide-in-inspector,
+  `0x200000`, `0x4000` placement on arrays) and in fixed `byte_size` for some structs
+  (e.g. `EyeRotations` 33). VRChat still loads ours, since readers follow the stored tree;
+  fix the generator before relying on Unity's fast path.
+- `script_id` and `old_type_hash` for scripts differ from Unity's; VRChat does not reject ours.
+  Unity's values for VRCAvatarDescriptor / PipelineManager / VRCTestMarker:
+  `91784a14…b4a379`/`f76e57d8…00fde82`, `223e24e4…4d12`/`3607af82…49dd`,
+  `869ab163…3437`/`23c38dbd…195`.

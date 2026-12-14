@@ -109,6 +109,8 @@ pub mod builtin {
     pub const CUBE_MESH: i64 = 10202;
     /// `Default-Material` in builtin extra.
     pub const DEFAULT_MATERIAL: i64 = 10303;
+    /// `Standard` shader in `unity_builtin_extra`.
+    pub const STANDARD_SHADER: i64 = 46;
 }
 
 struct Obj {

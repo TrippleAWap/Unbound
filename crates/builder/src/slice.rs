@@ -2,7 +2,7 @@
 //!
 //! Hierarchy: `<name>` (Transform, Animator, VRCAvatarDescriptor, PipelineManager,
 //! VRCTestMarker) → `Body` (Transform, MeshFilter → built-in Cube, MeshRenderer →
-//! Default-Material). No shader compiling and no humanoid rig.
+//! a material inside the bundle, see [`SliceMaterial`]). No shader compiling and no humanoid rig.
 
 use rand_digits::digits;
 use unity_assets::value::{Object, Value};
@@ -38,6 +38,26 @@ pub struct SliceOptions {
     pub descriptor: bool,
     /// Adds an `Animator` to the root.
     pub animator: bool,
+    /// The cube's material.
+    pub material: SliceMaterial,
+}
+
+/// Material choices for the slice cube.
+///
+/// VRChat's player `unity_builtin_extra` lacks Default-Material (10303) and the Standard shader
+/// (46): a bundle referencing either fails with "Error unpacking asset" (tested in VRChat
+/// 2026-12-13). Unity copies built-in-extra assets into each bundle; until we compile shaders
+/// into the bundle, the slice uses a shaderless material (renders as the error shader).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SliceMaterial {
+    /// No material slots.
+    None,
+    /// External `unity_builtin_extra` Default-Material (fails in VRChat).
+    BuiltinExtra,
+    /// Material inside the bundle using the built-in-extra Standard shader (fails in VRChat).
+    InlineStandard,
+    /// Material inside the bundle with no shader (loads in VRChat).
+    InlineNoShader,
 }
 
 impl Default for SliceOptions {
@@ -51,6 +71,7 @@ impl Default for SliceOptions {
             pipeline_manager: true,
             descriptor: true,
             animator: true,
+            material: SliceMaterial::InlineNoShader,
         }
     }
 }
@@ -193,7 +214,26 @@ pub fn build_slice(trees: &TypeTrees, opts: &SliceOptions) -> Result<Vec<u8>, St
     e(mf.set("m_Mesh", cube))?;
     b.add(filter, class::MESH_FILTER, mf);
 
-    let material = b.external(builtin::BUILTIN_EXTRA, builtin::DEFAULT_MATERIAL);
+    let materials = match opts.material {
+        SliceMaterial::None => vec![],
+        SliceMaterial::BuiltinExtra => {
+            vec![b.external(builtin::BUILTIN_EXTRA, builtin::DEFAULT_MATERIAL)]
+        }
+        SliceMaterial::InlineStandard | SliceMaterial::InlineNoShader => {
+            let shader = if opts.material == SliceMaterial::InlineStandard {
+                b.external(builtin::BUILTIN_EXTRA, builtin::STANDARD_SHADER)
+            } else {
+                pptr(0, 0)
+            };
+            let mat_id = b.alloc();
+            let mut mat = b.new_value(class::MATERIAL)?;
+            e(mat.set("m_Name", Value::String("Default-Material".into())))?;
+            e(mat.set("m_Shader", shader))?;
+            e(mat.set("m_CustomRenderQueue", Value::Int(-1)))?;
+            b.add(mat_id, class::MATERIAL, mat);
+            vec![pptr(0, mat_id)]
+        }
+    };
     let mut mr = b.new_value(class::MESH_RENDERER)?;
     e(mr.set("m_GameObject", pptr(0, body_go)))?;
     e(mr.set("m_Enabled", Value::Bool(true)))?;
@@ -217,7 +257,7 @@ pub fn build_slice(trees: &TypeTrees, opts: &SliceOptions) -> Result<Vec<u8>, St
             crate::assetbundle::floats(&["x", "y", "z", "w"], &[1.0, 1.0, 0.0, 0.0]),
         ))?;
     }
-    e(mr.set("m_Materials", Value::Array(vec![material])))?;
+    e(mr.set("m_Materials", Value::Array(materials)))?;
     b.add(renderer, class::MESH_RENDERER, mr);
 
     let (asset_path, bundle_name) = sdk_names(&opts.blueprint_id);
@@ -242,7 +282,9 @@ mod tests {
         assert!(node.path.starts_with("CAB-"));
         let f = SerializedFile::parse(b.read_node(&node).unwrap()).unwrap();
         assert_eq!(f.unity_version, "2022.3.22f1");
-        assert_eq!(f.externals.len(), 2);
+        // VRChat can't resolve unity_builtin_extra assets: only default resources (Cube mesh).
+        let externals: Vec<&str> = f.externals.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(externals, [builtin::DEFAULT_RESOURCES.0]);
         assert_eq!(f.script_types.len(), 3);
         let limits = ReadLimits::default();
         // Every object reads back through its own type tree.
