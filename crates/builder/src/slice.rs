@@ -37,7 +37,8 @@ pub struct SliceOptions {
 impl Default for SliceOptions {
     fn default() -> Self {
         Self {
-            name: "vrc-avatar-mcp slice".into(),
+            // No spaces: VRChat builds an API URL from the test avatar file name.
+            name: "vrc-avatar-mcp-slice".into(),
             blueprint_id: String::new(),
             height: 1.0,
             test_marker: true,
@@ -241,7 +242,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(names, ["vrc-avatar-mcp slice", "Body"]);
+        assert_eq!(names, ["vrc-avatar-mcp-slice", "Body"]);
         let ab = f.read_value(f.object(1).unwrap(), &limits).unwrap();
         let container = ab.get("m_Container").unwrap();
         let Value::Map(m) = container else { panic!() };

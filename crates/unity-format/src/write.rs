@@ -389,10 +389,18 @@ impl SerializedFileWriter {
             Self::write_type(&mut m, t, false)?;
         }
 
+        // Unity looks objects up by binary search, so the table must be sorted by path ID
+        // (real 2022.3 files are). Data is laid out in the same order.
+        let mut objects: Vec<&WriteObject> = self.objects.iter().collect();
+        objects.sort_by_key(|o| o.path_id);
+        if let Some(w) = objects.windows(2).find(|w| w[0].path_id == w[1].path_id) {
+            return Err(bad(format!("duplicate path ID {}", w[0].path_id)));
+        }
+
         // Object data offsets (relative to the data area), each object 8-aligned.
-        let mut offsets = Vec::with_capacity(self.objects.len());
+        let mut offsets = Vec::with_capacity(objects.len());
         let mut off = 0u64;
-        for o in &self.objects {
+        for o in &objects {
             if o.type_index >= self.types.len() {
                 return Err(bad(format!(
                     "object {} has type index out of range",
@@ -403,7 +411,7 @@ impl SerializedFileWriter {
             off = (off + o.data.len() as u64 + 7) & !7;
         }
         m.extend_from_slice(&(self.objects.len() as i32).to_le_bytes());
-        for (o, start) in self.objects.iter().zip(&offsets) {
+        for (o, start) in objects.iter().zip(&offsets) {
             while !(HEADER + m.len()).is_multiple_of(4) {
                 m.push(0);
             }
@@ -452,7 +460,7 @@ impl SerializedFileWriter {
         out.extend_from_slice(&0u64.to_be_bytes());
         debug_assert_eq!(out.len(), HEADER);
         out.extend_from_slice(&m);
-        for (o, start) in self.objects.iter().zip(&offsets) {
+        for (o, start) in objects.iter().zip(&offsets) {
             out.resize((data_offset + start) as usize, 0);
             out.extend_from_slice(&o.data);
         }
@@ -708,6 +716,9 @@ mod tests {
         assert_eq!(f.types[0].old_type_hash, Some([0xCD; 16]));
         assert_eq!(f.objects.len(), 2);
         assert!(f.objects.iter().all(|o| o.byte_start % 8 == 0));
+        // Added as 1, -7: written sorted by path ID.
+        let ids: Vec<i64> = f.objects.iter().map(|o| o.path_id).collect();
+        assert_eq!(ids, [-7, 1]);
         assert_eq!(f.script_types[0].local_identifier_in_file, 1);
         assert_eq!(f.externals[0].path, "Library/unity default resources");
         assert_eq!(f.externals[0].guid, [0x11; 16]);
