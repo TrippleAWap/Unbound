@@ -5,10 +5,44 @@ platform: `Shader.compressedBlob` holds, per platform, LZ4-compressed segments; 
 segment is the **platform blob** documented here. It is an entry table of compiled programs
 (one per stage and keyword variant) and per-variant parameter records. The blob indices are
 referenced from the `SerializedShader` parsed form (`m_PlayerSubPrograms[].m_BlobIndex`,
-`m_ParameterBlobIndices`), which is TypeTree data (see the Shader tree in the type dump), not
-covered here. Also documented: the DXBC container pieces `shader-compiler` reads (chunk table,
-signatures, RDEF), and how Unity produces the stored DXBC. Out of scope: other graphics APIs,
-the LZ4 framing (plain LZ4 block, see `unity-assetbundle.md`), and the parsed form.
+`m_ParameterBlobIndices`), which is TypeTree data (its layout is the Shader tree in the type
+dump); the rules Unity follows to fill it from a `.shader` file are in *Parsed form* below.
+Also documented: the DXBC container pieces `shader-compiler` reads (chunk table, signatures,
+STAT, RDEF), and how Unity produces the stored DXBC. Out of scope: other graphics APIs and the
+LZ4 framing (plain LZ4 block, see `unity-assetbundle.md`; Unity compresses shader blobs with
+LZ4HC level 9, which `lz4_flex` does not produce, so our compressed bytes differ).
+
+### Parsed form
+
+`crates/builder/src/shader.rs` reproduces Unity's `m_ParsedForm` for the four reference
+shaders field for field, and the whole Shader object byte for byte once Unity's editor hash,
+`gpuProgramID` and LZ4HC bytes are put in (`crates/builder/tests/shader_fixtures.rs`). Rules:
+
+- Properties: type per `enum ShaderPropertyType`; recognised flag attributes become
+  `enum ShaderPropertyFlags` bits and are dropped from `m_Attributes`; other attributes keep
+  their text (`Enum(UnityEngine.Rendering.CullMode)`). `m_DefValue` = default (Float/Int),
+  `[default, min, max, 0]` (Range), 4 values (Color/Vector), the int's bits (Integer).
+  Non-texture `m_DefTexture` = `("", 1)`.
+- Tags are maps sorted by byte order. Keys `LightMode`, `Queue`, `IgnoreProjector`,
+  `ForceNoShadowCasting` are uppercased; `LightMode`'s value is uppercased; the values of
+  `IgnoreProjector`, `ForceNoShadowCasting` and `DisableBatching` are lowercased; other tags
+  are kept as written. Each pass's `m_State.m_Tags` = subshader tags + pass tags; the pass's
+  own `m_Tags` stays empty. Standard's passes also get `SHADOWSUPPORT=true` [uncertain] when
+  the subshader has a ShadowCaster pass and no `ForceNoShadowCasting` (not generated yet).
+- Passes with `LightMode=Meta` are stripped. The pass name goes to `m_State.m_Name`.
+- `m_State`: defaults are blend One/Zero, colMask 15, zClip 1, zTest 4 (LEqual), zWrite 1,
+  culling 2 (Back), stencil comp 8 (Always), masks 255. Subshader commands apply first, then
+  the pass's. `[_Prop]` arguments store `name=_Prop, val=0`. `Blend`/`BlendOp` without an
+  alpha part copy the color part. `Blend N …`/`ColorMask m N` set `rtBlendN` and
+  `rtSeparateBlend`. `Stencil { Comp/Pass/Fail/ZFail }` fill `stencilOp`; the `…Front`/`…Back`
+  forms fill `stencilOpFront`/`stencilOpBack`.
+- `m_ShaderRequirements` by `#pragma target`: 2.5 → 33, 3.0 → 227, 3.5/4.0 → 4075,
+  4.5/5.0 → 1101803; the `STEREO_INSTANCING_ON` variant ORs in 4075.
+- Every shader declares the four stereo keywords; d3d11 compiles the variants (none),
+  `STEREO_INSTANCING_ON` (keyword index 0) and `UNITY_SINGLE_PASS_STEREO` (1).
+- `m_NameIndices` (sorted map) numbers the names of the stage's common parameters in first-use
+  order: vertex then fragment; per stage textures, cbuffer bindings, then each cbuffer's
+  variables by offset. Non-common parameters get no name.
 
 Ground truth: Unity 2022.3.22f1 builds of `tools/unity-ref/template/Assets/RefShaders/*.shader`
 (fixtures `fixtures/unity-ref/shaders/*.d3d11.blob`), plus Unity's own Standard shader from the
@@ -129,6 +163,41 @@ enum class ShaderVertexComponent : u32 {
     Color     = 3,  // COLOR
     Unknown4  = 4,  // TODO never seen as a target
     TexCoord0 = 5,  // TEXCOORD0; TEXCOORDn = 5 + n up to TEXCOORD7 = 12
+};
+```
+
+### enum ShaderPropertyType
+Source: `crates/builder/src/shader.rs:71`.
+
+`m_Props[].m_Type` in the parsed form (Ref/State fixture).
+
+```cpp
+enum class ShaderPropertyType : i32 {
+    Color   = 0,
+    Vector  = 1,
+    Float   = 2, // also the legacy `Int` property
+    Range   = 3,
+    Texture = 4,
+    Int     = 5, // `Integer` property; default stored as the int's bit pattern
+};
+```
+
+### enum ShaderPropertyFlags
+Source: `crates/builder/src/shader.rs:71`.
+
+`m_Props[].m_Flags`, from attributes (Ref/State fixture).
+
+```cpp
+enum class ShaderPropertyFlags : i32 {
+    HideInInspector          = 0x001,
+    PerRendererData          = 0x002,
+    NoScaleOffset            = 0x004,
+    Normal                   = 0x008,
+    HDR                      = 0x010,
+    Gamma                    = 0x020,
+    NonModifiableTextureData = 0x040,
+    MainTexture              = 0x080,
+    MainColor                = 0x100,
 };
 ```
 
@@ -503,6 +572,10 @@ Entry 7, the fragment program without keywords (264 bytes at 0xaf4), up to the D
 | Parameters, common split, swap-remove | `crates/shader-compiler/src/entries.rs:193`, `:290`, `:329`, `:345` |
 | Entry order and dedup | `crates/shader-compiler/src/entries.rs:407` |
 | Unity's compile recipe | `crates/shader-compiler/src/unity.rs:1` |
+| `ShaderPropertyType`, `ShaderPropertyFlags` | `crates/builder/src/shader.rs:71` |
+| Parsed form: tags, requirements, state | `crates/builder/src/shader.rs:120`, `:55`, `:261` |
+| Parsed form: common parameters, name indices | `crates/builder/src/shader.rs:385` |
+| Whole Shader object | `crates/builder/src/shader.rs:600` |
 
 ## Open questions
 
@@ -514,3 +587,10 @@ Entry 7, the fragment program without keywords (264 bytes at 0xaf4), up to the D
   Sampler bindings are from third-party enums, not fixtures.
 - Whether `segment` is ever non-zero (large shaders split into several LZ4 segments?).
 - `m_IsPartialCB` in the parsed form was true for every common cbuffer seen.
+- `m_EditorDataHash` (Hash128 per platform) and `m_State.gpuProgramID` (rising per pass within
+  an editor session) are not reproduced: we write an MD4 of the pass source and 24 bits of it.
+  MD5/MD4/SpookyHash of the .shader text, the program text and Unity's preprocessed variants
+  did not match the editor hash.
+- `stageCounts` is `[2]` in every fixture (vertex + fragment only); meaning unconfirmed.
+- Requirements for target 4.6 and for geometry/tessellation programs; keyword variant order
+  with `multi_compile`/`shader_feature`; `SHADOWSUPPORT` and other tags not in the fixtures.
