@@ -29,8 +29,9 @@ shader), and the whole Shader object byte for byte once Unity's editor hash,
   `IgnoreProjector`, `ForceNoShadowCasting` and `DisableBatching` are lowercased; other tags
   are kept as written. Each pass's `m_State.m_Tags` = subshader tags + pass tags; the pass's
   own `m_Tags` stays empty. A pass using `multi_compile_fwdbase`,
-  `multi_compile_fwdadd_fullshadows` or `multi_compile_shadowcaster` also gets
-  `SHADOWSUPPORT=true` (Ref/KeywordsMix: also without a ShadowCaster pass in the subshader).
+  `multi_compile_fwdadd_fullshadows` or `multi_compile_shadowcaster` without the `noshadow`
+  option also gets `SHADOWSUPPORT=true` (Ref/KeywordsMix: also without a ShadowCaster pass in
+  the subshader; Ref/SurfaceAlpha: not with `noshadow`).
 - Passes with `LightMode=Meta` are stripped, but their keywords still enter `m_KeywordNames`
   (Ref/Surface: `EDITOR_VISUALIZATION`). The pass name goes to `m_State.m_Name`.
 - `m_State`: defaults are blend One/Zero, colMask 15, zClip 1, zTest 4 (LEqual), zWrite 1,
@@ -84,6 +85,13 @@ d3d11 player build of a VR project (fixtures Ref/Keywords, Ref/KeywordsMix, Stan
   - `multi_compile_fwdbase` keeps `DIRECTIONAL` × {`LIGHTPROBE_SH`} × {`SHADOWS_SCREEN`}, plus
     × {`VERTEXLIGHT_ON`} in the vertex stage only.
   - `multi_compile_fwdadd_fullshadows` keeps 13 fixed combinations.
+  - `multi_compile_fwdadd`, and `multi_compile_fwdadd_fullshadows noshadow`, declare `POINT
+    DIRECTIONAL SPOT POINT_COOKIE DIRECTIONAL_COOKIE` and keep each alone, in that order
+    (Ref/SurfaceLambert, Ref/SurfaceAlpha).
+  - `multi_compile_fwdbasealpha noshadow` declares `DIRECTIONAL LIGHTPROBE_SH
+    DYNAMICLIGHTMAP_ON LIGHTMAP_ON LIGHTMAP_SHADOW_MIXING DIRLIGHTMAP_COMBINED` (+
+    `VERTEXLIGHT_ON` in the vertex stage) and keeps `DIRECTIONAL`, `DIRECTIONAL LIGHTPROBE_SH`
+    (+ `DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON` in the vertex stage) (Ref/SurfaceAlpha).
   - `multi_compile_shadowcaster` keeps `SHADOWS_DEPTH` and `SHADOWS_CUBE`.
   - `multi_compile_prepassfinal` keeps {none, `LIGHTPROBE_SH`} × {none, `UNITY_HDR_ON`},
     `LIGHTPROBE_SH` innermost.
@@ -630,7 +638,7 @@ Entry 7, the fragment program without keywords (264 bytes at 0xaf4), up to the D
 | Parsed form: common parameters, name indices | `crates/builder/src/shader.rs:379` |
 | Keyword table, set order, built-in sets | `crates/builder/src/shader_keywords.rs:109`, `:195` |
 | Variant enumeration, state masks | `crates/builder/src/shader_keywords.rs:293`, `:403` |
-| Keyword-raised target, `SHADOWSUPPORT` | `crates/builder/src/shader_keywords.rs:433`, `:446` |
+| Keyword-raised target, `SHADOWSUPPORT` | `crates/builder/src/shader_keywords.rs:496`, `:512` |
 | Whole Shader object | `crates/builder/src/shader.rs:607` |
 
 ## Open questions
@@ -653,6 +661,8 @@ Entry 7, the fragment program without keywords (264 bytes at 0xaf4), up to the D
 - Requirements for target 4.6 and for geometry/tessellation programs.
 - Keywords: no fixture yet has several materials (the order of their combinations), a set
   that is both stage-specific and `_local`, `dynamic_branch`, built-in set options
-  (`nolightmap`, ...), `multi_compile_fwdadd`/`_prepassfinal`/`_particles`, or a stand-alone
-  `multi_compile_fwdadd_fullshadows` (we assume the order of the keywords it declares). Whether
+  other than `noshadow` (`nolightmap`, ...), `multi_compile_fwdbasealpha` without `noshadow`,
+  `_prepassfinal`/`_particles` alone, or a stand-alone `multi_compile_fwdadd_fullshadows` (we
+  assume the order of the keywords it declares). Why `fwdbasealpha noshadow` has no vertex
+  `DIRECTIONAL VERTEXLIGHT_ON` variant is unknown. Whether
   keywords other than `SHADOWS_SCREEN`/`SHADOWS_SOFT` raise the target is also unknown.

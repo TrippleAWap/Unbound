@@ -107,13 +107,24 @@ fn combos(list: &[&[&str]]) -> Dimension {
 /// (fog modes, instancing and lightmap keywords are stripped: the project has no scene using
 /// them and the avatar material does not enable instancing).
 fn builtin_set(b: &BuiltinSet, stage: KwStage) -> Result<(Vec<String>, Dimension), String> {
-    if !b.options.is_empty() {
-        return Err(format!(
-            "#pragma {} {}: options not supported yet",
-            b.name,
-            b.options.join(" ")
-        ));
-    }
+    // `noshadow` drops the shadow keywords (Ref/SurfaceAlpha); other options are unknown.
+    let noshadow = match b.options.as_slice() {
+        [] => false,
+        [o] if o == "noshadow" => true,
+        _ => {
+            return Err(format!(
+                "#pragma {} {}: options not supported yet",
+                b.name,
+                b.options.join(" ")
+            ));
+        }
+    };
+    let name = match (b.name.as_str(), noshadow) {
+        ("multi_compile_fwdadd_fullshadows", true) => "multi_compile_fwdadd",
+        ("multi_compile_fwdbasealpha", true) => "multi_compile_fwdbasealpha noshadow",
+        (n, false) => n,
+        (n, true) => return Err(format!("#pragma {n} noshadow not supported yet")),
+    };
     const FWDBASE: [&str; 8] = [
         "DIRECTIONAL",
         "LIGHTPROBE_SH",
@@ -124,7 +135,7 @@ fn builtin_set(b: &BuiltinSet, stage: KwStage) -> Result<(Vec<String>, Dimension
         "DIRLIGHTMAP_COMBINED",
         "SHADOWS_SCREEN",
     ];
-    Ok(match b.name.as_str() {
+    Ok(match name {
         "multi_compile_fog" => (words(&["FOG_LINEAR", "FOG_EXP", "FOG_EXP2"]), vec![vec![]]),
         "multi_compile_instancing" => (words(&["INSTANCING_ON"]), vec![vec![]]),
         "multi_compile_fwdbase" => {
@@ -196,6 +207,38 @@ fn builtin_set(b: &BuiltinSet, stage: KwStage) -> Result<(Vec<String>, Dimension
                 &["LIGHTPROBE_SH", "UNITY_HDR_ON"],
             ]),
         ),
+        // Ref/SurfaceLambert; also `multi_compile_fwdadd_fullshadows noshadow` (Ref/SurfaceAlpha).
+        "multi_compile_fwdadd" => {
+            let lights = [
+                "POINT",
+                "DIRECTIONAL",
+                "SPOT",
+                "POINT_COOKIE",
+                "DIRECTIONAL_COOKIE",
+            ];
+            (
+                words(&lights),
+                lights.iter().map(|l| vec![l.to_string()]).collect(),
+            )
+        }
+        // Ref/SurfaceAlpha. [uncertain] why the vertex program has no `DIRECTIONAL
+        // VERTEXLIGHT_ON` variant (fwdbase has one).
+        "multi_compile_fwdbasealpha noshadow" => {
+            let mut declared = words(&[
+                "DIRECTIONAL",
+                "LIGHTPROBE_SH",
+                "DYNAMICLIGHTMAP_ON",
+                "LIGHTMAP_ON",
+                "LIGHTMAP_SHADOW_MIXING",
+                "DIRLIGHTMAP_COMBINED",
+            ]);
+            let mut options = combos(&[&["DIRECTIONAL"], &["DIRECTIONAL", "LIGHTPROBE_SH"]]);
+            if stage == KwStage::Vertex {
+                declared.push("VERTEXLIGHT_ON".into());
+                options.push(words(&["DIRECTIONAL", "LIGHTPROBE_SH", "VERTEXLIGHT_ON"]));
+            }
+            (declared, options)
+        }
         "multi_compile_shadowcaster" => (
             words(&["SHADOWS_DEPTH", "SHADOWS_CUBE"]),
             combos(&[&["SHADOWS_DEPTH"], &["SHADOWS_CUBE"]]),
@@ -473,7 +516,7 @@ pub fn shadow_support(pragmas: &Pragmas) -> bool {
             "multi_compile_fwdbase"
                 | "multi_compile_fwdadd_fullshadows"
                 | "multi_compile_shadowcaster"
-        )
+        ) && !b.options.iter().any(|o| o == "noshadow")
     })
 }
 
