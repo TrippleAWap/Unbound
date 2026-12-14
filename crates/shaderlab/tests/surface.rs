@@ -18,6 +18,7 @@ const CASES: &[(&str, &str)] = &[
     ("RefSurfaceEmission", "ref-surfaceemission"),
     ("RefSurfaceNoTarget", "ref-surfacenotarget"),
     ("RefSurfaceAddShadow", "ref-surfaceaddshadow"),
+    ("RefSurfaceNormal", "ref-surfacenormal"),
 ];
 
 #[test]

@@ -56,7 +56,7 @@ fixed4 frag_surf (v2f_surf IN) : SV_Target {
     UNITY_EXTRACT_FOG(IN);
   #endif
   UNITY_INITIALIZE_OUTPUT(Input,surfIN);
-@SURFIN@  float3 worldPos = IN.worldPos.xyz;
+@UVINIT@@SURFIN@  float3 worldPos = IN.worldPos.xyz;
   #ifndef USING_DIRECTIONAL_LIGHT
     fixed3 lightDir = normalize(UnityWorldSpaceLightDir(worldPos));
   #else
