@@ -14,8 +14,9 @@ LZ4HC level 9, which `lz4_flex` does not produce, so our compressed bytes differ
 
 ### Parsed form
 
-`crates/builder/src/shader.rs` reproduces Unity's `m_ParsedForm` for the six reference
-shaders field for field, and the whole Shader object byte for byte once Unity's editor hash,
+`crates/builder/src/shader.rs` reproduces Unity's `m_ParsedForm` for the seven reference
+shaders field for field (one of them is Unity's own generated code for the Ref/Surface surface
+shader), and the whole Shader object byte for byte once Unity's editor hash,
 `gpuProgramID` and LZ4HC bytes are put in (`crates/builder/tests/shader_fixtures.rs`). Rules:
 
 - Properties: type per `enum ShaderPropertyType`; recognised flag attributes become
@@ -30,7 +31,8 @@ shaders field for field, and the whole Shader object byte for byte once Unity's 
   own `m_Tags` stays empty. A pass using `multi_compile_fwdbase`,
   `multi_compile_fwdadd_fullshadows` or `multi_compile_shadowcaster` also gets
   `SHADOWSUPPORT=true` (Ref/KeywordsMix: also without a ShadowCaster pass in the subshader).
-- Passes with `LightMode=Meta` are stripped. The pass name goes to `m_State.m_Name`.
+- Passes with `LightMode=Meta` are stripped, but their keywords still enter `m_KeywordNames`
+  (Ref/Surface: `EDITOR_VISUALIZATION`). The pass name goes to `m_State.m_Name`.
 - `m_State`: defaults are blend One/Zero, colMask 15, zClip 1, zTest 4 (LEqual), zWrite 1,
   culling 2 (Back), stencil comp 8 (Always), masks 255. Subshader commands apply first, then
   the pass's. `[_Prop]` arguments store `name=_Prop, val=0`. `Blend`/`BlendOp` without an
@@ -42,8 +44,9 @@ shaders field for field, and the whole Shader object byte for byte once Unity's 
   `SHADOWS_SCREEN` or `SHADOWS_SOFT` are compiled at target 3.0 or higher (code and
   requirements change).
 - `m_NameIndices` (sorted map) numbers the names of the stage's common parameters in first-use
-  order: vertex then fragment; per stage textures, cbuffer bindings, all cbuffer names, then
-  each cbuffer's vectors and matrices. Non-common parameters get no name.
+  order: vertex then fragment; per stage textures, all cbuffer names, each cbuffer's vectors
+  then matrices, then cbuffer bindings. Non-common parameters get no name. A cbuffer in every
+  variant but without a common variable is not listed (only its binding may be).
 
 ### Keywords and variants
 
@@ -81,6 +84,10 @@ d3d11 player build of a VR project (fixtures Ref/Keywords, Ref/KeywordsMix, Stan
     × {`VERTEXLIGHT_ON`} in the vertex stage only.
   - `multi_compile_fwdadd_fullshadows` keeps 13 fixed combinations.
   - `multi_compile_shadowcaster` keeps `SHADOWS_DEPTH` and `SHADOWS_CUBE`.
+  - `multi_compile_prepassfinal` keeps {none, `LIGHTPROBE_SH`} × {none, `UNITY_HDR_ON`},
+    `LIGHTPROBE_SH` innermost.
+- `#pragma skip_variants K...` removes the keywords from the stage (state mask included) and
+  every variant using them; skipping `INSTANCING_ON` clears `m_HasInstancingVariant`.
 
 Ground truth: Unity 2022.3.22f1 builds of `tools/unity-ref/template/Assets/RefShaders/*.shader`
 (fixtures `fixtures/unity-ref/shaders/*.d3d11.blob`), plus Unity's own Standard shader from the
@@ -105,7 +112,14 @@ program (CGINCLUDE text first). Defines: the graphics-tier set (`UNITY_ENABLE_RE
 `UNITY_SPECCUBE_BOX_PROJECTION`, `UNITY_SPECCUBE_BLENDING`, `UNITY_ENABLE_DETAIL_NORMALMAP`,
 `SHADER_API_DESKTOP`, `UNITY_LIGHT_PROBE_PROXY_VOLUME`, `UNITY_LIGHTMAP_FULL_HDR`; plus
 `UNITY_COLORSPACE_GAMMA` in gamma projects), `SHADER_API_D3D11`, `UNITY_VERSION=202203`,
-`SHADER_TARGET=<target×10>`, `SHADER_STAGE_<STAGE>`, and the variant's keywords. FXC
+`SHADER_TARGET=<target×10>`, `SHADER_STAGE_<STAGE>`, `UNITY_PASS_<LIGHTMODE>` for passes with a
+LightMode tag (FORWARDBASE, FORWARDADD, DEFERRED, SHADOWCASTER, META, PREPASSBASE, PREPASSFINAL;
+the generated code never defines it itself), and the variant's keywords. For a pass with
+keyword sets, the source starts with `static const int <K> = 0;` for each keyword the stage
+declares that is off in the variant (keyword-index order, stereo keywords never), then for the
+platform keywords that are off (`UNITY_NO_DXT5nm` ... `UNITY_UNIFIED_SHADER_PRECISION_MODEL`,
+`crates/shader-compiler/src/unity.rs`). These unused constants change FXC's output: without
+them one Ref/Surface variant reassociates an add. FXC
 (`D3DCompile`, profile `vs_4_0`/`ps_4_0` below target 4.5) with only
 `D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY`, then `D3DStripShader(0xF)`, which leaves ISGN, OSGN
 and SHDR/SHEX. Windows' `d3dcompiler_47.dll` 10.0.26100 gives the same bytes as the 10.0.18362
@@ -623,7 +637,9 @@ Entry 7, the fragment program without keywords (264 bytes at 0xaf4), up to the D
 - `D3D11ProgramHeader.extra`: 32 bytes, zero in every fixture program.
 - Program stats: derived from five Ref/Stats passes and Ref/Unlit/Inputs; untested with geometry/hull/domain programs.
 - Struct cbuffer variables, bool globals, buffers, UAVs and samplers without a texture: no fixture yet; `entries.rs` refuses them.
-- Whether a cbuffer present in every variant but with no common variable is listed in `m_CommonParameters` (blob unaffected).
+- The off-keyword preamble's platform list comes from one dump (linear, Tier1); whether it
+  varies with graphics settings, and whether `UNITY_COLORSPACE_GAMMA` leaves it in gamma
+  projects, is unconfirmed.
 - `ShaderVertexComponent` 4 never seen; geometry/hull/domain program types and Buffer/UAV/
   Sampler bindings are from third-party enums, not fixtures.
 - Whether `segment` is ever non-zero (large shaders split into several LZ4 segments?).
