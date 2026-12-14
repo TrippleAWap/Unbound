@@ -1,8 +1,22 @@
 [package]
 name = "unity-format"
 version.workspace = true
-edition.workspace = true
+# Copied from openvrc (2021 edition); keep until a deliberate migration.
+edition = "2021"
 license.workspace = true
 publish = false
 
+[lib]
+# Keep the original crate path so copied code and docs read the same.
+name = "unity_assets"
+
+[features]
+# From-scratch synthetic world/avatar bundles for offline tests (no third-party content).
+synthetic = []
+
 [dependencies]
+lz4_flex = "0.14.2"
+lzma-rs = "0.3.0"
+texture2ddecoder = "0.1.2"
+thiserror = "2"
+tracing = "0.1"
