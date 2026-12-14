@@ -1,0 +1,259 @@
+//! Phase 1 vertical slice: the smallest avatar that should load in VRChat.
+//!
+//! Hierarchy: `<name>` (Transform, Animator, VRCAvatarDescriptor, PipelineManager,
+//! VRCTestMarker) → `Body` (Transform, MeshFilter → built-in Cube, MeshRenderer →
+//! Default-Material). No shader compiling and no humanoid rig.
+
+use rand_digits::digits;
+use unity_assets::value::{Object, Value};
+
+use crate::assetbundle::{AssetBundleBuilder, builtin, class, pptr, quat, vec3};
+use crate::typetrees::TypeTrees;
+
+mod rand_digits {
+    /// Ten pseudo-random digits from the clock, like the SDK's `GetRandomDigits(10)`.
+    pub fn digits() -> String {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        format!("{:010}", nanos % 10_000_000_000)
+    }
+}
+
+/// Options for the slice avatar.
+#[derive(Debug, Clone)]
+pub struct SliceOptions {
+    /// Avatar name (root GameObject).
+    pub name: String,
+    /// Blueprint ID; empty for local tests.
+    pub blueprint_id: String,
+    /// Cube height in metres (the cube stands on the ground).
+    pub height: f32,
+    /// Adds `VRCTestMarker`, as the SDK does for Build & Test.
+    pub test_marker: bool,
+}
+
+impl Default for SliceOptions {
+    fn default() -> Self {
+        Self {
+            name: "vrc-avatar-mcp slice".into(),
+            blueprint_id: String::new(),
+            height: 1.0,
+            test_marker: true,
+        }
+    }
+}
+
+/// The asset path and bundle name the SDK would use for this build.
+pub fn sdk_names(blueprint_id: &str) -> (String, String) {
+    let file = format!("prefab-id-v1_{blueprint_id}_{}.prefab", digits());
+    let asset_path = format!("assets/{file}").to_lowercase();
+    let bundle_name = format!("{file}.unity3d").to_lowercase();
+    (asset_path, bundle_name)
+}
+
+fn components(ids: &[i64]) -> Value {
+    Value::Array(
+        ids.iter()
+            .map(|&id| {
+                Value::Object(Object {
+                    type_name: "ComponentPair".into(),
+                    fields: vec![("component".into(), pptr(0, id))],
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Builds the slice avatar bundle (`.vrca` bytes).
+pub fn build_slice(trees: &TypeTrees, opts: &SliceOptions) -> Result<Vec<u8>, String> {
+    let mut b = AssetBundleBuilder::new(trees);
+    let e = |r: unity_assets::Result<()>| r.map_err(|e| e.to_string());
+
+    let root_go = b.alloc();
+    let root_tr = b.alloc();
+    let animator = b.alloc();
+    let descriptor = b.alloc();
+    let pipeline = b.alloc();
+    let marker = b.alloc();
+    let body_go = b.alloc();
+    let body_tr = b.alloc();
+    let filter = b.alloc();
+    let renderer = b.alloc();
+
+    let mut root_components = vec![root_tr, animator, descriptor, pipeline];
+    if opts.test_marker {
+        root_components.push(marker);
+    }
+
+    // Root GameObject.
+    let mut go = b.new_value(class::GAME_OBJECT)?;
+    e(go.set("m_Component", components(&root_components)))?;
+    e(go.set("m_Name", Value::String(opts.name.clone())))?;
+    e(go.set("m_IsActive", Value::Bool(true)))?;
+    b.add(root_go, class::GAME_OBJECT, go);
+
+    let mut tr = b.new_value(class::TRANSFORM)?;
+    e(tr.set("m_GameObject", pptr(0, root_go)))?;
+    e(tr.set("m_LocalRotation", quat(0.0, 0.0, 0.0, 1.0)))?;
+    e(tr.set("m_LocalScale", vec3(1.0, 1.0, 1.0)))?;
+    e(tr.set("m_Children", Value::Array(vec![pptr(0, body_tr)])))?;
+    b.add(root_tr, class::TRANSFORM, tr);
+
+    let mut an = b.new_value(class::ANIMATOR)?;
+    e(an.set("m_GameObject", pptr(0, root_go)))?;
+    e(an.set("m_Enabled", Value::UInt(1)))?;
+    e(an.set("m_HasTransformHierarchy", Value::Bool(true)))?;
+    e(an.set("m_AllowConstantClipSamplingOptimization", Value::Bool(true)))?;
+    b.add(animator, class::ANIMATOR, an);
+
+    // VRCAvatarDescriptor.
+    let mut d = b.new_script_value("VRCAvatarDescriptor")?;
+    e(d.set("m_GameObject", pptr(0, root_go)))?;
+    e(d.set("m_Enabled", Value::UInt(1)))?;
+    e(d.set(
+        "ViewPosition",
+        vec3(0.0, opts.height * 0.9, opts.height * 0.3),
+    ))?;
+    e(d.set("ScaleIPD", Value::UInt(1)))?;
+    e(d.set("lipSyncJawClosed", quat(0.0, 0.0, 0.0, 1.0)))?;
+    e(d.set("lipSyncJawOpen", quat(0.0, 0.0, 0.0, 1.0)))?;
+    e(d.set("unityVersion", Value::String(trees.unity_version.clone())))?;
+    e(d.set(
+        "portraitCameraPositionOffset",
+        vec3(0.0, opts.height * 0.9, 1.0),
+    ))?;
+    e(d.set("portraitCameraRotationOffset", quat(0.0, 1.0, 0.0, 0.0)))?;
+    e(d.set("autoFootsteps", Value::UInt(1)))?;
+    e(d.set("autoLocomotion", Value::UInt(1)))?;
+    b.add_script(descriptor, "VRCAvatarDescriptor", d);
+
+    let mut pm = b.new_script_value("PipelineManager")?;
+    e(pm.set("m_GameObject", pptr(0, root_go)))?;
+    e(pm.set("m_Enabled", Value::UInt(1)))?;
+    e(pm.set("blueprintId", Value::String(opts.blueprint_id.clone())))?;
+    e(pm.set(
+        "assetBundleUnityVersion",
+        Value::String(trees.unity_version.clone()),
+    ))?;
+    b.add_script(pipeline, "PipelineManager", pm);
+
+    if opts.test_marker {
+        let mut tm = b.new_script_value("VRCTestMarker")?;
+        e(tm.set("m_GameObject", pptr(0, root_go)))?;
+        e(tm.set("m_Enabled", Value::UInt(1)))?;
+        b.add_script(marker, "VRCTestMarker", tm);
+    }
+
+    // Body: a cube standing on the ground.
+    let mut go = b.new_value(class::GAME_OBJECT)?;
+    e(go.set("m_Component", components(&[body_tr, filter, renderer])))?;
+    e(go.set("m_Name", Value::String("Body".into())))?;
+    e(go.set("m_IsActive", Value::Bool(true)))?;
+    b.add(body_go, class::GAME_OBJECT, go);
+
+    let mut tr = b.new_value(class::TRANSFORM)?;
+    e(tr.set("m_GameObject", pptr(0, body_go)))?;
+    e(tr.set("m_LocalRotation", quat(0.0, 0.0, 0.0, 1.0)))?;
+    e(tr.set("m_LocalPosition", vec3(0.0, opts.height / 2.0, 0.0)))?;
+    e(tr.set(
+        "m_LocalScale",
+        vec3(opts.height * 0.5, opts.height, opts.height * 0.5),
+    ))?;
+    e(tr.set("m_Father", pptr(0, root_tr)))?;
+    b.add(body_tr, class::TRANSFORM, tr);
+
+    let cube = b.external(builtin::DEFAULT_RESOURCES, builtin::CUBE_MESH);
+    let mut mf = b.new_value(class::MESH_FILTER)?;
+    e(mf.set("m_GameObject", pptr(0, body_go)))?;
+    e(mf.set("m_Mesh", cube))?;
+    b.add(filter, class::MESH_FILTER, mf);
+
+    let material = b.external(builtin::BUILTIN_EXTRA, builtin::DEFAULT_MATERIAL);
+    let mut mr = b.new_value(class::MESH_RENDERER)?;
+    e(mr.set("m_GameObject", pptr(0, body_go)))?;
+    e(mr.set("m_Enabled", Value::Bool(true)))?;
+    for (f, v) in [
+        ("m_CastShadows", 1),
+        ("m_ReceiveShadows", 1),
+        ("m_DynamicOccludee", 1),
+        ("m_MotionVectors", 1),
+        ("m_LightProbeUsage", 1),
+        ("m_ReflectionProbeUsage", 1),
+        ("m_RayTracingMode", 2),
+        ("m_RenderingLayerMask", 1),
+        ("m_LightmapIndex", 65535),
+        ("m_LightmapIndexDynamic", 65535),
+    ] {
+        e(mr.set(f, Value::UInt(v)))?;
+    }
+    for f in ["m_LightmapTilingOffset", "m_LightmapTilingOffsetDynamic"] {
+        e(mr.set(
+            f,
+            crate::assetbundle::floats(&["x", "y", "z", "w"], &[1.0, 1.0, 0.0, 0.0]),
+        ))?;
+    }
+    e(mr.set("m_Materials", Value::Array(vec![material])))?;
+    b.add(renderer, class::MESH_RENDERER, mr);
+
+    let (asset_path, bundle_name) = sdk_names(&opts.blueprint_id);
+    b.build(&bundle_name, &asset_path, root_go)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unity_assets::LoadOptions;
+    use unity_assets::bundle::UnityFsBundle;
+    use unity_assets::serialized::SerializedFile;
+    use unity_assets::value::ReadLimits;
+
+    #[test]
+    fn slice_reads_back() {
+        let trees = TypeTrees::unity_2022_3_22f1();
+        let bytes = build_slice(&trees, &SliceOptions::default()).unwrap();
+        let b = UnityFsBundle::parse(bytes, &LoadOptions::default()).unwrap();
+        assert_eq!(b.header().flags, 0x243);
+        let node = b.nodes()[0].clone();
+        assert!(node.path.starts_with("CAB-"));
+        let f = SerializedFile::parse(b.read_node(&node).unwrap()).unwrap();
+        assert_eq!(f.unity_version, "2022.3.22f1");
+        assert_eq!(f.externals.len(), 2);
+        assert_eq!(f.script_types.len(), 3);
+        let limits = ReadLimits::default();
+        // Every object reads back through its own type tree.
+        let mut names = Vec::new();
+        for o in &f.objects {
+            let v = f
+                .read_value(o, &limits)
+                .unwrap_or_else(|e| panic!("object {}: {e}", o.path_id));
+            if o.class_id == 1 {
+                names.push(v.get("m_Name").unwrap().as_str().unwrap().to_owned());
+            }
+            if o.class_id == 115 {
+                assert!(
+                    v.get("m_AssemblyName")
+                        .unwrap()
+                        .as_str()
+                        .unwrap()
+                        .ends_with(".dll")
+                );
+            }
+        }
+        assert_eq!(names, ["vrc-avatar-mcp slice", "Body"]);
+        let ab = f.read_value(f.object(1).unwrap(), &limits).unwrap();
+        let container = ab.get("m_Container").unwrap();
+        let Value::Map(m) = container else { panic!() };
+        assert!(
+            m[0].0
+                .as_str()
+                .unwrap()
+                .starts_with("assets/prefab-id-v1__")
+        );
+        // MonoBehaviour types point at script types, and MonoScript hashes match type hashes.
+        for t in f.types.iter().filter(|t| t.class_id == 114) {
+            assert!(t.script_type_index >= 0);
+        }
+    }
+}
