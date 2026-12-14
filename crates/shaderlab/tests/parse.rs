@@ -110,6 +110,7 @@ fn parses_state_and_attribute_syntax() {
     assert!(pass.program.as_ref().unwrap().hlsl);
     assert!(matches!(&sub.passes[2], Pass::Use(n) if n == "Other/SHADOW"));
     assert_eq!(s.fallback, None);
+    assert!(s.fallback_off);
     assert_eq!(s.custom_editor.as_deref(), Some("Foo.Bar"));
 }
 

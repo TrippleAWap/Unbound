@@ -20,6 +20,8 @@ pub struct Shader {
     pub subshaders: Vec<SubShader>,
     /// `Fallback "<name>"`; `None` for none or `Fallback Off`.
     pub fallback: Option<String>,
+    /// `Fallback Off` was written (Unity then sets `m_DisableNoSubshadersMessage`).
+    pub fallback_off: bool,
     /// `CustomEditor "<class>"`.
     pub custom_editor: Option<String>,
     /// `CustomEditorForRenderPipeline "<class>" "<pipeline>"`.
@@ -326,6 +328,7 @@ impl<'a> Parser<'a> {
             properties: Vec::new(),
             subshaders: Vec::new(),
             fallback: None,
+            fallback_off: false,
             custom_editor: None,
             custom_editor_for_pipelines: Vec::new(),
             dependencies: Vec::new(),
@@ -386,9 +389,9 @@ impl<'a> Parser<'a> {
                     self.shader_body(s, &inner)?;
                 }
                 Tok::Word(w) if eq(&w, "Fallback") => {
-                    s.fallback = match self.next()? {
-                        (Tok::Str(n), _) => Some(n),
-                        (Tok::Word(w), _) if eq(&w, "Off") => None,
+                    (s.fallback, s.fallback_off) = match self.next()? {
+                        (Tok::Str(n), _) => (Some(n), false),
+                        (Tok::Word(w), _) if eq(&w, "Off") => (None, true),
                         (t, line) => return self.err(line, format!("bad Fallback {t:?}")),
                     };
                 }
