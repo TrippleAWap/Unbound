@@ -12,6 +12,32 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// (shader file, fixture name, keywords the reference material enabled).
+const FIXTURES: &[(&str, &str, &[&str])] = &[
+    ("RefUnlit.shader", "ref-unlit", &[]),
+    ("RefInputs.shader", "ref-inputs", &[]),
+    ("RefStats.shader", "ref-stats", &[]),
+    ("RefState.shader", "ref-state", &[]),
+    ("RefKeywords.shader", "ref-keywords", &["_FEAT_ON", "LOCF"]),
+    (
+        "RefKeywordsMix.shader",
+        "ref-keywordsmix",
+        &["_FX", "P_SF", "SFB"],
+    ),
+];
+
+fn options(material_keywords: &[&str]) -> ShaderOptions {
+    ShaderOptions {
+        env: Environment {
+            cg_includes: root().join("fixtures/large/builtin_shaders-2022.3.22f1/CGIncludes"),
+            project_root: None,
+            linear: true,
+        },
+        source_dir: root().join("tools/unity-ref/template/Assets/RefShaders"),
+        material_keywords: vec![material_keywords.iter().map(|s| s.to_string()).collect()],
+    }
+}
+
 /// Removes what we cannot reproduce yet (editor hash, gpuProgramID, LZ4HC bytes), so the rest
 /// can be compared exactly.
 fn scrub(j: &mut Json) {
@@ -73,26 +99,22 @@ fn diff(a: &Json, b: &Json, path: &str) -> Option<String> {
 #[test]
 #[ignore = "needs fixtures/large/builtin_shaders-2022.3.22f1 (tools/fetch-builtin-shaders.ps1)"]
 fn shaders_match_unity() {
-    let opts = ShaderOptions {
-        env: Environment {
-            cg_includes: root().join("fixtures/large/builtin_shaders-2022.3.22f1/CGIncludes"),
-            project_root: None,
-            linear: true,
-        },
-        source_dir: root().join("tools/unity-ref/template/Assets/RefShaders"),
-    };
     let mut failures = Vec::new();
-    for (file, name) in [
-        ("RefUnlit.shader", "ref-unlit"),
-        ("RefInputs.shader", "ref-inputs"),
-        ("RefStats.shader", "ref-stats"),
-        ("RefState.shader", "ref-state"),
-    ] {
+    for &(file, name, keywords) in FIXTURES {
+        let opts = options(keywords);
         let text = std::fs::read_to_string(opts.source_dir.join(file)).unwrap();
         let built = build_shader(&text, &opts).unwrap_or_else(|e| panic!("{file}: {e}"));
         let fx = root().join("fixtures/unity-ref/shaders");
         if built.blob != std::fs::read(fx.join(format!("{name}.d3d11.blob"))).unwrap() {
-            failures.push(format!("{name}: d3d11 blob differs"));
+            // Kept for diffing (e.g. with a blob decoder).
+            let out = root().join("target/shader-fixtures");
+            std::fs::create_dir_all(&out).unwrap();
+            let path = out.join(format!("{name}.d3d11.blob"));
+            std::fs::write(&path, &built.blob).unwrap();
+            failures.push(format!(
+                "{name}: d3d11 blob differs, ours in {}",
+                path.display()
+            ));
         }
         let mut ours = built.json;
         let mut unity: Json =
@@ -144,21 +166,9 @@ fn shader_objects_match_unity_bytes() {
     use unity_assets::value::{ReadLimits, read_object};
     let trees = builder::typetrees::TypeTrees::unity_2022_3_22f1();
     let tree = trees.class(48).unwrap();
-    let opts = ShaderOptions {
-        env: Environment {
-            cg_includes: root().join("fixtures/large/builtin_shaders-2022.3.22f1/CGIncludes"),
-            project_root: None,
-            linear: true,
-        },
-        source_dir: root().join("tools/unity-ref/template/Assets/RefShaders"),
-    };
     let fx = root().join("fixtures/unity-ref/shaders");
-    for (file, name) in [
-        ("RefUnlit.shader", "ref-unlit"),
-        ("RefInputs.shader", "ref-inputs"),
-        ("RefStats.shader", "ref-stats"),
-        ("RefState.shader", "ref-state"),
-    ] {
+    for &(file, name, keywords) in FIXTURES {
+        let opts = options(keywords);
         let text = std::fs::read_to_string(opts.source_dir.join(file)).unwrap();
         let mut ours = build_shader(&text, &opts).unwrap().json;
         let raw = std::fs::read(fx.join(format!("{name}.shader.raw"))).unwrap();

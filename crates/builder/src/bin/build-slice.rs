@@ -75,6 +75,7 @@ fn compile_shader(file: &Path, cg_includes: PathBuf) -> serde_json::Value {
             linear: true,
         },
         source_dir: file.parent().unwrap_or(Path::new(".")).to_path_buf(),
+        material_keywords: vec![],
     };
     build_shader(&text, &opts)
         .unwrap_or_else(|e| panic!("{}: {e}", file.display()))

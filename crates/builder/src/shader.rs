@@ -4,9 +4,9 @@
 //! ([`crate::json_value`]). Rules come from the Unity-built fixtures in
 //! `fixtures/unity-ref/shaders` (see docs/formats/unity-shader.md).
 //!
-//! Supported so far: vertex/fragment passes without keyword pragmas (Unity's stereo variants
-//! are added), properties, tags, render state. Not yet: keyword sets, surface shaders,
-//! UsePass/GrabPass, geometry/tessellation, fallback dependencies.
+//! Supported so far: vertex/fragment passes with keyword variants ([`crate::shader_keywords`]),
+//! properties, tags, render state. Not yet: surface shaders, UsePass/GrabPass,
+//! geometry/tessellation, fallback dependencies.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -17,19 +17,10 @@ use shader_compiler::unity::{BlockKind, Environment, Stage, VariantRequest, comp
 use shaderlab::{Arg, NormalPass, Pass, Property, PropertyKind, StateCommand, SubShader};
 use unity_assets::typehash::Md4;
 
-/// Keywords Unity declares on every shader in a VR project, in `m_KeywordNames` order.
-pub const STEREO_KEYWORDS: [&str; 4] = [
-    "STEREO_INSTANCING_ON",
-    "UNITY_SINGLE_PASS_STEREO",
-    "STEREO_MULTIVIEW_ON",
-    "STEREO_CUBEMAP_RENDER_ON",
-];
-
-/// The stereo variants compiled for d3d11 (multiview and cubemap are GLES/other only).
-const STEREO_VARIANTS: [&[usize]; 3] = [&[], &[0], &[1]];
-
-/// `m_ShaderRequirements` of the stereo-instancing variant's extra features.
-const INSTANCING_REQUIREMENTS: i64 = 4075;
+use crate::shader_keywords::{
+    KeywordTable, KwStage, has_instancing, shadow_support, stage_variants, stereo_requirements,
+    variant_target,
+};
 
 /// Options for [`build_shader`].
 #[derive(Debug, Clone)]
@@ -38,6 +29,9 @@ pub struct ShaderOptions {
     pub env: Environment,
     /// Directory of the .shader file (relative includes).
     pub source_dir: PathBuf,
+    /// Keywords enabled by each material using the shader: `shader_feature` variants are
+    /// built only for these combinations (plus the all-default one).
+    pub material_keywords: Vec<Vec<String>>,
 }
 
 /// A built shader: TypeTree JSON for class 48 plus the uncompressed d3d11 blob.
@@ -380,8 +374,8 @@ impl Names {
     }
 }
 
-/// `m_CommonParameters` of a stage; assigns names: textures, then cbuffer bindings, then
-/// each cbuffer's variables by offset.
+/// `m_CommonParameters` of a stage; assigns names: textures, cbuffer bindings, cbuffer names,
+/// then each cbuffer's vectors and matrices.
 fn common_json(c: &VariantParams, names: &mut Names) -> Json {
     for t in &c.textures {
         names.get(&t.name);
@@ -390,9 +384,10 @@ fn common_json(c: &VariantParams, names: &mut Names) -> Json {
         names.get(&b.name);
     }
     for cb in &c.cbuffers {
-        let mut vars: Vec<_> = cb.vectors.iter().chain(&cb.matrices).collect();
-        vars.sort_by_key(|v| v.index);
-        for v in vars {
+        names.get(&cb.name);
+    }
+    for cb in &c.cbuffers {
+        for v in cb.vectors.iter().chain(&cb.matrices) {
             names.get(&v.name);
         }
     }
@@ -463,6 +458,7 @@ fn build_pass(
     pass: &NormalPass,
     opts: &ShaderOptions,
     blob: &mut BlobBuilder,
+    table: &mut KeywordTable,
 ) -> Result<Json, String> {
     let program = pass
         .program
@@ -470,14 +466,11 @@ fn build_pass(
         .ok_or("fixed-function passes not supported yet")?;
     let source = shader.program_source(sub, pass).expect("program present");
     let pragmas = shaderlab::pragmas::parse(&source);
-    if !pragmas.keyword_sets.is_empty() || !pragmas.builtin_sets.is_empty() {
-        return Err("keyword pragmas (multi_compile/shader_feature) not supported yet".into());
-    }
     if pragmas.surface.is_some() || pragmas.geometry.is_some() || pragmas.hull.is_some() {
         return Err("surface/geometry/tessellation programs not supported yet".into());
     }
-    let target = pragmas.target.unwrap_or(25);
-    let base_req = requirements(target)?;
+    let pass_target = pragmas.target.unwrap_or(25);
+    requirements(pass_target)?;
     let kind = if program.hlsl {
         BlockKind::Hlsl
     } else {
@@ -486,21 +479,32 @@ fn build_pass(
     let mut names = Names::default();
     let mut stages = BTreeMap::new();
     let mut mask = 0;
-    for (stage, entry, key, bit) in [
-        (Stage::Vertex, &pragmas.vertex, "progVertex", 2),
-        (Stage::Fragment, &pragmas.fragment, "progFragment", 4),
+    for (stage, kw_stage, entry, key, bit) in [
+        (
+            Stage::Vertex,
+            KwStage::Vertex,
+            &pragmas.vertex,
+            "progVertex",
+            2,
+        ),
+        (
+            Stage::Fragment,
+            KwStage::Fragment,
+            &pragmas.fragment,
+            "progFragment",
+            4,
+        ),
     ] {
         let entry = entry
             .as_deref()
             .ok_or_else(|| format!("{key}: no #pragma entry point"))?;
         mask |= bit;
-        let keywords: Vec<Vec<String>> = STEREO_VARIANTS
+        let sv = stage_variants(&pragmas, kw_stage, &opts.material_keywords, table)?;
+        let programs = sv
+            .variants
             .iter()
-            .map(|v| v.iter().map(|&i| STEREO_KEYWORDS[i].to_string()).collect())
-            .collect();
-        let programs = keywords
-            .iter()
-            .map(|kw| {
+            .map(|v| {
+                let target = variant_target(pass_target, &v.keywords);
                 compile_variant(
                     &opts.env,
                     &VariantRequest {
@@ -510,14 +514,16 @@ fn build_pass(
                         stage,
                         entry,
                         target,
-                        keywords: kw,
+                        keywords: &v.keywords,
                     },
                 )
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let blob_keywords: Vec<Vec<String>> =
+            sv.variants.iter().map(|v| v.blob_keywords()).collect();
         let compiled: Vec<CompiledVariant<'_>> = programs
             .iter()
-            .zip(&keywords)
+            .zip(&blob_keywords)
             .map(|(p, kw)| CompiledVariant {
                 keywords: kw,
                 dxbc: &p.dxbc,
@@ -527,19 +533,17 @@ fn build_pass(
             })
             .collect();
         let idx = blob.add_stage(&compiled)?;
-        let subprograms: Vec<Json> = STEREO_VARIANTS
+        let subprograms: Vec<Json> = sv
+            .variants
             .iter()
             .zip(&idx.programs)
             .zip(&compiled)
             .map(|((kw, &blob_index), v)| {
-                let req = if kw.contains(&0) {
-                    base_req | INSTANCING_REQUIREMENTS
-                } else {
-                    base_req
-                };
+                let req = requirements(variant_target(pass_target, &kw.keywords))?
+                    | stereo_requirements(&kw.keywords);
                 Ok(json!({
                     "m_BlobIndex": blob_index,
-                    "m_KeywordIndices": kw,
+                    "m_KeywordIndices": kw.indices,
                     "m_ShaderRequirements": req,
                     "m_GpuProgramType": shader_compiler::entries::gpu_program_type(v.dxbc)?,
                 }))
@@ -552,7 +556,7 @@ fn build_pass(
                 "m_PlayerSubPrograms": [[], [], [], subprograms],
                 "m_ParameterBlobIndices": [[], [], [], idx.params],
                 "m_CommonParameters": common_json(&idx.common, &mut names),
-                "m_SerializedKeywordStateMask": (0..STEREO_KEYWORDS.len()).collect::<Vec<_>>(),
+                "m_SerializedKeywordStateMask": sv.mask,
             }),
         );
     }
@@ -563,6 +567,9 @@ fn build_pass(
     }
     let mut tags = tag_map(&sub.tags);
     tags.extend(tag_map(&pass.tags));
+    if shadow_support(&pragmas) {
+        tags.insert("SHADOWSUPPORT".into(), "true".into());
+    }
     let name = pass.name.clone().unwrap_or_default();
     let hash = hash128(format!("{}\0{name}\0{source}", shader.name).as_bytes());
     state["m_Name"] = json!(name);
@@ -583,7 +590,7 @@ fn build_pass(
         "progHull": empty_stage(),
         "progDomain": empty_stage(),
         "progRayTracing": empty_stage(),
-        "m_HasInstancingVariant": false,
+        "m_HasInstancingVariant": has_instancing(&pragmas),
         "m_HasProceduralInstancingVariant": false,
         "m_UseName": "",
         "m_Name": "",
@@ -603,6 +610,7 @@ pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, Str
         return Err("Fallback / CustomEditorForRenderPipeline not supported yet".into());
     }
     let mut blob = BlobBuilder::default();
+    let mut table = KeywordTable::default();
     let mut subshaders = Vec::new();
     for sub in &shader.subshaders {
         if sub.surface.is_some() {
@@ -620,7 +628,7 @@ pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, Str
             {
                 continue;
             }
-            passes.push(build_pass(&shader, sub, p, opts, &mut blob)?);
+            passes.push(build_pass(&shader, sub, p, opts, &mut blob, &mut table)?);
         }
         subshaders.push(json!({
             "m_Passes": passes,
@@ -635,8 +643,8 @@ pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, Str
         "m_ParsedForm": {
             "m_PropInfo": { "m_Props": shader.properties.iter().map(property_json).collect::<Vec<_>>() },
             "m_SubShaders": subshaders,
-            "m_KeywordNames": STEREO_KEYWORDS,
-            "m_KeywordFlags": [0, 0, 0, 0],
+            "m_KeywordNames": table.names,
+            "m_KeywordFlags": table.flags,
             "m_Name": shader.name,
             "m_CustomEditorName": shader.custom_editor.clone().unwrap_or_default(),
             "m_FallbackName": "",
