@@ -11,27 +11,46 @@ fn read(rel: &str) -> String {
         .replace("\r\n", "\n")
 }
 
+/// (reference shader under tools/unity-ref/template/Assets/RefShaders, Unity's expansion under
+/// fixtures/unity-ref/shaders)
+const CASES: &[(&str, &str)] = &[
+    ("RefSurface", "ref-surface"),
+    ("RefSurfaceEmission", "ref-surfaceemission"),
+    ("RefSurfaceNoTarget", "ref-surfacenotarget"),
+];
+
 #[test]
-fn expands_ref_surface_like_unity() {
-    let ours = shaderlab::surface::expand(&read(
-        "tools/unity-ref/template/Assets/RefShaders/RefSurface.shader",
-    ))
-    .unwrap();
-    let unity = read("fixtures/unity-ref/shaders/ref-surface.generated.shader");
-    if ours != unity {
-        let (o, u): (Vec<_>, Vec<_>) = (ours.lines().collect(), unity.lines().collect());
-        let i = o
-            .iter()
-            .zip(&u)
-            .position(|(a, b)| a != b)
-            .unwrap_or(o.len().min(u.len()));
-        panic!(
-            "differs at line {}:\n ours: {:?}\nunity: {:?}\n({} vs {} lines)",
-            i + 1,
-            o.get(i),
-            u.get(i),
-            o.len(),
-            u.len()
-        );
+fn expands_ref_surfaces_like_unity() {
+    let mut failures = Vec::new();
+    for (shader, fixture) in CASES {
+        let ours = match shaderlab::surface::expand(&read(&format!(
+            "tools/unity-ref/template/Assets/RefShaders/{shader}.shader"
+        ))) {
+            Ok(o) => o,
+            Err(e) => {
+                failures.push(format!("{shader}: {e}"));
+                continue;
+            }
+        };
+        let unity = read(&format!(
+            "fixtures/unity-ref/shaders/{fixture}.generated.shader"
+        ));
+        if ours != unity {
+            let (o, u): (Vec<_>, Vec<_>) = (ours.lines().collect(), unity.lines().collect());
+            let i = o
+                .iter()
+                .zip(&u)
+                .position(|(a, b)| a != b)
+                .unwrap_or(o.len().min(u.len()));
+            failures.push(format!(
+                "{shader}: differs at line {}:\n ours: {:?}\nunity: {:?}\n({} vs {} lines)",
+                i + 1,
+                o.get(i),
+                u.get(i),
+                o.len(),
+                u.len()
+            ));
+        }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

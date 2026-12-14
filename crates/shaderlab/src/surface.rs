@@ -6,8 +6,8 @@
 //! are that output with the shader-specific parts replaced by `@...@` placeholders.
 //!
 //! Supported so far: the shape of the reference (Standard lighting, `fullforwardshadows`,
-//! `#pragma target`, `Input` members `uv_<Texture>`, `surf` not writing Normal, Emission or
-//! Occlusion). Anything else is refused, never guessed.
+//! optional `#pragma target`, `Input` members `uv_<Texture>`, `surf` writing Emission but not
+//! Normal or Occlusion). Anything else is refused, never guessed.
 
 const FORWARD_BASE: &str = include_str!("surface/forward_base.txt");
 const FORWARD_ADD: &str = include_str!("surface/forward_add.txt");
@@ -53,10 +53,12 @@ struct Surface {
     func: String,
     /// Lighting model (`Standard` → `LightingStandard`, `SurfaceOutputStandard`).
     lighting: String,
-    /// `#pragma target` as written.
-    target: String,
+    /// `#pragma target` as written, if any.
+    target: Option<String>,
     /// `Input` members `uv<Texture>` (`uv_MainTex`: `_MainTex`), in declaration order.
     uvs: Vec<String>,
+    /// `surf` writes `o.Emission` (textual check, like Unity's analysis of the result).
+    emission: bool,
 }
 
 fn parse_surface(body: &str) -> Result<Surface, String> {
@@ -90,7 +92,6 @@ fn parse_surface(body: &str) -> Result<Surface, String> {
             "#pragma surface options {options:?} not supported yet (only fullforwardshadows)"
         ));
     }
-    let target = target.ok_or("surface shader without #pragma target not supported yet")?;
 
     // `struct Input { ... };`
     let input = body
@@ -126,8 +127,9 @@ fn parse_surface(body: &str) -> Result<Surface, String> {
         .nth(1)
         .and_then(|p| p.split_whitespace().last())
         .ok_or("surface function without an output parameter")?;
-    for field in ["Normal", "Emission", "Occlusion"] {
-        if body.contains(&format!("{out_param}.{field}")) {
+    let writes = |field: &str| body.contains(&format!("{out_param}.{field}"));
+    for field in ["Normal", "Occlusion"] {
+        if writes(field) {
             return Err(format!(
                 "surface function using o.{field} not supported yet"
             ));
@@ -138,6 +140,7 @@ fn parse_surface(body: &str) -> Result<Surface, String> {
         lighting: lighting.clone(),
         target,
         uvs,
+        emission: writes("Emission"),
     })
 }
 
@@ -162,7 +165,7 @@ fn analysis(s: &Surface, reads_normal: bool) -> String {
     let mut a = String::from("// Surface shader code generated based on:\n");
     for (what, v) in [
         ("writes to per-pixel normal", false),
-        ("writes to emission", false),
+        ("writes to emission", s.emission),
         ("writes to occlusion", false),
         ("needs world space reflection vector", false),
         ("needs world space normal vector", false),
@@ -195,7 +198,15 @@ fn fill(template: &str, s: &Surface, snippet: &str, line: usize) -> String {
         .replace("@SNIPPET@", snippet)
         .replace("@SURF@", &s.func)
         .replace("@SO@", &format!("SurfaceOutput{}", s.lighting))
-        .replace("@LM@", &s.lighting);
+        .replace("@LM@", &s.lighting)
+        .replace(
+            "@EMISSION@",
+            if s.emission {
+                "  c.rgb += o.Emission;\n"
+            } else {
+                ""
+            },
+        );
     let packs = s.uvs.len();
     let (mut pack_lines, mut st, mut xform, mut surfin) =
         (String::new(), String::new(), String::new(), String::new());
@@ -286,8 +297,16 @@ fn generate(body: &str, cg_line: usize, end_line: usize) -> Result<String, Strin
     );
     for p in &PASSES {
         g.push_str(&format!(
-            "\t// ---- {}:\n\tPass {{\n\t\tName \"{}\"\n\t\tTags {{ \"LightMode\" = \"{}\" }}\n{}\nCGPROGRAM\n// compile directives\n#pragma vertex vert_surf\n#pragma fragment frag_surf\n#pragma target {}\n{}",
-            p.comment, p.name, p.light_mode, p.state, s.target, p.pragmas
+            "\t// ---- {}:\n\tPass {{\n\t\tName \"{}\"\n\t\tTags {{ \"LightMode\" = \"{}\" }}\n{}\nCGPROGRAM\n// compile directives\n#pragma vertex vert_surf\n#pragma fragment frag_surf\n{}{}",
+            p.comment,
+            p.name,
+            p.light_mode,
+            p.state,
+            s.target
+                .as_ref()
+                .map(|t| format!("#pragma target {t}\n"))
+                .unwrap_or_default(),
+            p.pragmas
         ));
         g.push_str(
             "#include \"HLSLSupport.cginc\"\n#define UNITY_INSTANCED_LOD_FADE\n#define UNITY_INSTANCED_SH\n#define UNITY_INSTANCED_LIGHTMAPSTS\n#define UNITY_INSTANCED_RENDERER_BOUNDS\n#include \"UnityShaderVariables.cginc\"\n#include \"UnityShaderUtilities.cginc\"\n",
