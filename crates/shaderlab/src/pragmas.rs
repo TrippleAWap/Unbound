@@ -25,6 +25,19 @@ pub struct KeywordSet {
     /// Keywords; `""` stands for "none" (`_` or `__`). A one-keyword `shader_feature` gets an
     /// implicit `""` first, as in Unity.
     pub keywords: Vec<String>,
+    /// Position among all keyword directives (user and built-in sets) of the program.
+    pub position: usize,
+}
+
+/// A built-in shorthand set, e.g. `#pragma multi_compile_fwdbase nolightmap`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltinSet {
+    /// Directive, e.g. `multi_compile_fwdbase`.
+    pub name: String,
+    /// Options after it (`nolightmap`, `noshadowmask`, ...).
+    pub options: Vec<String>,
+    /// Position among all keyword directives (user and built-in sets) of the program.
+    pub position: usize,
 }
 
 /// The pragmas of one program.
@@ -47,7 +60,7 @@ pub struct Pragmas {
     /// Keyword sets in declaration order.
     pub keyword_sets: Vec<KeywordSet>,
     /// Built-in shorthand sets (`multi_compile_instancing`, `multi_compile_fwdbase`, ...).
-    pub builtin_sets: Vec<String>,
+    pub builtin_sets: Vec<BuiltinSet>,
     /// `#pragma only_renderers`.
     pub only_renderers: Vec<String>,
     /// `#pragma exclude_renderers`.
@@ -103,7 +116,7 @@ const STAGES: &[&str] = &[
     "raytracing",
 ];
 
-fn parse_set(directive: &str, args: &[&str]) -> Option<KeywordSet> {
+fn parse_set(directive: &str, args: &[&str], position: usize) -> Option<KeywordSet> {
     let (kind, mut rest) = if let Some(r) = directive.strip_prefix("multi_compile") {
         (SetKind::MultiCompile, r)
     } else if let Some(r) = directive.strip_prefix("shader_feature") {
@@ -141,6 +154,7 @@ fn parse_set(directive: &str, args: &[&str]) -> Option<KeywordSet> {
         local,
         stage,
         keywords,
+        position,
     })
 }
 
@@ -177,11 +191,18 @@ pub fn parse(text: &str) -> Pragmas {
             "exclude_renderers" => p
                 .exclude_renderers
                 .extend(args.iter().map(|s| s.to_string())),
-            d => match parse_set(d, args) {
-                Some(set) => p.keyword_sets.push(set),
-                None if d.starts_with("multi_compile_") => p.builtin_sets.push(d.to_string()),
-                None => p.other.push(rest.trim().to_string()),
-            },
+            d => {
+                let position = p.keyword_sets.len() + p.builtin_sets.len();
+                match parse_set(d, args, position) {
+                    Some(set) => p.keyword_sets.push(set),
+                    None if d.starts_with("multi_compile_") => p.builtin_sets.push(BuiltinSet {
+                        name: d.to_string(),
+                        options: args.iter().map(|s| s.to_string()).collect(),
+                        position,
+                    }),
+                    None => p.other.push(rest.trim().to_string()),
+                }
+            }
         }
     }
     p
@@ -210,7 +231,9 @@ mod tests {
         assert_eq!(p.keyword_sets[1].stage.as_deref(), Some("fragment"));
         assert_eq!(p.keyword_sets[1].keywords, ["", "_EMISSION"]);
         assert_eq!(p.keyword_sets[2].keywords, ["", "BAZ"]);
-        assert_eq!(p.builtin_sets, ["multi_compile_instancing"]);
+        assert_eq!(p.builtin_sets[0].name, "multi_compile_instancing");
+        assert_eq!(p.builtin_sets[0].position, 2);
+        assert_eq!(p.keyword_sets[2].position, 3);
         assert_eq!(p.exclude_renderers, ["gles"]);
     }
 }
