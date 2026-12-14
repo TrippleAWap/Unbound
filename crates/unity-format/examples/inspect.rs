@@ -10,7 +10,9 @@ use unity_assets::LoadOptions;
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let path = args.next().expect("usage: inspect <bundle> [--trees ids] [--values]");
+    let path = args
+        .next()
+        .expect("usage: inspect <bundle> [--trees ids] [--values]");
     let mut trees: Vec<i32> = Vec::new();
     let mut values = false;
     let mut old_flags = false;
@@ -48,11 +50,17 @@ fn main() {
         h.uncompressed_blocks_info_size
     );
     for blk in b.blocks().take(4) {
-        println!("  block u={} c={} flags={:#x}", blk.uncompressed_size, blk.compressed_size, blk.flags);
+        println!(
+            "  block u={} c={} flags={:#x}",
+            blk.uncompressed_size, blk.compressed_size, blk.flags
+        );
     }
     println!("  blocks: {}", b.blocks().len());
     for n in b.nodes().to_vec() {
-        println!("node {:?} off={} size={} flags={}", n.path, n.offset, n.size, n.flags);
+        println!(
+            "node {:?} off={} size={} flags={}",
+            n.path, n.offset, n.size, n.flags
+        );
         let bytes = b.read_node(&n).expect("node");
         if !is_serialized_file(&bytes) {
             continue;
@@ -96,10 +104,19 @@ fn main() {
             }
         }
         for (i, s) in f.script_types.iter().enumerate() {
-            println!("  script[{i}] file={} id={}", s.local_serialized_file_index, s.local_identifier_in_file);
+            println!(
+                "  script[{i}] file={} id={}",
+                s.local_serialized_file_index, s.local_identifier_in_file
+            );
         }
         for (i, e) in f.externals.iter().enumerate() {
-            println!("  external[{}] kind={} guid={} path={:?}", i + 1, e.kind, hex(e.guid), e.path);
+            println!(
+                "  external[{}] kind={} guid={} path={:?}",
+                i + 1,
+                e.kind,
+                hex(e.guid),
+                e.path
+            );
         }
         println!("  ref_types: {}", f.ref_types.len());
         let mut counts = std::collections::BTreeMap::new();

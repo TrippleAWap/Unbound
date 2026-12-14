@@ -81,17 +81,24 @@ impl Terrain {
     /// Reads a `Terrain` object.
     pub fn from_value(v: &Value) -> Result<Self> {
         let pptr = |name: &str| opt_pptr(v, name).unwrap_or_default();
-        let legacy_material = v.get("m_MaterialType").and_then(Value::as_i64).map(|t| match t {
-            1 => LegacyTerrainMaterial::BuiltInLegacyDiffuse,
-            2 => LegacyTerrainMaterial::BuiltInLegacySpecular,
-            3 => LegacyTerrainMaterial::Custom,
-            _ => LegacyTerrainMaterial::BuiltInStandard,
-        });
-        let st = v.get("m_LightmapTilingOffset").and_then(|o| floats(o, ["x", "y", "z", "w"]));
+        let legacy_material = v
+            .get("m_MaterialType")
+            .and_then(Value::as_i64)
+            .map(|t| match t {
+                1 => LegacyTerrainMaterial::BuiltInLegacyDiffuse,
+                2 => LegacyTerrainMaterial::BuiltInLegacySpecular,
+                3 => LegacyTerrainMaterial::Custom,
+                _ => LegacyTerrainMaterial::BuiltInStandard,
+            });
+        let st = v
+            .get("m_LightmapTilingOffset")
+            .and_then(|o| floats(o, ["x", "y", "z", "w"]));
         Ok(Self {
-            game_object: opt_pptr(v, "m_GameObject").ok_or_else(|| Error::missing("Terrain", "m_GameObject"))?,
+            game_object: opt_pptr(v, "m_GameObject")
+                .ok_or_else(|| Error::missing("Terrain", "m_GameObject"))?,
             enabled: opt_i64(v, "m_Enabled", 1) != 0,
-            terrain_data: opt_pptr(v, "m_TerrainData").ok_or_else(|| Error::missing("Terrain", "m_TerrainData"))?,
+            terrain_data: opt_pptr(v, "m_TerrainData")
+                .ok_or_else(|| Error::missing("Terrain", "m_TerrainData"))?,
             draw_heightmap: opt_bool(v, "m_DrawHeightmap", true),
             draw_trees: opt_bool(v, "m_DrawTreesAndFoliage", true),
             material_template: pptr("m_MaterialTemplate"),
@@ -100,7 +107,9 @@ impl Terrain {
             lightmap_scale_offset: st.unwrap_or([1.0, 1.0, 0.0, 0.0]),
             reflection_probe_usage: opt_i64(v, "m_ReflectionProbeUsage", 1) as i32,
             detail_distance: float(v, "m_DetailObjectDistance").unwrap_or(80.0).max(0.0),
-            detail_density: float(v, "m_DetailObjectDensity").unwrap_or(1.0).clamp(0.0, 1.0),
+            detail_density: float(v, "m_DetailObjectDensity")
+                .unwrap_or(1.0)
+                .clamp(0.0, 1.0),
             cast_shadows: match v.get("m_ShadowCastingMode").and_then(Value::as_i64) {
                 Some(mode) => u8::try_from(mode).ok().filter(|m| *m <= 3).unwrap_or(1),
                 None => u8::from(opt_bool(v, "m_CastShadows", true)),
@@ -161,14 +170,18 @@ fn vec2(v: &Value, name: &str) -> Option<[f32; 2]> {
 }
 
 fn float(v: &Value, name: &str) -> Option<f32> {
-    v.get(name).and_then(Value::as_f32).filter(|f| f.is_finite())
+    v.get(name)
+        .and_then(Value::as_f32)
+        .filter(|f| f.is_finite())
 }
 
 impl TerrainLayer {
     /// Reads a `TerrainLayer` asset.
     pub fn from_value(v: &Value) -> Result<Self> {
         let d = Self::default();
-        let color = v.get("m_Specular").and_then(|c| floats(c, ["r", "g", "b", "a"]));
+        let color = v
+            .get("m_Specular")
+            .and_then(|c| floats(c, ["r", "g", "b", "a"]));
         Ok(Self {
             name: opt_string(v, "m_Name"),
             diffuse: opt_pptr(v, "m_DiffuseTexture").unwrap_or_default(),
@@ -186,7 +199,9 @@ impl TerrainLayer {
     /// Reads a legacy `SplatPrototype` (Unity 2018.2 and older).
     pub fn from_splat_prototype(v: &Value) -> Self {
         let d = Self::default();
-        let sm = v.get("specularMetallic").and_then(|o| floats(o, ["x", "y", "z", "w"]));
+        let sm = v
+            .get("specularMetallic")
+            .and_then(|o| floats(o, ["x", "y", "z", "w"]));
         Self {
             name: String::new(),
             diffuse: opt_pptr(v, "texture").unwrap_or_default(),
@@ -204,8 +219,19 @@ impl TerrainLayer {
     /// `_Splat<i>_ST` on a terrain of world size `size_xz`: `(size / tileSize, tileOffset /
     /// tileSize)`.
     pub fn uv_st(&self, size_xz: [f32; 2]) -> [f32; 4] {
-        let t = self.tile_size.map(|s| if s.is_finite() && s.abs() > 1e-6 { s } else { 1.0 });
-        let st = [size_xz[0] / t[0], size_xz[1] / t[1], self.tile_offset[0] / t[0], self.tile_offset[1] / t[1]];
+        let t = self.tile_size.map(|s| {
+            if s.is_finite() && s.abs() > 1e-6 {
+                s
+            } else {
+                1.0
+            }
+        });
+        let st = [
+            size_xz[0] / t[0],
+            size_xz[1] / t[1],
+            self.tile_offset[0] / t[0],
+            self.tile_offset[1] / t[1],
+        ];
         st.map(|c| if c.is_finite() { c } else { 0.0 })
     }
 }
@@ -306,9 +332,13 @@ pub struct DetailPrototype {
 impl DetailPrototype {
     fn from_value(v: &Value) -> Self {
         let color = |name: &str, default: [f32; 4]| {
-            v.get(name).and_then(|c| floats(c, ["r", "g", "b", "a"])).filter(|c| c.iter().all(|x| x.is_finite()))
-        }
-        .unwrap_or(default);
+            {
+                v.get(name)
+                    .and_then(|c| floats(c, ["r", "g", "b", "a"]))
+                    .filter(|c| c.iter().all(|x| x.is_finite()))
+            }
+            .unwrap_or(default)
+        };
         let range = |lo: &str, hi: &str| {
             let a = float(v, lo).unwrap_or(1.0).max(0.0);
             [a, float(v, hi).unwrap_or(2.0).max(a)]
@@ -381,7 +411,12 @@ pub const MAX_DETAIL_RESOLUTION: usize = 4096;
 fn bytes(v: Option<&Value>) -> Vec<u8> {
     match v {
         Some(Value::Bytes(b)) => b.clone(),
-        Some(a) => a.as_array().unwrap_or_default().iter().map(|x| x.as_u64().unwrap_or(0).min(255) as u8).collect(),
+        Some(a) => a
+            .as_array()
+            .unwrap_or_default()
+            .iter()
+            .map(|x| x.as_u64().unwrap_or(0).min(255) as u8)
+            .collect(),
         None => Vec::new(),
     }
 }
@@ -403,10 +438,16 @@ impl DetailLayers {
         } else {
             DetailScatter::InstanceCount
         };
-        let raw = d.get("m_Patches").and_then(Value::as_array).unwrap_or_default();
+        let raw = d
+            .get("m_Patches")
+            .and_then(Value::as_array)
+            .unwrap_or_default();
         let resolution = patch_count.saturating_mul(patch_samples);
         let mut patches = Vec::new();
-        if resolution > 0 && resolution <= MAX_DETAIL_RESOLUTION && raw.len() == patch_count * patch_count {
+        if resolution > 0
+            && resolution <= MAX_DETAIL_RESOLUTION
+            && raw.len() == patch_count * patch_count
+        {
             let block = patch_samples * patch_samples;
             patches = raw
                 .iter()
@@ -422,7 +463,13 @@ impl DetailLayers {
                 })
                 .collect();
         }
-        Self { prototypes, patches, patch_count, patch_samples, scatter }
+        Self {
+            prototypes,
+            patches,
+            patch_count,
+            patch_samples,
+            scatter,
+        }
     }
 
     /// Detail cells per side.
@@ -441,8 +488,18 @@ impl DetailLayers {
             return 0;
         }
         let patch = &self.patches[(z / s) * self.patch_count + x / s];
-        let Some(slot) = patch.layers.iter().position(|&l| usize::from(l) == prototype) else { return 0 };
-        patch.values.get(slot * s * s + (z % s) * s + x % s).copied().unwrap_or(0)
+        let Some(slot) = patch
+            .layers
+            .iter()
+            .position(|&l| usize::from(l) == prototype)
+        else {
+            return 0;
+        };
+        patch
+            .values
+            .get(slot * s * s + (z % s) * s + x % s)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Calls `f(prototype, x, z, value)` for every detail cell with a non-zero value.
@@ -452,7 +509,9 @@ impl DetailLayers {
         for (i, patch) in self.patches.iter().enumerate() {
             let (px, pz) = (i % self.patch_count.max(1), i / self.patch_count.max(1));
             for (slot, &layer) in patch.layers.iter().enumerate() {
-                let Some(values) = patch.values.get(slot * block..(slot + 1) * block) else { continue };
+                let Some(values) = patch.values.get(slot * block..(slot + 1) * block) else {
+                    continue;
+                };
                 for (k, &value) in values.iter().enumerate() {
                     if value != 0 {
                         f(usize::from(layer), px * s + k % s, pz * s + k / s, value);
@@ -492,7 +551,11 @@ pub struct TerrainData {
 
 fn pptrs(v: Option<&Value>) -> Vec<PPtr> {
     v.and_then(Value::as_array)
-        .map(|a| a.iter().map(|p| PPtr::from_value(p).unwrap_or_default()).collect())
+        .map(|a| {
+            a.iter()
+                .map(|p| PPtr::from_value(p).unwrap_or_default())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -501,8 +564,9 @@ fn rgba(v: Option<&Value>) -> [u8; 4] {
         // Serialized as a packed `rgba` uint: R in the low byte.
         Some(c) => match c.get("rgba").and_then(Value::as_u64) {
             Some(p) => (p as u32).to_le_bytes(),
-            None => floats(c, ["r", "g", "b", "a"])
-                .map_or([255; 4], |f| f.map(|x| (x.clamp(0.0, 1.0) * 255.0).round() as u8)),
+            None => floats(c, ["r", "g", "b", "a"]).map_or([255; 4], |f| {
+                f.map(|x| (x.clamp(0.0, 1.0) * 255.0).round() as u8)
+            }),
         },
         None => [255; 4],
     }
@@ -511,23 +575,35 @@ fn rgba(v: Option<&Value>) -> [u8; 4] {
 impl TerrainData {
     /// Reads a `TerrainData` asset.
     pub fn from_value(v: &Value) -> Result<Self> {
-        let hm = v.get("m_Heightmap").ok_or_else(|| Error::missing("TerrainData", "m_Heightmap"))?;
+        let hm = v
+            .get("m_Heightmap")
+            .ok_or_else(|| Error::missing("TerrainData", "m_Heightmap"))?;
         let resolution = hm
             .get("m_Resolution")
             .or_else(|| hm.get("m_Width"))
             .and_then(Value::as_i64)
             .ok_or_else(|| Error::missing("TerrainData", "m_Heightmap.m_Resolution"))?;
-        let resolution = usize::try_from(resolution).map_err(|_| Error::malformed("negative heightmap resolution"))?;
+        let resolution = usize::try_from(resolution)
+            .map_err(|_| Error::malformed("negative heightmap resolution"))?;
         if resolution > MAX_HEIGHTMAP_RESOLUTION {
-            return Err(Error::malformed(format!("heightmap resolution {resolution} too large")));
+            return Err(Error::malformed(format!(
+                "heightmap resolution {resolution} too large"
+            )));
         }
         let heights: Vec<i16> = match hm.get("m_Heights") {
-            Some(Value::Bytes(b)) => b.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect(),
+            Some(Value::Bytes(b)) => b
+                .chunks_exact(2)
+                .map(|c| i16::from_le_bytes([c[0], c[1]]))
+                .collect(),
             Some(h) => h
                 .as_array()
                 .unwrap_or_default()
                 .iter()
-                .map(|s| s.as_i64().unwrap_or(0).clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16)
+                .map(|s| {
+                    s.as_i64()
+                        .unwrap_or(0)
+                        .clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16
+                })
                 .collect(),
             None => Vec::new(),
         };
@@ -539,10 +615,18 @@ impl TerrainData {
         }
         let holes: Vec<u8> = match hm.get("m_Holes") {
             Some(Value::Bytes(b)) => b.clone(),
-            Some(h) => h.as_array().unwrap_or_default().iter().map(|s| s.as_u64().unwrap_or(1) as u8).collect(),
+            Some(h) => h
+                .as_array()
+                .unwrap_or_default()
+                .iter()
+                .map(|s| s.as_u64().unwrap_or(1) as u8)
+                .collect(),
             None => Vec::new(),
         };
-        let scale = hm.get("m_Scale").and_then(|s| floats(s, ["x", "y", "z"])).unwrap_or([1.0; 3]);
+        let scale = hm
+            .get("m_Scale")
+            .and_then(|s| floats(s, ["x", "y", "z"]))
+            .unwrap_or([1.0; 3]);
 
         let splat = v.get("m_SplatDatabase");
         let layers = match splat.and_then(|s| s.get("m_TerrainLayers")) {
@@ -558,7 +642,9 @@ impl TerrainData {
             ),
         };
         let alpha_textures = pptrs(splat.and_then(|s| s.get("m_AlphaTextures")));
-        let alphamap_resolution = splat.map_or(0, |s| opt_i64(s, "m_AlphamapResolution", 0)).max(0) as u32;
+        let alphamap_resolution = splat
+            .map_or(0, |s| opt_i64(s, "m_AlphamapResolution", 0))
+            .max(0) as u32;
 
         let details = v.get("m_DetailDatabase");
         let tree_prototypes = details
@@ -665,7 +751,10 @@ mod tests {
         obj(
             "Heightmap",
             vec![
-                ("m_Heights", Value::Array(heights.into_iter().map(Value::Int).collect())),
+                (
+                    "m_Heights",
+                    Value::Array(heights.into_iter().map(Value::Int).collect()),
+                ),
                 ("m_Holes", Value::Bytes(Vec::new())),
                 ("m_Resolution", Value::Int(res)),
                 ("m_Scale", v3(scale[0], scale[1], scale[2])),
@@ -682,8 +771,14 @@ mod tests {
                 ("widthScale", Value::Float(2.0)),
                 ("heightScale", Value::Float(3.0)),
                 ("rotation", Value::Float(1.0)),
-                ("color", obj("ColorRGBA", vec![("rgba", Value::UInt(0xFF80_4020))])),
-                ("lightmapColor", obj("ColorRGBA", vec![("rgba", Value::UInt(0xFFFF_FFFF))])),
+                (
+                    "color",
+                    obj("ColorRGBA", vec![("rgba", Value::UInt(0xFF80_4020))]),
+                ),
+                (
+                    "lightmapColor",
+                    obj("ColorRGBA", vec![("rgba", Value::UInt(0xFFFF_FFFF))]),
+                ),
                 ("index", Value::Int(0)),
             ],
         );
@@ -696,7 +791,10 @@ mod tests {
                     obj(
                         "SplatDatabase",
                         vec![
-                            ("m_TerrainLayers", Value::Array(vec![pptr(0, 7), pptr(0, 8)])),
+                            (
+                                "m_TerrainLayers",
+                                Value::Array(vec![pptr(0, 7), pptr(0, 8)]),
+                            ),
                             ("m_AlphaTextures", Value::Array(vec![pptr(0, 9)])),
                             ("m_AlphamapResolution", Value::Int(64)),
                         ],
@@ -711,14 +809,20 @@ mod tests {
                                 "m_TreePrototypes",
                                 Value::Array(vec![obj(
                                     "TreePrototype",
-                                    vec![("prefab", pptr(0, 11)), ("bendFactor", Value::Float(0.5))],
+                                    vec![
+                                        ("prefab", pptr(0, 11)),
+                                        ("bendFactor", Value::Float(0.5)),
+                                    ],
                                 )]),
                             ),
                             ("m_TreeInstances", Value::Array(vec![tree])),
                         ],
                     ),
                 ),
-                ("m_Heightmap", heightmap(2, vec![0, 32766, 16383, 0], [10.0, 50.0, 20.0])),
+                (
+                    "m_Heightmap",
+                    heightmap(2, vec![0, 32766, 16383, 0], [10.0, 50.0, 20.0]),
+                ),
             ],
         );
         let t = TerrainData::from_value(&v).unwrap();
@@ -727,8 +831,26 @@ mod tests {
         assert_eq!(t.height(1, 0), 50.0);
         assert!((t.height(0, 1) - 25.0).abs() < 1e-3);
         assert!((t.interpolated_height(0.5, 0.5) - (50.0 + 25.0) / 4.0).abs() < 1e-3);
-        assert_eq!(t.layers, TerrainLayers::Assets(vec![PPtr { file_id: 0, path_id: 7 }, PPtr { file_id: 0, path_id: 8 }]));
-        assert_eq!(t.alpha_textures, vec![PPtr { file_id: 0, path_id: 9 }]);
+        assert_eq!(
+            t.layers,
+            TerrainLayers::Assets(vec![
+                PPtr {
+                    file_id: 0,
+                    path_id: 7
+                },
+                PPtr {
+                    file_id: 0,
+                    path_id: 8
+                }
+            ])
+        );
+        assert_eq!(
+            t.alpha_textures,
+            vec![PPtr {
+                file_id: 0,
+                path_id: 9
+            }]
+        );
         assert_eq!(t.alphamap_resolution, 64);
         assert_eq!(t.tree_prototypes.len(), 1);
         let tree = t.tree_instances[0];
@@ -741,7 +863,12 @@ mod tests {
     fn color(r: f32, g: f32, b: f32) -> Value {
         obj(
             "ColorRGBA",
-            vec![("r", Value::Float(r)), ("g", Value::Float(g)), ("b", Value::Float(b)), ("a", Value::Float(1.0))],
+            vec![
+                ("r", Value::Float(r)),
+                ("g", Value::Float(g)),
+                ("b", Value::Float(b)),
+                ("a", Value::Float(1.0)),
+            ],
         )
     }
 
@@ -778,7 +905,10 @@ mod tests {
         let patch = |layers: Vec<u8>, values: Vec<u8>| {
             obj(
                 "DetailPatch",
-                vec![("layerIndices", Value::Bytes(layers)), ("numberOfObjects", Value::Bytes(values))],
+                vec![
+                    ("layerIndices", Value::Bytes(layers)),
+                    ("numberOfObjects", Value::Bytes(values)),
+                ],
             )
         };
         let patches = vec![
@@ -798,46 +928,106 @@ mod tests {
             ],
         );
         let d = DetailLayers::from_value(&db);
-        assert_eq!((d.resolution(), d.scatter), (4, DetailScatter::InstanceCount));
+        assert_eq!(
+            (d.resolution(), d.scatter),
+            (4, DetailScatter::InstanceCount)
+        );
         let g = d.prototypes[0];
-        assert_eq!((g.texture, g.use_mesh), (PPtr { file_id: 0, path_id: 21 }, false));
+        assert_eq!(
+            (g.texture, g.use_mesh),
+            (
+                PPtr {
+                    file_id: 0,
+                    path_id: 21
+                },
+                false
+            )
+        );
         assert_eq!(g.render_mode, DetailRenderMode::GrassBillboard);
         // A max below the min is raised to it.
         assert_eq!((g.width, g.height), ([1.0, 2.0], [0.5, 0.5]));
         assert_eq!(g.healthy_color, [0.1, 0.9, 0.1, 1.0]);
         let r = d.prototypes[1];
-        assert_eq!((r.use_mesh, r.render_mode), (true, DetailRenderMode::VertexLit));
+        assert_eq!(
+            (r.use_mesh, r.render_mode),
+            (true, DetailRenderMode::VertexLit)
+        );
         assert_eq!((r.width, r.height), ([1.0, 2.0], [1.0, 2.0]));
         // Unity's defaults where a field is missing; the jitter is stored in percent.
-        assert_eq!((g.use_instancing, g.use_density_scaling, g.position_jitter), (false, true, 0.0));
-        assert_eq!((r.use_instancing, r.use_density_scaling, r.position_jitter), (true, false, 0.25));
+        assert_eq!(
+            (g.use_instancing, g.use_density_scaling, g.position_jitter),
+            (false, true, 0.0)
+        );
+        assert_eq!(
+            (r.use_instancing, r.use_density_scaling, r.position_jitter),
+            (true, false, 0.25)
+        );
         // Patch (0, 0): prototype 0 in its own block, row-major.
-        assert_eq!([d.value(0, 0, 0), d.value(0, 1, 0), d.value(0, 0, 1), d.value(0, 1, 1)], [1, 2, 3, 4]);
+        assert_eq!(
+            [
+                d.value(0, 0, 0),
+                d.value(0, 1, 0),
+                d.value(0, 0, 1),
+                d.value(0, 1, 1)
+            ],
+            [1, 2, 3, 4]
+        );
         // Patch (1, 0): prototype 1's block comes first.
-        assert_eq!((d.value(1, 3, 1), d.value(0, 2, 0), d.value(0, 3, 0)), (9, 5, 0));
+        assert_eq!(
+            (d.value(1, 3, 1), d.value(0, 2, 0), d.value(0, 3, 0)),
+            (9, 5, 0)
+        );
         // The empty and the malformed patch hold nothing.
-        assert_eq!((d.value(0, 0, 2), d.value(0, 2, 2), d.value(0, 9, 9)), (0, 0, 0));
+        assert_eq!(
+            (d.value(0, 0, 2), d.value(0, 2, 2), d.value(0, 9, 9)),
+            (0, 0, 0)
+        );
         let mut cells = Vec::new();
         d.for_each_cell(|p, x, z, v| cells.push((p, x, z, v)));
-        assert_eq!(cells, vec![(0, 0, 0, 1), (0, 1, 0, 2), (0, 0, 1, 3), (0, 1, 1, 4), (1, 3, 1, 9), (0, 2, 0, 5)]);
+        assert_eq!(
+            cells,
+            vec![
+                (0, 0, 0, 1),
+                (0, 1, 0, 2),
+                (0, 0, 1, 3),
+                (0, 1, 1, 4),
+                (1, 3, 1, 9),
+                (0, 2, 0, 5)
+            ]
+        );
 
         // 2022.2+: coverage values and the scatter mode.
         let mut db = obj(
             "DetailDatabase",
             vec![
-                ("m_Patches", Value::Array(vec![obj(
-                    "DetailPatch",
-                    vec![("layerIndices", Value::Bytes(vec![0])), ("coverage", Value::Bytes(vec![255]))],
-                )])),
+                (
+                    "m_Patches",
+                    Value::Array(vec![obj(
+                        "DetailPatch",
+                        vec![
+                            ("layerIndices", Value::Bytes(vec![0])),
+                            ("coverage", Value::Bytes(vec![255])),
+                        ],
+                    )]),
+                ),
                 ("m_PatchCount", Value::Int(1)),
                 ("m_PatchSamples", Value::Int(1)),
                 ("m_DetailScatterMode", Value::Int(0)),
             ],
         );
         let mut d = DetailLayers::from_value(&db);
-        assert_eq!((d.scatter, d.value(0, 0, 0)), (DetailScatter::Coverage, 255));
-        let Value::Object(o) = &mut db else { unreachable!() };
-        o.fields.iter_mut().find(|(k, _)| k == "m_DetailScatterMode").unwrap().1 = Value::Int(1);
+        assert_eq!(
+            (d.scatter, d.value(0, 0, 0)),
+            (DetailScatter::Coverage, 255)
+        );
+        let Value::Object(o) = &mut db else {
+            unreachable!()
+        };
+        o.fields
+            .iter_mut()
+            .find(|(k, _)| k == "m_DetailScatterMode")
+            .unwrap()
+            .1 = Value::Int(1);
         d = DetailLayers::from_value(&db);
         assert_eq!(d.scatter, DetailScatter::InstanceCount);
         // A patch grid that does not match the patch count is ignored.
@@ -859,8 +1049,20 @@ mod tests {
             vec![
                 ("texture", pptr(0, 3)),
                 ("normalMap", pptr(0, 0)),
-                ("tileSize", obj("Vector2f", vec![("x", Value::Float(5.0)), ("y", Value::Float(10.0))])),
-                ("tileOffset", obj("Vector2f", vec![("x", Value::Float(1.0)), ("y", Value::Float(2.0))])),
+                (
+                    "tileSize",
+                    obj(
+                        "Vector2f",
+                        vec![("x", Value::Float(5.0)), ("y", Value::Float(10.0))],
+                    ),
+                ),
+                (
+                    "tileOffset",
+                    obj(
+                        "Vector2f",
+                        vec![("x", Value::Float(1.0)), ("y", Value::Float(2.0))],
+                    ),
+                ),
                 (
                     "specularMetallic",
                     obj(
@@ -879,7 +1081,13 @@ mod tests {
         let v = obj(
             "TerrainData",
             vec![
-                ("m_SplatDatabase", obj("SplatDatabase", vec![("m_Splats", Value::Array(vec![splat]))])),
+                (
+                    "m_SplatDatabase",
+                    obj(
+                        "SplatDatabase",
+                        vec![("m_Splats", Value::Array(vec![splat]))],
+                    ),
+                ),
                 (
                     "m_Heightmap",
                     obj(
@@ -895,7 +1103,9 @@ mod tests {
             ],
         );
         let t = TerrainData::from_value(&v).unwrap();
-        let TerrainLayers::Embedded(layers) = &t.layers else { panic!("{:?}", t.layers) };
+        let TerrainLayers::Embedded(layers) = &t.layers else {
+            panic!("{:?}", t.layers)
+        };
         assert_eq!(layers[0].metallic, 0.75);
         assert_eq!(layers[0].smoothness, 0.4);
         assert_eq!(layers[0].uv_st([4.0, 4.0]), [0.8, 0.4, 0.2, 0.2]);
@@ -904,7 +1114,10 @@ mod tests {
 
     #[test]
     fn bad_heightmaps_are_errors() {
-        let v = obj("TerrainData", vec![("m_Heightmap", heightmap(3, vec![0; 4], [1.0; 3]))]);
+        let v = obj(
+            "TerrainData",
+            vec![("m_Heightmap", heightmap(3, vec![0; 4], [1.0; 3]))],
+        );
         assert!(TerrainData::from_value(&v).is_err());
     }
 
@@ -952,16 +1165,25 @@ mod tests {
         assert_eq!(t.baked_lightmap(), Some(3));
         assert_eq!(t.lightmap_scale_offset, [0.5, 0.5, 0.0, 0.5]);
         assert!(t.material_template.is_null() && t.legacy_material.is_none());
-        assert_eq!((t.detail_distance, t.detail_density, t.cast_shadows), (80.0, 1.0, 1));
+        assert_eq!(
+            (t.detail_distance, t.detail_density, t.cast_shadows),
+            (80.0, 1.0, 1)
+        );
 
         // Shadow casting: the 2019.3 mode, else the older flag.
         let with = |name: &str, value: Value| {
-            let Value::Object(mut o) = v.clone() else { unreachable!() };
+            let Value::Object(mut o) = v.clone() else {
+                unreachable!()
+            };
             o.fields.push((name.into(), value));
             Terrain::from_value(&Value::Object(o)).unwrap().cast_shadows
         };
         assert_eq!(with("m_ShadowCastingMode", Value::Int(2)), 2);
-        assert_eq!(with("m_ShadowCastingMode", Value::Int(9)), 1, "unknown modes cast");
+        assert_eq!(
+            with("m_ShadowCastingMode", Value::Int(9)),
+            1,
+            "unknown modes cast"
+        );
         assert_eq!(with("m_CastShadows", Value::Bool(false)), 0);
     }
 }

@@ -287,7 +287,11 @@ fn unquantize<const COMPAT: bool>(v: u16, bits: u32) -> u16 {
         return v;
     }
     let v = u32::from(v);
-    let max = if COMPAT { 1 << bits.saturating_sub(1) } else { (1 << bits) - 1 };
+    let max = if COMPAT {
+        1 << bits.saturating_sub(1)
+    } else {
+        (1 << bits) - 1
+    };
     if v == 0 {
         0
     } else if v == max {
@@ -320,8 +324,16 @@ fn decode<const COMPAT: bool>(block: &[u8; 16]) -> [[u16; 3]; 16] {
         (0, 4, &WEIGHTS_4)
     };
     for (i, texel) in out.iter_mut().enumerate() {
-        let subset = if mode.two_subsets { usize::from((PARTITIONS[partition] >> i) & 1) } else { 0 };
-        let anchor = if subset == 1 { usize::from(ANCHORS[partition]) } else { 0 };
+        let subset = if mode.two_subsets {
+            usize::from((PARTITIONS[partition] >> i) & 1)
+        } else {
+            0
+        };
+        let anchor = if subset == 1 {
+            usize::from(ANCHORS[partition])
+        } else {
+            0
+        };
         let index = bits.read(index_bits - u32::from(i == anchor));
         let w = u32::from(weights.get(usize::from(index)).copied().unwrap_or(0));
         for (t, u) in texel.iter_mut().zip(&unq) {
@@ -459,7 +471,10 @@ mod tests {
         assert_eq!(t[5], [0x0000, 0x7BFF, 0x1F0F]);
         // Index 8 (weight 34): (a * 30 + b * 34 + 32) >> 6, then * 31 >> 6.
         assert_eq!(t[10], [0x3A20, 0x41DF, 0x2D97]);
-        assert!(t.iter().enumerate().all(|(i, x)| i == 5 || i == 10 || *x == t[0]));
+        assert!(t
+            .iter()
+            .enumerate()
+            .all(|(i, x)| i == 5 || i == 10 || *x == t[0]));
         assert_eq!(f16_to_f32(t[0][2]), 1.0 + 527.0 / 1024.0);
         // texture2ddecoder sends the mid-range endpoint 512 to 65504 and 1023 to 0x7BF0.
         assert_eq!(decode::<true>(&block)[0], [0x7BF0, 0x0000, 0x7BFF]);
@@ -530,13 +545,19 @@ mod tests {
             for (i, (px, texel)) in reference.iter().zip(ours).enumerate() {
                 let [b, g, r, a] = px.to_le_bytes();
                 assert_eq!(texel.map(to_u8), [r, g, b], "block {block:02x?} texel {i}");
-                assert_eq!(a, if reserved { 0 } else { 255 }, "block {block:02x?} texel {i}");
+                assert_eq!(
+                    a,
+                    if reserved { 0 } else { 255 },
+                    "block {block:02x?} texel {i}"
+                );
             }
             modes[usize::from(m)] += 1;
             compared += 1;
         }
         assert!(compared > 3500, "{compared} blocks compared");
-        for m in [0u8, 1, 2, 3, 6, 7, 10, 11, 14, 18, 22, 26, 30, 19, 23, 27, 31] {
+        for m in [
+            0u8, 1, 2, 3, 6, 7, 10, 11, 14, 18, 22, 26, 30, 19, 23, 27, 31,
+        ] {
             assert!(modes[usize::from(m)] > 0, "mode {m} not exercised");
         }
     }
@@ -552,7 +573,10 @@ mod tests {
             };
             let bits = mode.endpoint_bits;
             let quirk = bits < 15
-                && ep.iter().flatten().any(|&e| u32::from(e) == 1 << (bits - 1) || u32::from(e) == (1 << bits) - 1);
+                && ep
+                    .iter()
+                    .flatten()
+                    .any(|&e| u32::from(e) == 1 << (bits - 1) || u32::from(e) == (1 << bits) - 1);
             if decode::<true>(&block) != decode::<false>(&block) {
                 assert!(quirk, "block {block:02x?} differs without a quirk endpoint");
                 differing += 1;
@@ -588,7 +612,11 @@ mod tests {
         for y in 0..5 {
             for x in 0..6 {
                 let block = (y / 4) * 2 + x / 4;
-                assert_eq!(img[y * 6 + x], decode_block(&solid(colors[block]))[0], "texel {x},{y}");
+                assert_eq!(
+                    img[y * 6 + x],
+                    decode_block(&solid(colors[block]))[0],
+                    "texel {x},{y}"
+                );
             }
         }
         assert!(decode_image(&data[..63], 6, 5).is_none());

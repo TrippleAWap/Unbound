@@ -206,7 +206,10 @@ impl SerializedFile {
         if version > 22 {
             // SPEC-GAP: §3.3 v>=23 TypeTreeNodeInfoHandler is undocumented; the v22 layout is
             // assumed and malformed results surface as errors.
-            tracing::warn!(version, "SerializedFile format newer than 22; parsing with v22 rules");
+            tracing::warn!(
+                version,
+                "SerializedFile format newer than 22; parsing with v22 rules"
+            );
         }
         if version == 0 || version > 40 {
             return Err(Error::UnsupportedVersion {
@@ -248,7 +251,11 @@ impl SerializedFile {
             endian,
         };
 
-        let unity_version = if version >= 7 { r.cstring()? } else { String::new() };
+        let unity_version = if version >= 7 {
+            r.cstring()?
+        } else {
+            String::new()
+        };
         let target_platform = if version >= 8 { r.i32()? } else { 0 };
         let enable_type_tree = if version >= 13 { r.bool()? } else { true };
 
@@ -256,10 +263,19 @@ impl SerializedFile {
         // Counts are only bounded by the bytes left, so cap the up-front reservation.
         let mut types = Vec::with_capacity(n_types.min(PREALLOC_CAP));
         for _ in 0..n_types {
-            types.push(read_serialized_type(&mut r, version, enable_type_tree, false)?);
+            types.push(read_serialized_type(
+                &mut r,
+                version,
+                enable_type_tree,
+                false,
+            )?);
         }
 
-        let big_id_enabled = if (7..14).contains(&version) { r.i32()? } else { 0 };
+        let big_id_enabled = if (7..14).contains(&version) {
+            r.i32()?
+        } else {
+            0
+        };
 
         let n_objects = r.count(12)?;
         let mut objects = Vec::with_capacity(n_objects);
@@ -348,7 +364,11 @@ impl SerializedFile {
         let n_ext = r.count(1)?;
         let mut externals = Vec::with_capacity(n_ext.min(PREALLOC_CAP));
         for _ in 0..n_ext {
-            let temp_empty = if version >= 6 { r.cstring()? } else { String::new() };
+            let temp_empty = if version >= 6 {
+                r.cstring()?
+            } else {
+                String::new()
+            };
             let (guid, kind) = if version >= 5 {
                 (r.array::<16>()?, r.i32()?)
             } else {
@@ -367,10 +387,19 @@ impl SerializedFile {
         if version >= 20 {
             let n = r.count(4)?;
             for _ in 0..n {
-                ref_types.push(read_serialized_type(&mut r, version, enable_type_tree, true)?);
+                ref_types.push(read_serialized_type(
+                    &mut r,
+                    version,
+                    enable_type_tree,
+                    true,
+                )?);
             }
         }
-        let user_information = if version >= 5 { r.cstring()? } else { String::new() };
+        let user_information = if version >= 5 {
+            r.cstring()?
+        } else {
+            String::new()
+        };
 
         let mut by_path_id = HashMap::with_capacity(objects.len());
         for (i, o) in objects.iter().enumerate() {
@@ -689,7 +718,10 @@ mod tests {
         .unwrap();
         let v = Value::Object(Object {
             type_name: "Thing".into(),
-            fields: vec![("m_A".into(), Value::Int(-3)), ("m_B".into(), Value::Float(2.5))],
+            fields: vec![
+                ("m_A".into(), Value::Int(-3)),
+                ("m_B".into(), Value::Float(2.5)),
+            ],
         });
         let data = write_object(&tree, &v);
         let file = build(

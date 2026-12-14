@@ -60,7 +60,12 @@ pub const LIT_LIGHTMAP_COLOR: [f32; 4] = [0.5, 0.4, 0.3, 1.0];
 /// `2 * sqrt(pi)`: the L0 spherical-harmonics coefficient of a uniform radiance of 1.
 pub const LIT_SH_L0_SCALE: f32 = 3.544_907_7;
 /// Positions of [`lit_world_bundle`]'s four light probes, which form one tetrahedron.
-pub const LIT_PROBE_POSITIONS: [[f32; 3]; 4] = [[-5.0, 0.0, -5.0], [5.0, 0.0, -5.0], [0.0, 0.0, 5.0], [0.0, 5.0, 0.0]];
+pub const LIT_PROBE_POSITIONS: [[f32; 3]; 4] = [
+    [-5.0, 0.0, -5.0],
+    [5.0, 0.0, -5.0],
+    [0.0, 0.0, 5.0],
+    [0.0, 5.0, 0.0],
+];
 /// The uniform radiance every light probe of [`lit_world_bundle`] holds: L0 only, the coefficient
 /// of each channel being this times [`LIT_SH_L0_SCALE`].
 pub const LIT_PROBE_RADIANCE: [f32; 3] = [1.0, 0.8, 0.6];
@@ -110,9 +115,15 @@ const LIT_POINT_LIGHT_RANGE: f32 = 6.0;
 pub fn lit_shadowmask_visible(p: [f32; 3], light: usize) -> bool {
     let (d, t_max) = if light == 0 {
         // The sun shines along its forward (+Z) axis; the surface looks the other way.
-        (rotate(euler(LIT_SUN_EULER), [0.0, 0.0, -1.0]), f32::INFINITY)
+        (
+            rotate(euler(LIT_SUN_EULER), [0.0, 0.0, -1.0]),
+            f32::INFINITY,
+        )
     } else {
-        (std::array::from_fn(|a| LIT_POINT_LIGHT_POSITION[a] - p[a]), 1.0)
+        (
+            std::array::from_fn(|a| LIT_POINT_LIGHT_POSITION[a] - p[a]),
+            1.0,
+        )
     };
     // Slab test of the segment p + t d (0 <= t <= t_max) against the unit cube.
     let (mut t0, mut t1) = (0.0f32, t_max);
@@ -152,7 +163,10 @@ pub fn lit_subtractive_lightmap_texel(p: [f32; 3]) -> [f32; 4] {
             let d: [f32; 3] = std::array::from_fn(|a| LIT_POINT_LIGHT_POSITION[a] - p[a]);
             let len = d.iter().map(|c| c * c).sum::<f32>().sqrt();
             let r2 = (len / LIT_POINT_LIGHT_RANGE).powi(2);
-            (d[1] / len, ((1.0 - r2) * 5.0).clamp(0.0, 1.0) / (1.0 + 25.0 * r2))
+            (
+                d[1] / len,
+                ((1.0 - r2) * 5.0).clamp(0.0, 1.0) / (1.0 + 25.0 * r2),
+            )
         };
         for (c, v) in texel.iter_mut().zip(rgb) {
             *c += gamma_to_linear(v * intensity) * n_dot_l.max(0.0) * attenuation;
@@ -178,7 +192,11 @@ fn gamma_to_linear(c: f32) -> f32 {
 fn lit_floor_point(k: usize, n: usize) -> [f32; 3] {
     let [sx, sy, ox, oy] = LIT_FLOOR_LIGHTMAP_SCALE_OFFSET;
     let uv = [(k % n) as f32, (k / n) as f32].map(|t| (t + 0.5) / n as f32);
-    [((uv[0] - ox) / sx) * 10.0 - 5.0, 0.0, ((uv[1] - oy) / sy) * 10.0 - 5.0]
+    [
+        ((uv[0] - ox) / sx) * 10.0 - 5.0,
+        0.0,
+        ((uv[1] - oy) / sy) * 10.0 - 5.0,
+    ]
 }
 
 #[derive(Default)]
@@ -201,7 +219,9 @@ impl Tree {
         self
     }
     fn pptr(&mut self, l: u8, name: &str) -> &mut Self {
-        self.n(l, "PPtr<Object>", name, 12, 0).n(l + 1, "int", "m_FileID", 4, 0).n(l + 1, "SInt64", "m_PathID", 8, 0)
+        self.n(l, "PPtr<Object>", name, 12, 0)
+            .n(l + 1, "int", "m_FileID", 4, 0)
+            .n(l + 1, "SInt64", "m_PathID", 8, 0)
     }
     fn string(&mut self, l: u8, name: &str) -> &mut Self {
         self.n(l, "string", name, -1, ALIGN_BYTES)
@@ -217,7 +237,9 @@ impl Tree {
         self
     }
     fn vector(&mut self, l: u8, name: &str) -> &mut Self {
-        self.n(l, "vector", name, -1, 0).n(l + 1, "Array", "Array", -1, ALIGN_BYTES).n(l + 2, "int", "size", 4, 0)
+        self.n(l, "vector", name, -1, 0)
+            .n(l + 1, "Array", "Array", -1, ALIGN_BYTES)
+            .n(l + 2, "int", "size", 4, 0)
     }
     fn map(&mut self, l: u8, name: &str) -> &mut Self {
         self.n(l, "map", name, -1, 0)
@@ -282,7 +304,9 @@ fn trees() -> Vec<(i32, TypeTree)> {
         .pptr(3, "data")
         .pptr(1, "m_Father");
     let mut mf = Tree::default();
-    mf.n(0, "MeshFilter", "Base", -1, 0).pptr(1, "m_GameObject").pptr(1, "m_Mesh");
+    mf.n(0, "MeshFilter", "Base", -1, 0)
+        .pptr(1, "m_GameObject")
+        .pptr(1, "m_Mesh");
     let mut mr = Tree::default();
     mr.n(0, "MeshRenderer", "Base", -1, 0)
         .pptr(1, "m_GameObject")
@@ -325,7 +349,9 @@ fn trees() -> Vec<(i32, TypeTree)> {
         .n(4, "unsigned int", "firstVertex", 4, 0)
         .n(4, "unsigned int", "vertexCount", 4, 0)
         .vector(1, "m_BindPose");
-    let names: Vec<String> = (0..4).flat_map(|c| (0..4).map(move |r| format!("e{r}{c}"))).collect();
+    let names: Vec<String> = (0..4)
+        .flat_map(|c| (0..4).map(move |r| format!("e{r}{c}")))
+        .collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     mesh.floats(3, "Matrix4x4f", "data", &names)
         .n(1, "UInt8", "m_MeshCompression", 1, ALIGN_BYTES)
@@ -395,7 +421,9 @@ fn trees() -> Vec<(i32, TypeTree)> {
         .floats(1, "Vector3f", "m_Size", &["x", "y", "z"])
         .floats(1, "Vector3f", "m_Center", &["x", "y", "z"]);
     let mut sphc = Tree::default();
-    sphc.collider("SphereCollider").n(1, "float", "m_Radius", 4, 0).floats(1, "Vector3f", "m_Center", &["x", "y", "z"]);
+    sphc.collider("SphereCollider")
+        .n(1, "float", "m_Radius", 4, 0)
+        .floats(1, "Vector3f", "m_Center", &["x", "y", "z"]);
     let mut capc = Tree::default();
     capc.collider("CapsuleCollider")
         .n(1, "float", "m_Radius", 4, 0)
@@ -428,13 +456,25 @@ fn trees() -> Vec<(i32, TypeTree)> {
 }
 
 fn obj(t: &str, fields: Vec<(&str, Value)>) -> Value {
-    Value::Object(Object { type_name: t.into(), fields: fields.into_iter().map(|(n, v)| (n.into(), v)).collect() })
+    Value::Object(Object {
+        type_name: t.into(),
+        fields: fields.into_iter().map(|(n, v)| (n.into(), v)).collect(),
+    })
 }
 fn pptr(file_id: i32, path_id: i64) -> Value {
-    obj("PPtr", vec![("m_FileID", Value::Int(file_id.into())), ("m_PathID", Value::Int(path_id))])
+    obj(
+        "PPtr",
+        vec![
+            ("m_FileID", Value::Int(file_id.into())),
+            ("m_PathID", Value::Int(path_id)),
+        ],
+    )
 }
 fn v3(p: [f32; 3]) -> Value {
-    obj("Vector3f", vec![("x", f(p[0])), ("y", f(p[1])), ("z", f(p[2]))])
+    obj(
+        "Vector3f",
+        vec![("x", f(p[0])), ("y", f(p[1])), ("z", f(p[2]))],
+    )
 }
 fn s(x: &str) -> Value {
     Value::String(x.into())
@@ -447,7 +487,15 @@ fn u(x: u64) -> Value {
 }
 fn yaw(deg: f32) -> Value {
     let h = deg.to_radians() * 0.5;
-    obj("Quaternionf", vec![("x", f(0.0)), ("y", f(h.sin())), ("z", f(0.0)), ("w", f(h.cos()))])
+    obj(
+        "Quaternionf",
+        vec![
+            ("x", f(0.0)),
+            ("y", f(h.sin())),
+            ("z", f(0.0)),
+            ("w", f(h.cos())),
+        ],
+    )
 }
 fn comp(p: i64) -> Value {
     obj("ComponentPair", vec![("component", pptr(0, p))])
@@ -459,7 +507,10 @@ fn game_object_on(name: &str, components: &[i64], layer: u32, active: bool) -> V
     obj(
         "GameObject",
         vec![
-            ("m_Component", Value::Array(components.iter().map(|c| comp(*c)).collect())),
+            (
+                "m_Component",
+                Value::Array(components.iter().map(|c| comp(*c)).collect()),
+            ),
             ("m_Layer", u(layer.into())),
             ("m_Name", s(name)),
             ("m_Tag", u(0)),
@@ -468,7 +519,13 @@ fn game_object_on(name: &str, components: &[i64], layer: u32, active: bool) -> V
     )
 }
 /// The `Collider` base fields followed by `shape`.
-fn collider(type_name: &str, go: i64, enabled: bool, trigger: bool, shape: Vec<(&str, Value)>) -> Value {
+fn collider(
+    type_name: &str,
+    go: i64,
+    enabled: bool,
+    trigger: bool,
+    shape: Vec<(&str, Value)>,
+) -> Value {
     let bits = |b: u64| obj("BitField", vec![("m_Bits", u(b))]);
     let mut fields = vec![
         ("m_GameObject", pptr(0, go)),
@@ -484,7 +541,13 @@ fn collider(type_name: &str, go: i64, enabled: bool, trigger: bool, shape: Vec<(
     obj(type_name, fields)
 }
 fn box_collider(go: i64, enabled: bool, size: [f32; 3], center: [f32; 3]) -> Value {
-    collider("BoxCollider", go, enabled, false, vec![("m_Size", v3(size)), ("m_Center", v3(center))])
+    collider(
+        "BoxCollider",
+        go,
+        enabled,
+        false,
+        vec![("m_Size", v3(size)), ("m_Center", v3(center))],
+    )
 }
 /// A positions-only box mesh from `min` to `max` (8 vertices, 12 triangles, 16-bit indices).
 fn box_mesh(name: &str, min: [f32; 3], max: [f32; 3]) -> Value {
@@ -499,11 +562,21 @@ fn box_mesh(name: &str, min: [f32; 3], max: [f32; 3]) -> Value {
             data.extend_from_slice(&c.to_le_bytes());
         }
     }
-    let idx: [u16; 36] =
-        [0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5];
+    let idx: [u16; 36] = [
+        0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6,
+        1, 3, 5, 3, 7, 5,
+    ];
     let ib: Vec<u8> = idx.iter().flat_map(|i| i.to_le_bytes()).collect();
     let chan = |dim: u64| {
-        obj("ChannelInfo", vec![("stream", u(0)), ("offset", u(0)), ("format", u(0)), ("dimension", u(dim))])
+        obj(
+            "ChannelInfo",
+            vec![
+                ("stream", u(0)),
+                ("offset", u(0)),
+                ("format", u(0)),
+                ("dimension", u(dim)),
+            ],
+        )
     };
     let mut chans = vec![chan(0); 14];
     chans[0] = chan(3);
@@ -547,9 +620,18 @@ fn box_mesh(name: &str, min: [f32; 3], max: [f32; 3]) -> Value {
 fn layer_collision_arr() -> Vec<Value> {
     let mut m = crate::LayerCollisionMatrix::vrchat_fallback();
     m.set(crate::LAYER_PLAYER_LOCAL, WORLD_GLASS_LAYER, false);
-    (0..32 * 32).map(|i| Value::Bool(m.collides(i / 32, i % 32))).collect()
+    (0..32 * 32)
+        .map(|i| Value::Bool(m.collides(i / 32, i % 32)))
+        .collect()
 }
-fn transform(go: i64, pos: [f32; 3], yaw_deg: f32, scale: [f32; 3], children: &[i64], father: i64) -> Value {
+fn transform(
+    go: i64,
+    pos: [f32; 3],
+    yaw_deg: f32,
+    scale: [f32; 3],
+    children: &[i64],
+    father: i64,
+) -> Value {
     obj(
         "Transform",
         vec![
@@ -557,7 +639,10 @@ fn transform(go: i64, pos: [f32; 3], yaw_deg: f32, scale: [f32; 3], children: &[
             ("m_LocalRotation", yaw(yaw_deg)),
             ("m_LocalPosition", v3(pos)),
             ("m_LocalScale", v3(scale)),
-            ("m_Children", Value::Array(children.iter().map(|c| pptr(0, *c)).collect())),
+            (
+                "m_Children",
+                Value::Array(children.iter().map(|c| pptr(0, *c)).collect()),
+            ),
             ("m_Father", pptr(0, father)),
         ],
     )
@@ -570,14 +655,28 @@ fn material(name: &str, tex: Option<i64>, rgb: [f32; 3], tiling: f32) -> Value {
                 "UnityTexEnv",
                 vec![
                     ("m_Texture", pptr(0, id)),
-                    ("m_Scale", obj("Vector2f", vec![("x", f(tiling)), ("y", f(tiling))])),
-                    ("m_Offset", obj("Vector2f", vec![("x", f(0.0)), ("y", f(0.0))])),
+                    (
+                        "m_Scale",
+                        obj("Vector2f", vec![("x", f(tiling)), ("y", f(tiling))]),
+                    ),
+                    (
+                        "m_Offset",
+                        obj("Vector2f", vec![("x", f(0.0)), ("y", f(0.0))]),
+                    ),
                 ],
             ),
         )],
         None => vec![],
     };
-    let color = obj("ColorRGBA", vec![("r", f(rgb[0])), ("g", f(rgb[1])), ("b", f(rgb[2])), ("a", f(1.0))]);
+    let color = obj(
+        "ColorRGBA",
+        vec![
+            ("r", f(rgb[0])),
+            ("g", f(rgb[1])),
+            ("b", f(rgb[2])),
+            ("a", f(1.0)),
+        ],
+    );
     obj(
         "Material",
         vec![
@@ -605,14 +704,24 @@ struct Writer {
 
 impl Writer {
     fn new() -> Self {
-        Self { trees: trees(), objects: Vec::new() }
+        Self {
+            trees: trees(),
+            objects: Vec::new(),
+        }
     }
     fn put(&mut self, path_id: i64, ty: usize, v: &Value) {
         let data = write_object(&self.trees[ty].1, v);
         self.objects.push((path_id, ty, data));
     }
     fn finish(self, cab: &str) -> Vec<u8> {
-        let specs: Vec<TypeSpec<'_>> = self.trees.iter().map(|(c, t)| TypeSpec { class_id: *c, tree: t }).collect();
+        let specs: Vec<TypeSpec<'_>> = self
+            .trees
+            .iter()
+            .map(|(c, t)| TypeSpec {
+                class_id: *c,
+                tree: t,
+            })
+            .collect();
         let file = build_file(&specs, &self.objects, &["library/unity default resources"]);
         build_bundle(&[(cab, 4, &file)], Comp::Lz4, 4096, false, true)
     }
@@ -625,22 +734,74 @@ impl Writer {
 pub fn world_bundle() -> Vec<u8> {
     let mut w = Writer::new();
     // Each renderable also has the collider Unity gives that primitive, at `base + 4`.
-    let renderable = |w: &mut Writer, base: i64, name: &str, pos: [f32; 3], yaw_deg: f32, scale: [f32; 3], builtin: i64, mat: i64| {
-        w.put(base, GO, &game_object(name, &[base + 1, base + 2, base + 3, base + 4]));
+    let renderable = |w: &mut Writer,
+                      base: i64,
+                      name: &str,
+                      pos: [f32; 3],
+                      yaw_deg: f32,
+                      scale: [f32; 3],
+                      builtin: i64,
+                      mat: i64| {
+        w.put(
+            base,
+            GO,
+            &game_object(name, &[base + 1, base + 2, base + 3, base + 4]),
+        );
         w.put(base + 1, TR, &transform(base, pos, yaw_deg, scale, &[], 0));
-        w.put(base + 2, MF, &obj("MeshFilter", vec![("m_GameObject", pptr(0, base)), ("m_Mesh", pptr(1, builtin))]));
+        w.put(
+            base + 2,
+            MF,
+            &obj(
+                "MeshFilter",
+                vec![
+                    ("m_GameObject", pptr(0, base)),
+                    ("m_Mesh", pptr(1, builtin)),
+                ],
+            ),
+        );
         w.put(
             base + 3,
             MR,
             &obj(
                 "MeshRenderer",
-                vec![("m_GameObject", pptr(0, base)), ("m_Enabled", Value::Bool(true)), ("m_Materials", Value::Array(vec![pptr(0, mat)]))],
+                vec![
+                    ("m_GameObject", pptr(0, base)),
+                    ("m_Enabled", Value::Bool(true)),
+                    ("m_Materials", Value::Array(vec![pptr(0, mat)])),
+                ],
             ),
         );
     };
-    renderable(&mut w, 10, "Ground", [0.0, 0.0, 0.0], 0.0, [3.0, 1.0, 3.0], 10209, 40);
-    renderable(&mut w, 20, "RedCube", [2.5, 0.5, 6.0], 30.0, [1.0, 1.0, 1.0], 10202, 41);
-    renderable(&mut w, 30, "BluePillar", [-3.0, 1.5, 7.0], 0.0, [0.8, 3.0, 0.8], 10202, 42);
+    renderable(
+        &mut w,
+        10,
+        "Ground",
+        [0.0, 0.0, 0.0],
+        0.0,
+        [3.0, 1.0, 3.0],
+        10209,
+        40,
+    );
+    renderable(
+        &mut w,
+        20,
+        "RedCube",
+        [2.5, 0.5, 6.0],
+        30.0,
+        [1.0, 1.0, 1.0],
+        10202,
+        41,
+    );
+    renderable(
+        &mut w,
+        30,
+        "BluePillar",
+        [-3.0, 1.5, 7.0],
+        0.0,
+        [0.8, 3.0, 0.8],
+        10202,
+        42,
+    );
     // Plane: MeshCollider on the built-in plane mesh; cube: BoxCollider; the pillar: a Y
     // capsule (radius 0.5 and height 1 in local space, scaled by 0.8 x 3).
     let mesh_collider = |go: i64, convex: bool, mesh: Value| {
@@ -649,46 +810,114 @@ pub fn world_bundle() -> Vec<u8> {
             go,
             true,
             false,
-            vec![("m_Convex", Value::Bool(convex)), ("m_CookingOptions", Value::Int(30)), ("m_Mesh", mesh)],
+            vec![
+                ("m_Convex", Value::Bool(convex)),
+                ("m_CookingOptions", Value::Int(30)),
+                ("m_Mesh", mesh),
+            ],
         )
     };
     w.put(14, MESH_COL, &mesh_collider(10, false, pptr(1, 10209)));
     w.put(24, BOX_COL, &box_collider(20, true, [1.0; 3], [0.0; 3]));
-    let capsule =
-        vec![("m_Radius", f(0.5)), ("m_Height", f(1.0)), ("m_Direction", Value::Int(1)), ("m_Center", v3([0.0; 3]))];
-    w.put(34, CAPSULE_COL, &collider("CapsuleCollider", 30, true, false, capsule));
+    let capsule = vec![
+        ("m_Radius", f(0.5)),
+        ("m_Height", f(1.0)),
+        ("m_Direction", Value::Int(1)),
+        ("m_Center", v3([0.0; 3])),
+    ];
+    w.put(
+        34,
+        CAPSULE_COL,
+        &collider("CapsuleCollider", 30, true, false, capsule),
+    );
     // Collision-only objects (no renderer): a step with an in-bundle convex mesh, a trigger,
     // a disabled wall, a wall under an inactive parent, a Walkthrough (17) curtain and a
     // "Glass" wall on a user layer that the descriptor's matrix lets the player through.
     w.put(100, GO, &game_object("Step", &[101, 102]));
     w.put(101, TR, &transform(100, WORLD_STEP, 0.0, [1.0; 3], &[], 0));
     w.put(102, MESH_COL, &mesh_collider(100, true, pptr(0, 103)));
-    w.put(103, MESH, &box_mesh("StepCollision", [-0.5, 0.0, -0.5], [0.5, WORLD_STEP_HEIGHT, 0.5]));
+    w.put(
+        103,
+        MESH,
+        &box_mesh(
+            "StepCollision",
+            [-0.5, 0.0, -0.5],
+            [0.5, WORLD_STEP_HEIGHT, 0.5],
+        ),
+    );
     w.put(110, GO, &game_object("Trigger", &[111, 112]));
-    w.put(111, TR, &transform(110, [0.0, 1.0, -2.0], 0.0, [1.0; 3], &[], 0));
+    w.put(
+        111,
+        TR,
+        &transform(110, [0.0, 1.0, -2.0], 0.0, [1.0; 3], &[], 0),
+    );
     let sphere = vec![("m_Radius", f(1.0)), ("m_Center", v3([0.0; 3]))];
-    w.put(112, SPHERE_COL, &collider("SphereCollider", 110, true, true, sphere));
+    w.put(
+        112,
+        SPHERE_COL,
+        &collider("SphereCollider", 110, true, true, sphere),
+    );
     w.put(120, GO, &game_object("DisabledWall", &[121, 122]));
-    w.put(121, TR, &transform(120, [-6.0, 1.5, -4.0], 0.0, [1.0; 3], &[], 0));
-    w.put(122, BOX_COL, &box_collider(120, false, [0.2, 3.0, 4.0], [0.0; 3]));
+    w.put(
+        121,
+        TR,
+        &transform(120, [-6.0, 1.5, -4.0], 0.0, [1.0; 3], &[], 0),
+    );
+    w.put(
+        122,
+        BOX_COL,
+        &box_collider(120, false, [0.2, 3.0, 4.0], [0.0; 3]),
+    );
     w.put(130, GO, &game_object_on("Hidden", &[131], 0, false));
     w.put(131, TR, &transform(130, [0.0; 3], 0.0, [1.0; 3], &[141], 0));
     w.put(140, GO, &game_object("HiddenWall", &[141, 142]));
-    w.put(141, TR, &transform(140, [-8.0, 1.5, -4.0], 0.0, [1.0; 3], &[], 131));
-    w.put(142, BOX_COL, &box_collider(140, true, [0.2, 3.0, 4.0], [0.0; 3]));
+    w.put(
+        141,
+        TR,
+        &transform(140, [-8.0, 1.5, -4.0], 0.0, [1.0; 3], &[], 131),
+    );
+    w.put(
+        142,
+        BOX_COL,
+        &box_collider(140, true, [0.2, 3.0, 4.0], [0.0; 3]),
+    );
     w.put(150, GO, &game_object_on("Curtain", &[151, 152], 17, true));
-    w.put(151, TR, &transform(150, [0.0, 1.5, -9.0], 0.0, [1.0; 3], &[], 0));
-    w.put(152, BOX_COL, &box_collider(150, true, [4.0, 3.0, 0.2], [0.0; 3]));
-    w.put(160, GO, &game_object_on("Glass", &[161, 162], WORLD_GLASS_LAYER, true));
+    w.put(
+        151,
+        TR,
+        &transform(150, [0.0, 1.5, -9.0], 0.0, [1.0; 3], &[], 0),
+    );
+    w.put(
+        152,
+        BOX_COL,
+        &box_collider(150, true, [4.0, 3.0, 0.2], [0.0; 3]),
+    );
+    w.put(
+        160,
+        GO,
+        &game_object_on("Glass", &[161, 162], WORLD_GLASS_LAYER, true),
+    );
     w.put(161, TR, &transform(160, WORLD_GLASS, 0.0, [1.0; 3], &[], 0));
-    w.put(162, BOX_COL, &box_collider(160, true, [0.2, 3.0, 4.0], [0.0; 3]));
-    w.put(40, MAT, &material("Ground", Some(50), [1.0, 1.0, 1.0], 15.0));
+    w.put(
+        162,
+        BOX_COL,
+        &box_collider(160, true, [0.2, 3.0, 4.0], [0.0; 3]),
+    );
+    w.put(
+        40,
+        MAT,
+        &material("Ground", Some(50), [1.0, 1.0, 1.0], 15.0),
+    );
     w.put(41, MAT, &material("Red", None, [0.85, 0.16, 0.12], 1.0));
     w.put(42, MAT, &material("Blue", None, [0.15, 0.35, 0.9], 1.0));
     let mut px = Vec::new();
     for y in 0..8u32 {
         for x in 0..8u32 {
-            px.extend_from_slice(if (x + y) % 2 == 0 { &[196, 186, 160, 255] } else { &[120, 132, 118, 255] });
+            px.extend_from_slice(if (x + y) % 2 == 0 {
+                &[196, 186, 160, 255]
+            } else {
+                &[120, 132, 118, 255]
+            });
         }
     }
     w.put(
@@ -709,11 +938,23 @@ pub fn world_bundle() -> Vec<u8> {
     // Spawns: parent at (0, 0, -4) turned 90°; Spawn0 turned back -90° (world yaw 0), Spawn1
     // 2 m along the parent's +Z (= world +X), facing world +X.
     w.put(60, GO, &game_object("Spawns", &[61]));
-    w.put(61, TR, &transform(60, [0.0, 0.0, -4.0], 90.0, [1.0; 3], &[71, 81], 0));
+    w.put(
+        61,
+        TR,
+        &transform(60, [0.0, 0.0, -4.0], 90.0, [1.0; 3], &[71, 81], 0),
+    );
     w.put(70, GO, &game_object("Spawn0", &[71]));
-    w.put(71, TR, &transform(70, [0.0, 0.0, 0.0], -90.0, [1.0; 3], &[], 61));
+    w.put(
+        71,
+        TR,
+        &transform(70, [0.0, 0.0, 0.0], -90.0, [1.0; 3], &[], 61),
+    );
     w.put(80, GO, &game_object("Spawn1", &[81]));
-    w.put(81, TR, &transform(80, [0.0, 0.0, 2.0], 0.0, [1.0; 3], &[], 61));
+    w.put(
+        81,
+        TR,
+        &transform(80, [0.0, 0.0, 2.0], 0.0, [1.0; 3], &[], 61),
+    );
     // Descriptor GameObject: Transform, PipelineManager, VRCSceneDescriptor.
     w.put(90, GO, &game_object("VRCWorld", &[91, 92, 93]));
     w.put(91, TR, &transform(90, [0.0; 3], 0.0, [1.0; 3], &[], 0));
@@ -727,7 +968,10 @@ pub fn world_bundle() -> Vec<u8> {
                 ("m_Enabled", u(1)),
                 ("m_Script", pptr(0, 0)),
                 ("m_Name", s("")),
-                ("blueprintId", s("wrld_00000000-0000-0000-0000-000000000000")),
+                (
+                    "blueprintId",
+                    s("wrld_00000000-0000-0000-0000-000000000000"),
+                ),
                 ("contentType", Value::Int(1)),
             ],
         ),
@@ -742,7 +986,10 @@ pub fn world_bundle() -> Vec<u8> {
                 ("m_Enabled", u(1)),
                 ("m_Script", pptr(0, 0)),
                 ("m_Name", s("")),
-                ("spawns", Value::Array(vec![pptr(0, 71), pptr(0, 81), pptr(0, 0)])),
+                (
+                    "spawns",
+                    Value::Array(vec![pptr(0, 71), pptr(0, 81), pptr(0, 0)]),
+                ),
                 ("spawnRadius", f(0.0)),
                 ("spawnOrder", Value::Int(1)),
                 ("spawnOrientation", Value::Int(0)),
@@ -760,18 +1007,42 @@ pub fn world_bundle() -> Vec<u8> {
 
 /// An axis-aligned box as 24 vertices (flat normals) and 36 indices, all bound to `bone`,
 /// in Unity (left-handed) space with clockwise front faces.
-fn push_box(min: [f32; 3], max: [f32; 3], bone: f32, verts: &mut Vec<[f32; 7]>, idx: &mut Vec<u16>) {
+fn push_box(
+    min: [f32; 3],
+    max: [f32; 3],
+    bone: f32,
+    verts: &mut Vec<[f32; 7]>,
+    idx: &mut Vec<u16>,
+) {
     // (normal, four corners counter-clockwise seen from outside in a right-handed view, which
     // is clockwise in Unity's left-handed space after the Z mirror the renderer applies).
     let [x0, y0, z0] = min;
     let [x1, y1, z1] = max;
     let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
-        ([1.0, 0.0, 0.0], [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]]),
-        ([-1.0, 0.0, 0.0], [[x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [x0, y0, z0]]),
-        ([0.0, 1.0, 0.0], [[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]]),
-        ([0.0, -1.0, 0.0], [[x0, y0, z1], [x0, y0, z0], [x1, y0, z0], [x1, y0, z1]]),
-        ([0.0, 0.0, 1.0], [[x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [x0, y0, z1]]),
-        ([0.0, 0.0, -1.0], [[x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]]),
+        (
+            [1.0, 0.0, 0.0],
+            [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]],
+        ),
+        (
+            [-1.0, 0.0, 0.0],
+            [[x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [x0, y0, z0]],
+        ),
+        (
+            [0.0, 1.0, 0.0],
+            [[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]],
+        ),
+        (
+            [0.0, -1.0, 0.0],
+            [[x0, y0, z1], [x0, y0, z0], [x1, y0, z0], [x1, y0, z1]],
+        ),
+        (
+            [0.0, 0.0, 1.0],
+            [[x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [x0, y0, z1]],
+        ),
+        (
+            [0.0, 0.0, -1.0],
+            [[x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]],
+        ),
     ];
     for (n, corners) in faces {
         let base = verts.len() as u16;
@@ -789,11 +1060,41 @@ fn push_box(min: [f32; 3], max: [f32; 3], bone: f32, verts: &mut Vec<[f32; 7]>, 
 pub fn avatar_bundle(rgb: [f32; 3]) -> Vec<u8> {
     let mut verts = Vec::new();
     let mut idx = Vec::new();
-    push_box([-0.2, 0.0, -0.1], [-0.04, 0.85, 0.1], 0.0, &mut verts, &mut idx);
-    push_box([0.04, 0.0, -0.1], [0.2, 0.85, 0.1], 0.0, &mut verts, &mut idx);
-    push_box([-0.24, 0.85, -0.13], [0.24, 1.42, 0.13], 0.0, &mut verts, &mut idx);
-    push_box([-0.8, 1.28, -0.06], [0.8, 1.4, 0.06], 0.0, &mut verts, &mut idx);
-    push_box([-0.15, 1.44, -0.15], [0.15, AVATAR_HEIGHT, 0.15], 1.0, &mut verts, &mut idx);
+    push_box(
+        [-0.2, 0.0, -0.1],
+        [-0.04, 0.85, 0.1],
+        0.0,
+        &mut verts,
+        &mut idx,
+    );
+    push_box(
+        [0.04, 0.0, -0.1],
+        [0.2, 0.85, 0.1],
+        0.0,
+        &mut verts,
+        &mut idx,
+    );
+    push_box(
+        [-0.24, 0.85, -0.13],
+        [0.24, 1.42, 0.13],
+        0.0,
+        &mut verts,
+        &mut idx,
+    );
+    push_box(
+        [-0.8, 1.28, -0.06],
+        [0.8, 1.4, 0.06],
+        0.0,
+        &mut verts,
+        &mut idx,
+    );
+    push_box(
+        [-0.15, 1.44, -0.15],
+        [0.15, AVATAR_HEIGHT, 0.15],
+        1.0,
+        &mut verts,
+        &mut idx,
+    );
     let mut data = Vec::new();
     for v in &verts {
         for c in v {
@@ -805,7 +1106,15 @@ pub fn avatar_bundle(rgb: [f32; 3]) -> Vec<u8> {
         ib.extend_from_slice(&i.to_le_bytes());
     }
     let chan = |stream: u64, offset: u64, format: u64, dim: u64| {
-        obj("ChannelInfo", vec![("stream", u(stream)), ("offset", u(offset)), ("format", u(format)), ("dimension", u(dim))])
+        obj(
+            "ChannelInfo",
+            vec![
+                ("stream", u(stream)),
+                ("offset", u(offset)),
+                ("format", u(format)),
+                ("dimension", u(dim)),
+            ],
+        )
     };
     let mut chans = vec![chan(0, 0, 0, 0); 14];
     chans[0] = chan(0, 0, 0, 3);
@@ -821,8 +1130,13 @@ pub fn avatar_bundle(rgb: [f32; 3]) -> Vec<u8> {
         m[12] = t[0];
         m[13] = t[1];
         m[14] = t[2];
-        let names: Vec<String> = (0..4).flat_map(|c| (0..4).map(move |r| format!("e{r}{c}"))).collect();
-        Value::Object(Object { type_name: "Matrix4x4f".into(), fields: names.into_iter().zip(m).map(|(n, x)| (n, f(x))).collect() })
+        let names: Vec<String> = (0..4)
+            .flat_map(|c| (0..4).map(move |r| format!("e{r}{c}")))
+            .collect();
+        Value::Object(Object {
+            type_name: "Matrix4x4f".into(),
+            fields: names.into_iter().zip(m).map(|(n, x)| (n, f(x))).collect(),
+        })
     };
     let (hips, head) = ([0.0, 0.95, 0.0], [0.0, 1.45, 0.0]);
     let mesh = obj(
@@ -843,7 +1157,13 @@ pub fn avatar_bundle(rgb: [f32; 3]) -> Vec<u8> {
                     ],
                 )]),
             ),
-            ("m_BindPose", Value::Array(vec![translation(hips.map(|c: f32| -c)), translation(head.map(|c: f32| -c))])),
+            (
+                "m_BindPose",
+                Value::Array(vec![
+                    translation(hips.map(|c: f32| -c)),
+                    translation(head.map(|c: f32| -c)),
+                ]),
+            ),
             ("m_MeshCompression", u(0)),
             ("m_IndexFormat", Value::Int(0)),
             ("m_IndexBuffer", Value::Bytes(ib)),
@@ -851,7 +1171,11 @@ pub fn avatar_bundle(rgb: [f32; 3]) -> Vec<u8> {
                 "m_VertexData",
                 obj(
                     "VertexData",
-                    vec![("m_VertexCount", u(verts.len() as u64)), ("m_Channels", Value::Array(chans)), ("m_DataSize", Value::Bytes(data))],
+                    vec![
+                        ("m_VertexCount", u(verts.len() as u64)),
+                        ("m_Channels", Value::Array(chans)),
+                        ("m_DataSize", Value::Bytes(data)),
+                    ],
                 ),
             ),
         ],
@@ -874,13 +1198,21 @@ pub fn avatar_bundle(rgb: [f32; 3]) -> Vec<u8> {
             ],
         ),
     );
-    w.put(11, TR, &transform(10, [0.0; 3], 0.0, [1.0; 3], &[21, 51], 0));
+    w.put(
+        11,
+        TR,
+        &transform(10, [0.0; 3], 0.0, [1.0; 3], &[21, 51], 0),
+    );
     w.put(20, GO, &game_object("Armature", &[21]));
     w.put(21, TR, &transform(20, [0.0; 3], 0.0, [1.0; 3], &[31], 11));
     w.put(30, GO, &game_object("Hips", &[31]));
     w.put(31, TR, &transform(30, hips, 0.0, [1.0; 3], &[41], 21));
     w.put(40, GO, &game_object("Head", &[41]));
-    w.put(41, TR, &transform(40, [0.0, head[1] - hips[1], 0.0], 0.0, [1.0; 3], &[], 31));
+    w.put(
+        41,
+        TR,
+        &transform(40, [0.0, head[1] - hips[1], 0.0], 0.0, [1.0; 3], &[], 31),
+    );
     w.put(50, GO, &game_object("Body", &[51, 52]));
     w.put(51, TR, &transform(50, [0.0; 3], 0.0, [1.0; 3], &[], 11));
     w.put(
@@ -936,7 +1268,9 @@ impl Tree {
     }
     /// A `Matrix3x4f` or `Matrix4x4f` with fields `e00`, `e01`, ... in row order.
     fn matrix(&mut self, l: u8, t: &str, name: &str, rows: usize) -> &mut Self {
-        let names: Vec<String> = (0..rows).flat_map(|r| (0..4).map(move |c| format!("e{r}{c}"))).collect();
+        let names: Vec<String> = (0..rows)
+            .flat_map(|r| (0..4).map(move |c| format!("e{r}{c}")))
+            .collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         self.floats(l, t, name, &names)
     }
@@ -1080,7 +1414,9 @@ fn lit_trees() -> Vec<(i32, TypeTree)> {
     let mut tex = Tree::default();
     tex.texture_fields("Texture2D");
     let mut cube = Tree::default();
-    cube.texture_fields("Cubemap").vector(1, "m_SourceTextures").pptr(3, "data");
+    cube.texture_fields("Cubemap")
+        .vector(1, "m_SourceTextures")
+        .pptr(3, "data");
     let mut shader = Tree::default();
     shader
         .n(0, "Shader", "Base", -1, 0)
@@ -1166,7 +1502,13 @@ fn lit_trees() -> Vec<(i32, TypeTree)> {
     lp.n(0, "LightProbes", "Base", -1, 0)
         .string(1, "m_Name")
         .n(1, "LightProbeData", "m_Data", -1, 0)
-        .n(2, "ProbeSetTetrahedralization", "m_Tetrahedralization", -1, 0)
+        .n(
+            2,
+            "ProbeSetTetrahedralization",
+            "m_Tetrahedralization",
+            -1,
+            0,
+        )
         .vector(3, "m_Tetrahedra")
         .n(5, "Tetrahedron", "data", 80, 0);
     for field in ["indices", "neighbors"] {
@@ -1242,7 +1584,13 @@ fn lit_trees() -> Vec<(i32, TypeTree)> {
         .n(1, "bool", "m_UseColorTemperature", 1, ALIGN_BYTES)
         .vec4f(1, "m_BoundingSphereOverride")
         .n(1, "bool", "m_UseBoundingSphereOverride", 1, 0)
-        .n(1, "bool", "m_UseViewFrustumForShadowCasterCull", 1, ALIGN_BYTES);
+        .n(
+            1,
+            "bool",
+            "m_UseViewFrustumForShadowCasterCull",
+            1,
+            ALIGN_BYTES,
+        );
     let mut rp = Tree::default();
     rp.n(0, "ReflectionProbe", "Base", -1, 0)
         .pptr(1, "m_GameObject")
@@ -1271,7 +1619,10 @@ fn lit_trees() -> Vec<(i32, TypeTree)> {
         .n(1, "SInt16", "m_Importance", 2, ALIGN_BYTES)
         .pptr(1, "m_CustomBakedTexture")
         .pptr(1, "m_BakedTexture");
-    let mut out: Vec<(i32, TypeTree)> = [GO, TR, MF, MESH, DESC, BOX_COL].iter().map(|&i| base[i].clone()).collect();
+    let mut out: Vec<(i32, TypeTree)> = [GO, TR, MF, MESH, DESC, BOX_COL]
+        .iter()
+        .map(|&i| base[i].clone())
+        .collect();
     out.extend([
         (class_id::MESH_RENDERER, mr.tree()),
         (class_id::MATERIAL, mat.tree()),
@@ -1303,7 +1654,10 @@ fn zero(tree: &TypeTree, i: usize) -> Value {
             Some(c) if nodes[c].type_name == "Array" => Value::Array(Vec::new()),
             Some(_) => Value::Object(Object {
                 type_name: nodes[i].type_name.clone(),
-                fields: tree.children(i).map(|c| (nodes[c].name.clone(), zero(tree, c))).collect(),
+                fields: tree
+                    .children(i)
+                    .map(|c| (nodes[c].name.clone(), zero(tree, c)))
+                    .collect(),
             }),
         },
     }
@@ -1335,10 +1689,26 @@ impl Writer {
 }
 
 fn rgba(c: [f32; 4]) -> Value {
-    obj("ColorRGBA", vec![("r", f(c[0])), ("g", f(c[1])), ("b", f(c[2])), ("a", f(c[3]))])
+    obj(
+        "ColorRGBA",
+        vec![
+            ("r", f(c[0])),
+            ("g", f(c[1])),
+            ("b", f(c[2])),
+            ("a", f(c[3])),
+        ],
+    )
 }
 fn vec4(c: [f32; 4]) -> Value {
-    obj("Vector4f", vec![("x", f(c[0])), ("y", f(c[1])), ("z", f(c[2])), ("w", f(c[3]))])
+    obj(
+        "Vector4f",
+        vec![
+            ("x", f(c[0])),
+            ("y", f(c[1])),
+            ("z", f(c[2])),
+            ("w", f(c[3])),
+        ],
+    )
 }
 
 /// `v` rotated by the unit quaternion `q` (`[x, y, z, w]`).
@@ -1378,7 +1748,18 @@ fn transform_q(go: i64, pos: [f32; 3], q: [f32; 4]) -> Value {
         "Transform",
         vec![
             ("m_GameObject", pptr(0, go)),
-            ("m_LocalRotation", obj("Quaternionf", vec![("x", f(q[0])), ("y", f(q[1])), ("z", f(q[2])), ("w", f(q[3]))])),
+            (
+                "m_LocalRotation",
+                obj(
+                    "Quaternionf",
+                    vec![
+                        ("x", f(q[0])),
+                        ("y", f(q[1])),
+                        ("z", f(q[2])),
+                        ("w", f(q[3])),
+                    ],
+                ),
+            ),
             ("m_LocalPosition", v3(pos)),
             ("m_LocalScale", v3([1.0; 3])),
             ("m_Children", Value::Array(vec![])),
@@ -1410,23 +1791,37 @@ fn half_bits(x: f32) -> u16 {
 
 /// `count` RGBAHalf (format 17) texels of `rgba`.
 fn half_texels(rgba: [f32; 4], count: usize) -> Vec<u8> {
-    let texel: Vec<u8> = rgba.iter().flat_map(|c| half_bits(*c).to_le_bytes()).collect();
+    let texel: Vec<u8> = rgba
+        .iter()
+        .flat_map(|c| half_bits(*c).to_le_bytes())
+        .collect();
     texel.repeat(count)
 }
 
 /// A `SphericalHarmonicsL2` holding only L0: the projection of a uniform `radiance` per channel
 /// (Unity's channel-major `sh[ 0]`..`sh[26]`, coefficient 0 of each channel first).
 fn sh_uniform(radiance: [f32; 3]) -> Value {
-    let coeff = |k: usize| if k.is_multiple_of(9) { radiance[k / 9] * LIT_SH_L0_SCALE } else { 0.0 };
+    let coeff = |k: usize| {
+        if k.is_multiple_of(9) {
+            radiance[k / 9] * LIT_SH_L0_SCALE
+        } else {
+            0.0
+        }
+    };
     Value::Object(Object {
         type_name: "SphericalHarmonicsL2".into(),
-        fields: (0..27).map(|k| (format!("sh[{k:2}]"), f(coeff(k)))).collect(),
+        fields: (0..27)
+            .map(|k| (format!("sh[{k:2}]"), f(coeff(k))))
+            .collect(),
     })
 }
 
 /// A `Hash128` of zeros.
 fn hash128_zero() -> Value {
-    Value::Object(Object { type_name: "Hash128".into(), fields: (0..16).map(|i| (format!("bytes[{i}]"), u(0))).collect() })
+    Value::Object(Object {
+        type_name: "Hash128".into(),
+        fields: (0..16).map(|i| (format!("bytes[{i}]"), u(0))).collect(),
+    })
 }
 
 /// One vertex of a [`lit_world_bundle`] mesh.
@@ -1450,11 +1845,28 @@ fn push_quad(n: [f32; 3], c: [[f32; 3]; 4], verts: &mut Vec<LitVertex>, idx: &mu
         d.map(|x| x / len)
     };
     let (t, b) = (dir(c[0], c[3]), dir(c[0], c[1]));
-    let nxt = [n[1] * t[2] - n[2] * t[1], n[2] * t[0] - n[0] * t[2], n[0] * t[1] - n[1] * t[0]];
-    let w = if nxt[0] * b[0] + nxt[1] * b[1] + nxt[2] * b[2] >= 0.0 { 1.0 } else { -1.0 };
+    let nxt = [
+        n[1] * t[2] - n[2] * t[1],
+        n[2] * t[0] - n[0] * t[2],
+        n[0] * t[1] - n[1] * t[0],
+    ];
+    let w = if nxt[0] * b[0] + nxt[1] * b[1] + nxt[2] * b[2] >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
     let base = verts.len() as u16;
-    for (p, uv) in c.into_iter().zip([[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]]) {
-        verts.push(LitVertex { p, n, t: [t[0], t[1], t[2], w], uv0: uv, uv1: uv });
+    for (p, uv) in c
+        .into_iter()
+        .zip([[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]])
+    {
+        verts.push(LitVertex {
+            p,
+            n,
+            t: [t[0], t[1], t[2], w],
+            uv0: uv,
+            uv1: uv,
+        });
     }
     idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
@@ -1470,7 +1882,15 @@ fn lit_mesh(name: &str, verts: &[LitVertex], idx: &[u16], uv1: bool) -> Value {
         }
     }
     let chan = |offset: u64, dim: u64| {
-        obj("ChannelInfo", vec![("stream", u(0)), ("offset", u(offset)), ("format", u(0)), ("dimension", u(dim))])
+        obj(
+            "ChannelInfo",
+            vec![
+                ("stream", u(0)),
+                ("offset", u(offset)),
+                ("format", u(0)),
+                ("dimension", u(dim)),
+            ],
+        )
     };
     let mut chans = vec![chan(0, 0); 14];
     chans[0] = chan(0, 3);
@@ -1499,7 +1919,10 @@ fn lit_mesh(name: &str, verts: &[LitVertex], idx: &[u16], uv1: bool) -> Value {
             ("m_BindPose", Value::Array(vec![])),
             ("m_MeshCompression", u(0)),
             ("m_IndexFormat", Value::Int(0)),
-            ("m_IndexBuffer", Value::Bytes(idx.iter().flat_map(|i| i.to_le_bytes()).collect())),
+            (
+                "m_IndexBuffer",
+                Value::Bytes(idx.iter().flat_map(|i| i.to_le_bytes()).collect()),
+            ),
             (
                 "m_VertexData",
                 obj(
@@ -1539,11 +1962,17 @@ impl LitTexture<'_> {
             ("m_Width", i(self.size)),
             ("m_Height", i(self.size)),
             // SPEC-GAP: the size of one image (cubemap face) with its mips, as `Cubemap` reads it.
-            ("m_CompleteImageSize", u((self.data.len() / self.images) as u64)),
+            (
+                "m_CompleteImageSize",
+                u((self.data.len() / self.images) as u64),
+            ),
             ("m_TextureFormat", i(self.format)),
             ("m_MipCount", i(self.mips)),
             ("m_ImageCount", i(self.images as i64)),
-            ("m_TextureDimension", i(if self.images == 6 { 4 } else { 2 })),
+            (
+                "m_TextureDimension",
+                i(if self.images == 6 { 4 } else { 2 }),
+            ),
             ("m_TextureSettings.m_FilterMode", i(1)),
             ("m_TextureSettings.m_Aniso", i(1)),
             ("m_TextureSettings.m_WrapU", i(self.wrap)),
@@ -1609,20 +2038,38 @@ fn material_fields(
             "UnityTexEnv",
             vec![
                 ("m_Texture", pptr(0, id)),
-                ("m_Scale", obj("Vector2f", vec![("x", f(1.0)), ("y", f(1.0))])),
-                ("m_Offset", obj("Vector2f", vec![("x", f(0.0)), ("y", f(0.0))])),
+                (
+                    "m_Scale",
+                    obj("Vector2f", vec![("x", f(1.0)), ("y", f(1.0))]),
+                ),
+                (
+                    "m_Offset",
+                    obj("Vector2f", vec![("x", f(0.0)), ("y", f(0.0))]),
+                ),
             ],
         )
     };
     vec![
         ("m_Name", s(name)),
         ("m_Shader", pptr(0, shader)),
-        ("m_ValidKeywords", Value::Array(keywords.iter().map(|k| s(k)).collect())),
+        (
+            "m_ValidKeywords",
+            Value::Array(keywords.iter().map(|k| s(k)).collect()),
+        ),
         ("m_LightmapFlags", u(gi_flags)),
         ("m_CustomRenderQueue", Value::Int(-1)),
-        ("m_SavedProperties.m_TexEnvs", Value::Map(textures.iter().map(|&(n, id)| (s(n), env(id))).collect())),
-        ("m_SavedProperties.m_Floats", Value::Map(floats.iter().map(|&(n, x)| (s(n), f(x))).collect())),
-        ("m_SavedProperties.m_Colors", Value::Map(colors.iter().map(|&(n, c)| (s(n), rgba(c))).collect())),
+        (
+            "m_SavedProperties.m_TexEnvs",
+            Value::Map(textures.iter().map(|&(n, id)| (s(n), env(id))).collect()),
+        ),
+        (
+            "m_SavedProperties.m_Floats",
+            Value::Map(floats.iter().map(|&(n, x)| (s(n), f(x))).collect()),
+        ),
+        (
+            "m_SavedProperties.m_Colors",
+            Value::Map(colors.iter().map(|&(n, c)| (s(n), rgba(c))).collect()),
+        ),
     ]
 }
 
@@ -1637,17 +2084,38 @@ fn standard_material(
     color: [f32; 4],
     emission: [f32; 4],
 ) -> Vec<(&'static str, Value)> {
-    let slot = |n: &str| textures.iter().find(|(t, _)| *t == n).map_or(0, |&(_, id)| id);
+    let slot = |n: &str| {
+        textures
+            .iter()
+            .find(|(t, _)| *t == n)
+            .map_or(0, |&(_, id)| id)
+    };
     let value = |n: &str, d: f32| floats.iter().find(|(o, _)| *o == n).map_or(d, |&(_, x)| x);
     let textures: Vec<(&str, i64)> = STANDARD_TEXTURES.iter().map(|&n| (n, slot(n))).collect();
-    let floats: Vec<(&str, f32)> = STANDARD_FLOATS.iter().map(|&(n, d)| (n, value(n, d))).collect();
-    material_fields(name, 1000, keywords, gi_flags, &textures, &floats, &[("_Color", color), ("_EmissionColor", emission)])
+    let floats: Vec<(&str, f32)> = STANDARD_FLOATS
+        .iter()
+        .map(|&(n, d)| (n, value(n, d)))
+        .collect();
+    material_fields(
+        name,
+        1000,
+        keywords,
+        gi_flags,
+        &textures,
+        &floats,
+        &[("_Color", color), ("_EmissionColor", emission)],
+    )
 }
 
 /// Fields of a [`lit_trees`] MeshRenderer on `go` with one `material`: shadows cast and received,
 /// light and reflection probes blended, on lightmap `lightmap_index` (0xFFFF = none) at
 /// `scale_offset`.
-fn renderer_fields(go: i64, material: i64, lightmap_index: u16, scale_offset: [f32; 4]) -> Vec<(&'static str, Value)> {
+fn renderer_fields(
+    go: i64,
+    material: i64,
+    lightmap_index: u16,
+    scale_offset: [f32; 4],
+) -> Vec<(&'static str, Value)> {
     vec![
         ("m_GameObject", pptr(0, go)),
         ("m_Enabled", Value::Bool(true)),
@@ -1658,7 +2126,10 @@ fn renderer_fields(go: i64, material: i64, lightmap_index: u16, scale_offset: [f
         ("m_ReflectionProbeUsage", u(1)),
         ("m_RenderingLayerMask", u(1)),
         ("m_LightmapIndex", u(lightmap_index.into())),
-        ("m_LightmapIndexDynamic", u(RendererBase::LIGHTMAP_NONE.into())),
+        (
+            "m_LightmapIndexDynamic",
+            u(RendererBase::LIGHTMAP_NONE.into()),
+        ),
         ("m_LightmapTilingOffset", vec4(scale_offset)),
         ("m_LightmapTilingOffsetDynamic", vec4([1.0, 1.0, 0.0, 0.0])),
         ("m_Materials", Value::Array(vec![pptr(0, material)])),
@@ -1693,12 +2164,18 @@ fn light_fields(
         ("m_Shadows.m_NearPlane", f(0.2)),
         ("m_BakingOutput.probeOcclusionLightIndex", Value::Int(-1)),
         ("m_BakingOutput.occlusionMaskChannel", Value::Int(-1)),
-        ("m_BakingOutput.lightmapBakeMode.lightmapBakeType", Value::Int(bake_type)),
+        (
+            "m_BakingOutput.lightmapBakeMode.lightmapBakeType",
+            Value::Int(bake_type),
+        ),
         ("m_BakingOutput.isBaked", Value::Bool(bake_type != 4)),
         ("m_CullingMask.m_Bits", u(u32::MAX.into())),
         ("m_RenderingLayerMask", u(1)),
         ("m_Lightmapping", Value::Int(bake_type)),
-        ("m_AreaSize", obj("Vector2f", vec![("x", f(1.0)), ("y", f(1.0))])),
+        (
+            "m_AreaSize",
+            obj("Vector2f", vec![("x", f(1.0)), ("y", f(1.0))]),
+        ),
         ("m_BounceIntensity", f(1.0)),
         ("m_ColorTemperature", f(6570.0)),
         ("m_UseViewFrustumForShadowCasterCull", Value::Bool(true)),
@@ -1744,12 +2221,31 @@ pub fn lit_world_subtractive_bundle() -> Vec<u8> {
 }
 
 fn lit_world(subtractive: bool) -> Vec<u8> {
-    let mut w = Writer { trees: lit_trees(), objects: Vec::new() };
+    let mut w = Writer {
+        trees: lit_trees(),
+        objects: Vec::new(),
+    };
     // The renderables (base, +1 Transform, +2 MeshFilter, +3 MeshRenderer, +4 BoxCollider).
-    let mut renderable = |base: i64, name: &str, pos: [f32; 3], mesh: i64, renderer: Vec<(&str, Value)>, collider: Value| {
-        w.put(base, L_GO, &game_object(name, &[base + 1, base + 2, base + 3, base + 4]));
+    let mut renderable = |base: i64,
+                          name: &str,
+                          pos: [f32; 3],
+                          mesh: i64,
+                          renderer: Vec<(&str, Value)>,
+                          collider: Value| {
+        w.put(
+            base,
+            L_GO,
+            &game_object(name, &[base + 1, base + 2, base + 3, base + 4]),
+        );
         w.put(base + 1, L_TR, &transform(base, pos, 0.0, [1.0; 3], &[], 0));
-        w.put(base + 2, L_MF, &obj("MeshFilter", vec![("m_GameObject", pptr(0, base)), ("m_Mesh", pptr(0, mesh))]));
+        w.put(
+            base + 2,
+            L_MF,
+            &obj(
+                "MeshFilter",
+                vec![("m_GameObject", pptr(0, base)), ("m_Mesh", pptr(0, mesh))],
+            ),
+        );
         w.put_fields(base + 3, L_MR, renderer);
         w.put(base + 4, L_BOX_COL, &collider);
     };
@@ -1770,19 +2266,42 @@ fn lit_world(subtractive: bool) -> Vec<u8> {
         box_collider(20, true, [1.0; 3], [0.0; 3]),
     );
     let (mut verts, mut idx) = (Vec::new(), Vec::new());
-    let floor = [[-5.0, 0.0, -5.0], [-5.0, 0.0, 5.0], [5.0, 0.0, 5.0], [5.0, 0.0, -5.0]];
+    let floor = [
+        [-5.0, 0.0, -5.0],
+        [-5.0, 0.0, 5.0],
+        [5.0, 0.0, 5.0],
+        [5.0, 0.0, -5.0],
+    ];
     push_quad([0.0, 1.0, 0.0], floor, &mut verts, &mut idx);
     w.put(1300, L_MESH, &lit_mesh("Floor", &verts, &idx, true));
     let (mut verts, mut idx) = (Vec::new(), Vec::new());
     let ([x0, y0, z0], [x1, y1, z1]) = ([-0.5; 3], [0.5; 3]);
     // The faces of `push_box`.
     let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
-        ([1.0, 0.0, 0.0], [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]]),
-        ([-1.0, 0.0, 0.0], [[x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [x0, y0, z0]]),
-        ([0.0, 1.0, 0.0], [[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]]),
-        ([0.0, -1.0, 0.0], [[x0, y0, z1], [x0, y0, z0], [x1, y0, z0], [x1, y0, z1]]),
-        ([0.0, 0.0, 1.0], [[x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [x0, y0, z1]]),
-        ([0.0, 0.0, -1.0], [[x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]]),
+        (
+            [1.0, 0.0, 0.0],
+            [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]],
+        ),
+        (
+            [-1.0, 0.0, 0.0],
+            [[x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [x0, y0, z0]],
+        ),
+        (
+            [0.0, 1.0, 0.0],
+            [[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]],
+        ),
+        (
+            [0.0, -1.0, 0.0],
+            [[x0, y0, z1], [x0, y0, z0], [x1, y0, z0], [x1, y0, z1]],
+        ),
+        (
+            [0.0, 0.0, 1.0],
+            [[x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [x0, y0, z1]],
+        ),
+        (
+            [0.0, 0.0, -1.0],
+            [[x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]],
+        ),
     ];
     for (n, c) in faces {
         push_quad(n, c, &mut verts, &mut idx);
@@ -1821,10 +2340,27 @@ fn lit_world(subtractive: bool) -> Vec<u8> {
         ("_SunSize", 0.04),
         ("_SunSizeConvergence", 5.0),
     ];
-    let sky_colors = [("_GroundColor", [0.369, 0.349, 0.341, 1.0]), ("_SkyTint", [0.5, 0.5, 0.5, 1.0])];
-    w.put_fields(1202, L_MAT, material_fields("Sky", 1001, &["_SUNDISK_HIGH_QUALITY"], 4, &[], &sky_floats, &sky_colors));
+    let sky_colors = [
+        ("_GroundColor", [0.369, 0.349, 0.341, 1.0]),
+        ("_SkyTint", [0.5, 0.5, 0.5, 1.0]),
+    ];
+    w.put_fields(
+        1202,
+        L_MAT,
+        material_fields(
+            "Sky",
+            1001,
+            &["_SUNDISK_HIGH_QUALITY"],
+            4,
+            &[],
+            &sky_floats,
+            &sky_colors,
+        ),
+    );
     // Textures.
-    let checker: Vec<u8> = (0..16).flat_map(|i| LIT_FLOOR_CHECKER[(i % 4 / 2 + i / 4 / 2) % 2]).collect();
+    let checker: Vec<u8> = (0..16)
+        .flat_map(|i| LIT_FLOOR_CHECKER[(i % 4 / 2 + i / 4 / 2) % 2])
+        .collect();
     let tex = |name, size, format, mips, images, color_space, wrap, data| LitTexture {
         name,
         size,
@@ -1835,63 +2371,132 @@ fn lit_world(subtractive: bool) -> Vec<u8> {
         wrap,
         data,
     };
-    w.put_fields(1100, L_TEX, tex("FloorAlbedo", 4, 4, 1, 1, 1, 0, checker).fields());
-    w.put_fields(1101, L_TEX, tex("ShinyNormal", 4, 4, 1, 1, 0, 0, [128u8, 128, 255, 255].repeat(16)).fields());
+    w.put_fields(
+        1100,
+        L_TEX,
+        tex("FloorAlbedo", 4, 4, 1, 1, 1, 0, checker).fields(),
+    );
+    w.put_fields(
+        1101,
+        L_TEX,
+        tex(
+            "ShinyNormal",
+            4,
+            4,
+            1,
+            1,
+            0,
+            0,
+            [128u8, 128, 255, 255].repeat(16),
+        )
+        .fields(),
+    );
     // Shadowmask mode bakes indirect light only (one color here); Subtractive mode adds the
     // mixed lights' direct light and shadows, in the shadowmask's layout.
     let n = LIT_SHADOWMASK_SIZE;
     let (side, lightmap) = if subtractive {
-        let texels = (0..n * n).flat_map(|k| half_texels(lit_subtractive_lightmap_texel(lit_floor_point(k, n)), 1));
+        let texels = (0..n * n)
+            .flat_map(|k| half_texels(lit_subtractive_lightmap_texel(lit_floor_point(k, n)), 1));
         (n as i64, texels.collect())
     } else {
         (8, half_texels(LIT_LIGHTMAP_COLOR, 64))
     };
-    w.put_fields(1102, L_TEX, tex("Lightmap-0_comp_light", side, 17, 1, 1, 0, 1, lightmap).fields());
+    w.put_fields(
+        1102,
+        L_TEX,
+        tex("Lightmap-0_comp_light", side, 17, 1, 1, 0, 1, lightmap).fields(),
+    );
     // The shadowmask: each texel's floor point baked against both mixed lights.
     let mask: Vec<u8> = (0..n * n)
         .flat_map(|k| {
             let p = lit_floor_point(k, n);
             let mut texel = [0, 0, 0, 255];
             for (light, &channel) in LIT_SHADOWMASK_CHANNELS.iter().enumerate() {
-                texel[channel] = if lit_shadowmask_visible(p, light) { 255 } else { 0 };
+                texel[channel] = if lit_shadowmask_visible(p, light) {
+                    255
+                } else {
+                    0
+                };
             }
             texel
         })
         .collect();
-    w.put_fields(1104, L_TEX, tex("Lightmap-0_comp_shadowmask", n as i64, 4, 1, 1, 0, 1, mask).fields());
+    w.put_fields(
+        1104,
+        L_TEX,
+        tex("Lightmap-0_comp_shadowmask", n as i64, 4, 1, 1, 0, 1, mask).fields(),
+    );
     // Six faces back to back, each 4x4, 2x2 and 1x1.
-    let faces = LIT_CUBEMAP_FACE_COLORS.iter().flat_map(|&c| [16, 4, 1].into_iter().flat_map(move |n| half_texels(c, n)));
-    w.put_fields(1103, L_CUBE, tex("ReflectionProbe-0", 4, 17, 3, 6, 0, 1, faces.collect()).fields());
+    let faces = LIT_CUBEMAP_FACE_COLORS
+        .iter()
+        .flat_map(|&c| [16, 4, 1].into_iter().flat_map(move |n| half_texels(c, n)));
+    w.put_fields(
+        1103,
+        L_CUBE,
+        tex("ReflectionProbe-0", 4, 17, 3, 6, 0, 1, faces.collect()).fields(),
+    );
 
     // Lights, each on its own GameObject (base, +1 Transform, +2 Light).
     type Fields = Vec<(&'static str, Value)>;
-    let mut light = |base: i64, name: &str, pos: [f32; 3], rot: [f32; 4], mut fields: Fields, extra: Fields| {
-        fields.extend(extra);
-        w.put(base, L_GO, &game_object(name, &[base + 1, base + 2]));
-        w.put(base + 1, L_TR, &transform_q(base, pos, rot));
-        w.put_fields(base + 2, L_LIGHT, fields);
-    };
+    let mut light =
+        |base: i64, name: &str, pos: [f32; 3], rot: [f32; 4], mut fields: Fields, extra: Fields| {
+            fields.extend(extra);
+            w.put(base, L_GO, &game_object(name, &[base + 1, base + 2]));
+            w.put(base + 1, L_TR, &transform_q(base, pos, rot));
+            w.put_fields(base + 2, L_LIGHT, fields);
+        };
     // The two mixed lights bake their shadows into the shadowmask (none in Subtractive mode),
     // and their probe occlusion under the same index.
     // `MixedLightingMode`: 1 Subtractive, 2 Shadowmask.
     let mixed = |shadows: i64, channel: usize| {
-        let (mode, mask) = if subtractive { (1, -1) } else { (2, channel as i64) };
+        let (mode, mask) = if subtractive {
+            (1, -1)
+        } else {
+            (2, channel as i64)
+        };
         vec![
             ("m_Shadows.m_Type", Value::Int(shadows)),
-            ("m_BakingOutput.lightmapBakeMode.mixedLightingMode", Value::Int(mode)),
+            (
+                "m_BakingOutput.lightmapBakeMode.mixedLightingMode",
+                Value::Int(mode),
+            ),
             ("m_BakingOutput.occlusionMaskChannel", Value::Int(mask)),
-            ("m_BakingOutput.probeOcclusionLightIndex", Value::Int(channel as i64)),
+            (
+                "m_BakingOutput.probeOcclusionLightIndex",
+                Value::Int(channel as i64),
+            ),
         ]
     };
     let [sun_channel, point_channel] = LIT_SHADOWMASK_CHANNELS;
     let [(sun_rgb, sun_intensity), (point_rgb, point_intensity)] = LIT_MIXED_LIGHTS;
     let sun = light_fields(30, 1, sun_rgb, sun_intensity, 10.0, 1);
-    light(30, "Directional Light", [0.0, 3.0, 0.0], euler(LIT_SUN_EULER), sun, mixed(2, sun_channel));
+    light(
+        30,
+        "Directional Light",
+        [0.0, 3.0, 0.0],
+        euler(LIT_SUN_EULER),
+        sun,
+        mixed(2, sun_channel),
+    );
     let point = light_fields(40, 2, point_rgb, point_intensity, LIT_POINT_LIGHT_RANGE, 1);
-    light(40, "Point Light", LIT_POINT_LIGHT_POSITION, [0.0, 0.0, 0.0, 1.0], point, mixed(1, point_channel));
+    light(
+        40,
+        "Point Light",
+        LIT_POINT_LIGHT_POSITION,
+        [0.0, 0.0, 0.0, 1.0],
+        point,
+        mixed(1, point_channel),
+    );
     let spot = light_fields(50, 0, [0.8, 0.9, 1.0], 3.0, 8.0, 2);
     let cone = vec![("m_SpotAngle", f(50.0)), ("m_InnerSpotAngle", f(40.0))];
-    light(50, "Spot Light", [-2.0, 3.0, 0.0], euler([90.0, 0.0, 0.0]), spot, cone);
+    light(
+        50,
+        "Spot Light",
+        [-2.0, 3.0, 0.0],
+        euler([90.0, 0.0, 0.0]),
+        spot,
+        cone,
+    );
 
     // Reflection probe.
     let (probe_pos, probe_size) = LIT_REFLECTION_PROBE;
@@ -1937,7 +2542,14 @@ fn lit_world(subtractive: bool) -> Vec<u8> {
             ("spawns", Value::Array(vec![pptr(0, 81)])),
             ("RespawnHeightY", f(-100.0)),
             ("gravity", v3([0.0, -9.81, 0.0])),
-            ("layerCollisionArr", Value::Array((0..32 * 32).map(|i| Value::Bool(m.collides(i / 32, i % 32))).collect())),
+            (
+                "layerCollisionArr",
+                Value::Array(
+                    (0..32 * 32)
+                        .map(|i| Value::Bool(m.collides(i / 32, i % 32)))
+                        .collect(),
+                ),
+            ),
         ],
     );
 
@@ -1945,7 +2557,11 @@ fn lit_world(subtractive: bool) -> Vec<u8> {
     let shadow_mask = if subtractive { 0 } else { 1104 };
     let lightmap = obj(
         "LightmapData",
-        vec![("m_Lightmap", pptr(0, 1102)), ("m_DirLightmap", pptr(0, 0)), ("m_ShadowMask", pptr(0, shadow_mask))],
+        vec![
+            ("m_Lightmap", pptr(0, 1102)),
+            ("m_DirLightmap", pptr(0, 0)),
+            ("m_ShadowMask", pptr(0, shadow_mask)),
+        ],
     );
     w.put_fields(
         2000,
@@ -1991,7 +2607,9 @@ fn lit_world(subtractive: bool) -> Vec<u8> {
     );
     let matrix = Value::Object(Object {
         type_name: "Matrix3x4f".into(),
-        fields: (0..3).flat_map(|r| (0..4).map(move |c| (format!("e{r}{c}"), f(0.0)))).collect(),
+        fields: (0..3)
+            .flat_map(|r| (0..4).map(move |c| (format!("e{r}{c}"), f(0.0))))
+            .collect(),
     });
     let tetrahedron = Value::Object(Object {
         type_name: "Tetrahedron".into(),
@@ -2003,61 +2621,97 @@ fn lit_world(subtractive: bool) -> Vec<u8> {
     });
     let probe_set = obj(
         "ProbeSetIndex",
-        vec![("m_Hash", hash128_zero()), ("m_Offset", Value::Int(0)), ("m_Size", Value::Int(4))],
+        vec![
+            ("m_Hash", hash128_zero()),
+            ("m_Offset", Value::Int(0)),
+            ("m_Size", Value::Int(4)),
+        ],
     );
     // Every probe sees both mixed lights (index and shadowmask channel alike, no channels in
     // Subtractive mode, where the sun is partly hidden from some); the other two slots are
     // unused.
     let [c0, c1] = LIT_SHADOWMASK_CHANNELS.map(|c| c as i64);
     let occlusion = |sun: f32| {
-        let mask = if subtractive { vec![0xFF; 4] } else { vec![c0 as u8, c1 as u8, 0xFF, 0xFF] };
+        let mask = if subtractive {
+            vec![0xFF; 4]
+        } else {
+            vec![c0 as u8, c1 as u8, 0xFF, 0xFF]
+        };
         obj(
             "LightProbeOcclusion",
             vec![
-                ("m_ProbeOcclusionLightIndex", Value::Array([c0, c1, -1, -1].map(Value::Int).to_vec())),
-                ("m_Occlusion", Value::Array([sun, 1.0, 0.0, 0.0].map(f).to_vec())),
+                (
+                    "m_ProbeOcclusionLightIndex",
+                    Value::Array([c0, c1, -1, -1].map(Value::Int).to_vec()),
+                ),
+                (
+                    "m_Occlusion",
+                    Value::Array([sun, 1.0, 0.0, 0.0].map(f).to_vec()),
+                ),
                 ("m_OcclusionMaskChannel", Value::Bytes(mask)),
             ],
         )
     };
-    let sun_seen = if subtractive { LIT_SUBTRACTIVE_PROBE_SUN } else { [1.0; 4] };
+    let sun_seen = if subtractive {
+        LIT_SUBTRACTIVE_PROBE_SUN
+    } else {
+        [1.0; 4]
+    };
     w.put_fields(
         2002,
         L_LIGHT_PROBES,
         vec![
             ("m_Name", s("LightProbes")),
-            ("m_Data.m_Tetrahedralization.m_Tetrahedra", Value::Array(vec![tetrahedron])),
+            (
+                "m_Data.m_Tetrahedralization.m_Tetrahedra",
+                Value::Array(vec![tetrahedron]),
+            ),
             ("m_Data.m_ProbeSets", Value::Array(vec![probe_set])),
-            ("m_Data.m_Positions", Value::Array(LIT_PROBE_POSITIONS.iter().map(|p| v3(*p)).collect())),
-            ("m_BakedCoefficients", Value::Array(vec![sh_uniform(LIT_PROBE_RADIANCE); 4])),
-            ("m_BakedLightOcclusion", Value::Array(sun_seen.map(occlusion).to_vec())),
+            (
+                "m_Data.m_Positions",
+                Value::Array(LIT_PROBE_POSITIONS.iter().map(|p| v3(*p)).collect()),
+            ),
+            (
+                "m_BakedCoefficients",
+                Value::Array(vec![sh_uniform(LIT_PROBE_RADIANCE); 4]),
+            ),
+            (
+                "m_BakedLightOcclusion",
+                Value::Array(sun_seen.map(occlusion).to_vec()),
+            ),
         ],
     );
-    w.finish(if subtractive { "CAB-synthetic-lit-world-subtractive" } else { "CAB-synthetic-lit-world" })
+    w.finish(if subtractive {
+        "CAB-synthetic-lit-world-subtractive"
+    } else {
+        "CAB-synthetic-lit-world"
+    })
 }
 
 mod terrain;
 pub use terrain::{
     terrain_bundle, terrain_bundle_with_detail_distance, terrain_hill, terrain_layer1_weight,
-    TERRAIN_ALPHAMAP_RESOLUTION, TERRAIN_DETAIL_DISTANCE, TERRAIN_DETAIL_RESOLUTION, TERRAIN_GRASS_COLUMNS,
-    TERRAIN_GRASS_PER_CELL, TERRAIN_GRASS_SIZE, TERRAIN_LAYER_COLORS, TERRAIN_ORIGIN, TERRAIN_RESOLUTION, TERRAIN_SIZE,
+    TERRAIN_ALPHAMAP_RESOLUTION, TERRAIN_DETAIL_DISTANCE, TERRAIN_DETAIL_RESOLUTION,
+    TERRAIN_GRASS_COLUMNS, TERRAIN_GRASS_PER_CELL, TERRAIN_GRASS_SIZE, TERRAIN_LAYER_COLORS,
+    TERRAIN_ORIGIN, TERRAIN_RESOLUTION, TERRAIN_SIZE,
 };
 mod forest;
 pub use forest::{
     forest_bundle, FOREST_ASSETS_FILE, FOREST_BUSH_BOX, FOREST_DETAILS, FOREST_DETAIL_DISTANCE,
-    FOREST_DETAIL_RESOLUTION, FOREST_PINE_BOX, FOREST_PINE_LOD0_OFFSET, FOREST_PINE_ROOT_SCALE, FOREST_SCENE_FILE,
-    FOREST_STATUE_POSITION, FOREST_TERRAIN_ORIGIN, FOREST_TERRAIN_SIZE, FOREST_TREES,
+    FOREST_DETAIL_RESOLUTION, FOREST_PINE_BOX, FOREST_PINE_LOD0_OFFSET, FOREST_PINE_ROOT_SCALE,
+    FOREST_SCENE_FILE, FOREST_STATUE_POSITION, FOREST_TERRAIN_ORIGIN, FOREST_TERRAIN_SIZE,
+    FOREST_TREES,
 };
 mod particles;
 pub use particles::{
-    particle_world_bundle, LINE_RENDERER_NAMES, LINE_RING_POSITION, PARTICLE_CUBES_POSITION, PARTICLE_FIRE_POSITION,
-    PARTICLE_FOUNTAIN_POSITION, PARTICLE_MAX_PARTICLES, PARTICLE_ROCKETS_POSITION, PARTICLE_SYSTEM_NAMES,
-    PARTICLE_WORLD_SPAWN,
+    particle_world_bundle, LINE_RENDERER_NAMES, LINE_RING_POSITION, PARTICLE_CUBES_POSITION,
+    PARTICLE_FIRE_POSITION, PARTICLE_FOUNTAIN_POSITION, PARTICLE_MAX_PARTICLES,
+    PARTICLE_ROCKETS_POSITION, PARTICLE_SYSTEM_NAMES, PARTICLE_WORLD_SPAWN,
 };
 mod text;
 pub use text::{
-    text_world_bundle, TEXT_ATLAS_SIZE, TEXT_BODY, TEXT_CANVAS_POSITION, TEXT_FONT_POINT_SIZE, TEXT_FOOTER, TEXT_NAMES,
-    TEXT_SIGN, TEXT_SIGN_POSITION, TEXT_TITLE, TEXT_WORLD_SPAWN,
+    text_world_bundle, TEXT_ATLAS_SIZE, TEXT_BODY, TEXT_CANVAS_POSITION, TEXT_FONT_POINT_SIZE,
+    TEXT_FOOTER, TEXT_NAMES, TEXT_SIGN, TEXT_SIGN_POSITION, TEXT_TITLE, TEXT_WORLD_SPAWN,
 };
 
 #[cfg(test)]
@@ -2076,7 +2730,10 @@ mod tests {
         let b = load(world_bundle());
         let scene = Scene::build(&b).unwrap();
         let d = find_scene_descriptor(&b).expect("descriptor");
-        assert_eq!(d.object.path_id, 93, "the PipelineManager next to it is not a descriptor");
+        assert_eq!(
+            d.object.path_id, 93,
+            "the PipelineManager next to it is not a descriptor"
+        );
         assert_eq!(d.spawn_order, SpawnOrder::Sequential);
         assert_eq!(d.spawns.len(), 3);
         assert!(d.spawns[2].is_none(), "null PPtr");
@@ -2102,41 +2759,92 @@ mod tests {
         let b = load(world_bundle());
         let scene = Scene::build(&b).unwrap();
         let cols = read_colliders(&b, &scene);
-        let by_name = |n: &str| cols.iter().find(|c| scene.nodes[c.node].name == n).unwrap_or_else(|| panic!("{n}"));
+        let by_name = |n: &str| {
+            cols.iter()
+                .find(|c| scene.nodes[c.node].name == n)
+                .unwrap_or_else(|| panic!("{n}"))
+        };
         assert_eq!(cols.len(), 9);
 
         let ground = by_name("Ground");
-        assert_eq!(ground.shape, ColliderShape::Mesh { mesh: ColliderMesh::Builtin(10209), convex: false });
+        assert_eq!(
+            ground.shape,
+            ColliderShape::Mesh {
+                mesh: ColliderMesh::Builtin(10209),
+                convex: false
+            }
+        );
         assert!(ground.is_solid() && ground.layer == 0);
-        assert_eq!(by_name("RedCube").shape, ColliderShape::Box { center: [0.0; 3], size: [1.0; 3] });
+        assert_eq!(
+            by_name("RedCube").shape,
+            ColliderShape::Box {
+                center: [0.0; 3],
+                size: [1.0; 3]
+            }
+        );
         assert_eq!(
             by_name("BluePillar").shape,
-            ColliderShape::Capsule { center: [0.0; 3], radius: 0.5, height: 1.0, direction: 1 }
+            ColliderShape::Capsule {
+                center: [0.0; 3],
+                radius: 0.5,
+                height: 1.0,
+                direction: 1
+            }
         );
-        let ColliderShape::Mesh { mesh: ColliderMesh::Bundle(step_mesh), convex: true } = by_name("Step").shape else {
+        let ColliderShape::Mesh {
+            mesh: ColliderMesh::Bundle(step_mesh),
+            convex: true,
+        } = by_name("Step").shape
+        else {
             panic!("step {:?}", by_name("Step").shape)
         };
         let m = b.mesh(step_mesh).unwrap();
-        assert_eq!((m.positions.len(), m.submesh_triangles(0, true).unwrap().len()), (8, 12));
-        assert_eq!(m.positions.iter().map(|p| p[1]).fold(0.0, f32::max), WORLD_STEP_HEIGHT);
+        assert_eq!(
+            (
+                m.positions.len(),
+                m.submesh_triangles(0, true).unwrap().len()
+            ),
+            (8, 12)
+        );
+        assert_eq!(
+            m.positions.iter().map(|p| p[1]).fold(0.0, f32::max),
+            WORLD_STEP_HEIGHT
+        );
 
         let trigger = by_name("Trigger");
         assert!(trigger.is_trigger && !trigger.is_solid());
-        assert_eq!(trigger.shape, ColliderShape::Sphere { center: [0.0; 3], radius: 1.0 });
+        assert_eq!(
+            trigger.shape,
+            ColliderShape::Sphere {
+                center: [0.0; 3],
+                radius: 1.0
+            }
+        );
         let disabled = by_name("DisabledWall");
         assert!(!disabled.enabled && !disabled.is_solid());
         let hidden = by_name("HiddenWall");
-        assert!(hidden.enabled && !hidden.active_in_hierarchy && !hidden.is_solid(), "parent is inactive");
+        assert!(
+            hidden.enabled && !hidden.active_in_hierarchy && !hidden.is_solid(),
+            "parent is inactive"
+        );
         assert_eq!(by_name("Curtain").layer, 17);
         assert_eq!(by_name("Glass").layer, WORLD_GLASS_LAYER);
-        assert!(cols.iter().all(|c| c.exclude_layers == 0 && c.include_layers == 0));
+        assert!(cols
+            .iter()
+            .all(|c| c.exclude_layers == 0 && c.include_layers == 0));
 
         let d = find_scene_descriptor(&b).unwrap();
         assert_eq!(d.gravity, Some(WORLD_GRAVITY));
         let m = crate::LayerCollisionMatrix::for_world(Some(&d));
-        assert!(!m.collides(crate::LAYER_PLAYER_LOCAL, WORLD_GLASS_LAYER), "the world's matrix is used");
-        assert!(!m.collides(crate::LAYER_PLAYER_LOCAL, 17) && m.collides(crate::LAYER_PLAYER_LOCAL, 0));
-        assert!(crate::LayerCollisionMatrix::vrchat_fallback().collides(crate::LAYER_PLAYER_LOCAL, WORLD_GLASS_LAYER));
+        assert!(
+            !m.collides(crate::LAYER_PLAYER_LOCAL, WORLD_GLASS_LAYER),
+            "the world's matrix is used"
+        );
+        assert!(
+            !m.collides(crate::LAYER_PLAYER_LOCAL, 17) && m.collides(crate::LAYER_PLAYER_LOCAL, 0)
+        );
+        assert!(crate::LayerCollisionMatrix::vrchat_fallback()
+            .collides(crate::LAYER_PLAYER_LOCAL, WORLD_GLASS_LAYER));
     }
 
     #[test]
@@ -2149,20 +2857,36 @@ mod tests {
     fn avatar_is_one_skinned_renderer_over_two_bones() {
         let b = load(avatar_bundle([0.2, 0.8, 0.3]));
         let scene = Scene::build(&b).unwrap();
-        let skinned: Vec<_> = scene.nodes.iter().filter_map(|n| n.renderer.as_ref()).collect();
+        let skinned: Vec<_> = scene
+            .nodes
+            .iter()
+            .filter_map(|n| n.renderer.as_ref())
+            .collect();
         assert_eq!(skinned.len(), 1);
-        let NodeRenderer::Skinned { mesh, bones, .. } = skinned[0] else { panic!("not skinned") };
+        let NodeRenderer::Skinned { mesh, bones, .. } = skinned[0] else {
+            panic!("not skinned")
+        };
         assert_eq!(bones.len(), 2);
         assert!(bones.iter().all(Option::is_some));
         let m = b.mesh(mesh.unwrap()).unwrap();
         assert_eq!(m.bind_poses.len(), 2);
         assert_eq!(m.bone_weights.len(), m.positions.len());
-        assert_eq!(m.bone_weights.iter().filter(|w| w.indices[0] == 1).count(), 24, "head cube on the head bone");
+        assert_eq!(
+            m.bone_weights.iter().filter(|w| w.indices[0] == 1).count(),
+            24,
+            "head cube on the head bone"
+        );
         assert!(m.bone_weights.iter().all(|w| w.weights[0] == 1.0));
         let top = m.positions.iter().map(|p| p[1]).fold(0.0, f32::max);
         assert_eq!(top, AVATAR_HEIGHT);
-        assert_eq!(crate::find_avatar_view_position(&b), Some(AVATAR_VIEW_POSITION));
-        assert_eq!(crate::find_avatar_view_position(&load(world_bundle())), None);
+        assert_eq!(
+            crate::find_avatar_view_position(&b),
+            Some(AVATAR_VIEW_POSITION)
+        );
+        assert_eq!(
+            crate::find_avatar_view_position(&load(world_bundle())),
+            None
+        );
     }
 }
 
@@ -2181,7 +2905,10 @@ mod lit_tests {
     }
 
     fn assert_near<const N: usize>(got: [f32; N], want: [f32; N], tol: f32) {
-        assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() <= tol), "{got:?} vs {want:?}");
+        assert!(
+            got.iter().zip(want).all(|(g, w)| (g - w).abs() <= tol),
+            "{got:?} vs {want:?}"
+        );
     }
 
     /// A binary16 value (zero or normal).
@@ -2197,24 +2924,57 @@ mod lit_tests {
     /// The RGBAHalf texels of `data`.
     fn half_rgba(data: &[u8]) -> Vec<[f32; 4]> {
         let (texels, _) = data.as_chunks::<8>();
-        texels.iter().map(|t| std::array::from_fn(|k| half(u16::from_le_bytes([t[2 * k], t[2 * k + 1]])))).collect()
+        texels
+            .iter()
+            .map(|t| std::array::from_fn(|k| half(u16::from_le_bytes([t[2 * k], t[2 * k + 1]]))))
+            .collect()
     }
 
     /// The component of class `class` on the GameObject `go`.
     fn component(b: &LoadedBundle, go: ObjectRef, class: i32) -> ObjectRef {
         let g = b.game_object(go).unwrap();
-        g.components.iter().filter_map(|c| b.resolve(go.file, *c)).find(|r| b.class_id(*r) == Some(class)).unwrap()
+        g.components
+            .iter()
+            .filter_map(|c| b.resolve(go.file, *c))
+            .find(|r| b.class_id(*r) == Some(class))
+            .unwrap()
     }
 
     #[test]
     fn half_floats_and_euler_angles_follow_ieee_and_unity() {
-        assert_eq!([half_bits(0.0), half_bits(1.0), half_bits(-2.0), half_bits(1.5)], [0, 0x3C00, 0xC000, 0x3E00]);
-        assert_eq!((half_bits(0.4), half_bits(0.3)), (0x3666, 0x34CD), "rounded to nearest");
-        assert!(LIT_CUBEMAP_FACE_COLORS.iter().flatten().all(|&c| half(half_bits(c)) == c), "exact in half floats");
+        assert_eq!(
+            [
+                half_bits(0.0),
+                half_bits(1.0),
+                half_bits(-2.0),
+                half_bits(1.5)
+            ],
+            [0, 0x3C00, 0xC000, 0x3E00]
+        );
+        assert_eq!(
+            (half_bits(0.4), half_bits(0.3)),
+            (0x3666, 0x34CD),
+            "rounded to nearest"
+        );
+        assert!(
+            LIT_CUBEMAP_FACE_COLORS
+                .iter()
+                .flatten()
+                .all(|&c| half(half_bits(c)) == c),
+            "exact in half floats"
+        );
         // Quaternion.Euler(50, -30, 0): the rotation of Unity's default directional light.
-        assert_near(euler(LIT_SUN_EULER), [0.408_218, -0.234_57, 0.109_382, 0.875_426], 1e-6);
+        assert_near(
+            euler(LIT_SUN_EULER),
+            [0.408_218, -0.234_57, 0.109_382, 0.875_426],
+            1e-6,
+        );
         // Z first, then X, then Y: q = qy * qx * qz.
-        assert_near(euler([30.0, 40.0, 50.0]), [0.360_042, 0.196_628, 0.303_372, 0.860_042], 1e-6);
+        assert_near(
+            euler([30.0, 40.0, 50.0]),
+            [0.360_042, 0.196_628, 0.303_372, 0.860_042],
+            1e-6,
+        );
         let h = std::f32::consts::FRAC_1_SQRT_2;
         assert_near(euler([90.0, 0.0, 0.0]), [h, 0.0, 0.0, h], 1e-7);
     }
@@ -2223,7 +2983,13 @@ mod lit_tests {
     fn lit_world_renderers_meshes_and_materials() {
         let b = load();
         let scene = Scene::build(&b).unwrap();
-        let node = |n: &str| scene.nodes.iter().find(|x| x.name == n).unwrap_or_else(|| panic!("{n}"));
+        let node = |n: &str| {
+            scene
+                .nodes
+                .iter()
+                .find(|x| x.name == n)
+                .unwrap_or_else(|| panic!("{n}"))
+        };
         let (floor, cube) = (node("Floor"), node("ShinyCube"));
         assert_eq!(cube.local_position, LIT_CUBE_POSITION);
 
@@ -2244,10 +3010,17 @@ mod lit_tests {
         assert!(cross_y > 0.0, "front face winding {cross_y}");
         // The cube: 24 vertices with tangents and UV0 only.
         let m = b.mesh(cube.mesh.unwrap()).unwrap();
-        assert_eq!((m.positions.len(), m.indices.len(), m.tangents.len()), (24, 36, 24));
+        assert_eq!(
+            (m.positions.len(), m.indices.len(), m.tangents.len()),
+            (24, 36, 24)
+        );
         assert_eq!((m.uvs[0].data.len(), m.uvs[1].data.len()), (48, 0));
         assert!(m.positions.iter().flatten().all(|c| c.abs() == 0.5));
-        assert!(m.tangents.iter().zip(&m.normals).all(|(t, n)| t[0] * n[0] + t[1] * n[1] + t[2] * n[2] == 0.0));
+        assert!(m
+            .tangents
+            .iter()
+            .zip(&m.normals)
+            .all(|(t, n)| t[0] * n[0] + t[1] * n[1] + t[2] * n[2] == 0.0));
 
         // Lightmap and probe fields of the renderers.
         let base = |n: &SceneNode| {
@@ -2258,9 +3031,20 @@ mod lit_tests {
         assert_eq!((fl.lightmap_index, fl.baked_lightmap()), (0, Some(0)));
         assert_eq!(fl.lightmap_scale_offset, LIT_FLOOR_LIGHTMAP_SCALE_OFFSET);
         assert_eq!(fl.lightmap_index_dynamic, RendererBase::LIGHTMAP_NONE);
-        assert_eq!((fl.cast_shadows, fl.receive_shadows, fl.light_probe_usage, fl.reflection_probe_usage), (1, true, 1, 1));
+        assert_eq!(
+            (
+                fl.cast_shadows,
+                fl.receive_shadows,
+                fl.light_probe_usage,
+                fl.reflection_probe_usage
+            ),
+            (1, true, 1, 1)
+        );
         let cu = base(cube);
-        assert_eq!((cu.lightmap_index, cu.baked_lightmap()), (RendererBase::LIGHTMAP_NONE, None));
+        assert_eq!(
+            (cu.lightmap_index, cu.baked_lightmap()),
+            (RendererBase::LIGHTMAP_NONE, None)
+        );
         assert_eq!((cu.light_probe_usage, cu.reflection_probe_usage), (1, 1));
         assert_eq!(cu.lightmap_scale_offset, [1.0, 1.0, 0.0, 0.0]);
         assert!(cu.probe_anchor.is_null() && cu.static_batch_root.is_null());
@@ -2268,33 +3052,72 @@ mod lit_tests {
 
         // Materials, their shaders and textures.
         let material = |n: &SceneNode| {
-            let Some(NodeRenderer::Mesh { enabled: true, materials }) = &n.renderer else { panic!("{}", n.name) };
+            let Some(NodeRenderer::Mesh {
+                enabled: true,
+                materials,
+            }) = &n.renderer
+            else {
+                panic!("{}", n.name)
+            };
             let r = materials[0].unwrap();
             let mat = b.material(r).unwrap();
-            let shader = b.shader_name(b.resolve(r.file, mat.shader).unwrap()).unwrap();
+            let shader = b
+                .shader_name(b.resolve(r.file, mat.shader).unwrap())
+                .unwrap();
             let tex = |slot: &str| b.resolve(r.file, mat.texture(slot).unwrap().texture);
             let (main, bump) = (tex("_MainTex"), tex("_BumpMap"));
             (mat, shader, main, bump)
         };
         let (fm, shader, albedo, bump) = material(floor);
-        assert_eq!((fm.name.as_str(), shader.as_deref(), bump), ("Floor", Some("Standard"), None));
-        assert_eq!((fm.float("_Metallic"), fm.float("_Glossiness"), fm.float("_Mode")), (Some(0.0), Some(0.25), Some(0.0)));
+        assert_eq!(
+            (fm.name.as_str(), shader.as_deref(), bump),
+            ("Floor", Some("Standard"), None)
+        );
+        assert_eq!(
+            (
+                fm.float("_Metallic"),
+                fm.float("_Glossiness"),
+                fm.float("_Mode")
+            ),
+            (Some(0.0), Some(0.25), Some(0.0))
+        );
         assert_eq!(fm.color("_Color"), Some([1.0; 4]));
         assert!(fm.valid_keywords.is_empty());
         let t = b.texture2d(albedo.unwrap()).unwrap();
-        assert_eq!((t.format, t.width, t.color_space, t.wrap), (TextureFormat::RGBA32, 4, 1, [0, 0, 0]));
+        assert_eq!(
+            (t.format, t.width, t.color_space, t.wrap),
+            (TextureFormat::RGBA32, 4, 1, [0, 0, 0])
+        );
         let img = b.texture_rgba(albedo.unwrap()).unwrap();
         for (k, px) in img.rgba.chunks(4).enumerate() {
-            assert_eq!(px, LIT_FLOOR_CHECKER[(k % 4 / 2 + k / 4 / 2) % 2], "texel {k}");
+            assert_eq!(
+                px,
+                LIT_FLOOR_CHECKER[(k % 4 / 2 + k / 4 / 2) % 2],
+                "texel {k}"
+            );
         }
         let (sm, shader, main, bump) = material(cube);
-        assert_eq!((sm.name.as_str(), shader.as_deref(), main), ("Shiny", Some("Standard"), None));
+        assert_eq!(
+            (sm.name.as_str(), shader.as_deref(), main),
+            ("Shiny", Some("Standard"), None)
+        );
         assert!(sm.has_keyword("_NORMALMAP") && sm.has_keyword("_EMISSION"));
-        assert_eq!((sm.float("_Metallic"), sm.float("_Glossiness")), (Some(1.0), Some(0.9)));
+        assert_eq!(
+            (sm.float("_Metallic"), sm.float("_Glossiness")),
+            (Some(1.0), Some(0.9))
+        );
         assert_eq!(sm.color("_EmissionColor"), Some(LIT_EMISSION_COLOR));
         let t = b.texture2d(bump.unwrap()).unwrap();
-        assert_eq!((t.format, t.color_space, t.wrap), (TextureFormat::RGBA32, 0, [0, 0, 0]));
-        assert!(b.texture_rgba(bump.unwrap()).unwrap().rgba.chunks(4).all(|p| p == [128, 128, 255, 255]));
+        assert_eq!(
+            (t.format, t.color_space, t.wrap),
+            (TextureFormat::RGBA32, 0, [0, 0, 0])
+        );
+        assert!(b
+            .texture_rgba(bump.unwrap())
+            .unwrap()
+            .rgba
+            .chunks(4)
+            .all(|p| p == [128, 128, 255, 255]));
     }
 
     #[test]
@@ -2304,16 +3127,29 @@ mod lit_tests {
         let lms = b.lightmap_settings(r).unwrap();
         assert_eq!((lms.lightmaps.len(), lms.lightmaps_mode), (1, 0));
         assert!(lms.lightmaps[0].dir.is_null());
-        let lm = b.texture2d(b.resolve(r.file, lms.lightmaps[0].color).unwrap()).unwrap();
-        assert_eq!((lm.format, lm.width, lm.height, lm.color_space, lm.wrap), (TextureFormat::RGBAHALF, 8, 8, 0, [1, 1, 1]));
+        let lm = b
+            .texture2d(b.resolve(r.file, lms.lightmaps[0].color).unwrap())
+            .unwrap();
+        assert_eq!(
+            (lm.format, lm.width, lm.height, lm.color_space, lm.wrap),
+            (TextureFormat::RGBAHALF, 8, 8, 0, [1, 1, 1])
+        );
         let texels = half_rgba(b.texture_data(&lm).unwrap());
         assert_eq!(texels.len(), 64);
-        assert!(texels.iter().all(|t| t.iter().zip(LIT_LIGHTMAP_COLOR).all(|(g, w)| (g - w).abs() < 1e-3)));
+        assert!(texels.iter().all(|t| t
+            .iter()
+            .zip(LIT_LIGHTMAP_COLOR)
+            .all(|(g, w)| (g - w).abs() < 1e-3)));
 
         // The shadowmask: linear RGBA32, the cube's baked shadows in the lights' channels.
-        let mask = b.texture2d(b.resolve(r.file, lms.lightmaps[0].shadow_mask).unwrap()).unwrap();
+        let mask = b
+            .texture2d(b.resolve(r.file, lms.lightmaps[0].shadow_mask).unwrap())
+            .unwrap();
         let n = LIT_SHADOWMASK_SIZE;
-        assert_eq!((mask.format, mask.width as usize, mask.height as usize), (TextureFormat::RGBA32, n, n));
+        assert_eq!(
+            (mask.format, mask.width as usize, mask.height as usize),
+            (TextureFormat::RGBA32, n, n)
+        );
         assert_eq!((mask.color_space, mask.wrap), (0, [1, 1, 1]));
         let data = b.texture_data(&mask).unwrap();
         assert_eq!(data.len(), n * n * 4);
@@ -2322,14 +3158,31 @@ mod lit_tests {
         let [sx, sy, ox, oy] = LIT_FLOOR_LIGHTMAP_SCALE_OFFSET;
         for (k, t) in data.chunks(4).enumerate() {
             let uv = [(k % n) as f32, (k / n) as f32].map(|t| (t + 0.5) / n as f32);
-            let p = [(uv[0] - ox) / sx * 10.0 - 5.0, 0.0, (uv[1] - oy) / sy * 10.0 - 5.0];
+            let p = [
+                (uv[0] - ox) / sx * 10.0 - 5.0,
+                0.0,
+                (uv[1] - oy) / sy * 10.0 - 5.0,
+            ];
             for (light, &c) in LIT_SHADOWMASK_CHANNELS.iter().enumerate() {
-                assert_eq!(t[c], if lit_shadowmask_visible(p, light) { 255 } else { 0 }, "texel {k}");
+                assert_eq!(
+                    t[c],
+                    if lit_shadowmask_visible(p, light) {
+                        255
+                    } else {
+                        0
+                    },
+                    "texel {k}"
+                );
             }
         }
         let [sun, point] = LIT_SHADOWMASK_CHANNELS;
         let shadowed = |c: usize| data.chunks(4).filter(|t| t[c] == 0).count();
-        assert!(shadowed(sun) > 4 && shadowed(point) > shadowed(sun), "{} {}", shadowed(sun), shadowed(point));
+        assert!(
+            shadowed(sun) > 4 && shadowed(point) > shadowed(sun),
+            "{} {}",
+            shadowed(sun),
+            shadowed(point)
+        );
         // Under the cube both lights are blocked; far away both reach the floor. West of the cube
         // only the point light (at +x) is blocked, and the sun (high in the south-east) shadows
         // the floor just north of it.
@@ -2344,14 +3197,28 @@ mod lit_tests {
         assert_eq!(b.first_of_class(class_id::LIGHT_PROBES), Some(probes));
         let lp = b.light_probes(probes).unwrap();
         assert_eq!(lp.positions, LIT_PROBE_POSITIONS);
-        assert_eq!((lp.coefficients.len(), lp.tetrahedra.len(), lp.hull_rays.len(), lp.probe_set_count), (4, 1, 0, 1));
-        assert_eq!((lp.tetrahedra[0].indices, lp.tetrahedra[0].neighbors), ([0, 1, 2, 3], [-1; 4]));
+        assert_eq!(
+            (
+                lp.coefficients.len(),
+                lp.tetrahedra.len(),
+                lp.hull_rays.len(),
+                lp.probe_set_count
+            ),
+            (4, 1, 0, 1)
+        );
+        assert_eq!(
+            (lp.tetrahedra[0].indices, lp.tetrahedra[0].neighbors),
+            ([0, 1, 2, 3], [-1; 4])
+        );
         assert_eq!(lp.tetrahedra[0].matrix, [0.0; 12]);
         let l0 = LIT_PROBE_RADIANCE.map(|c| c * LIT_SH_L0_SCALE);
         for p in [LIT_CUBE_POSITION, [0.0, 1.0, -1.0], [20.0, 0.0, 20.0]] {
             let sh = lp.interpolate(p).unwrap();
             assert_near([sh.coeff(0, 0), sh.coeff(1, 0), sh.coeff(2, 0)], l0, 1e-4);
-            assert!((0..3).all(|ch| (1..9).all(|k| sh.coeff(ch, k) == 0.0)), "{p:?}");
+            assert!(
+                (0..3).all(|ch| (1..9).all(|k| sh.coeff(ch, k) == 0.0)),
+                "{p:?}"
+            );
         }
         assert_eq!(lp.nearest([4.0, 0.0, -4.0]), Some(1));
         // Every probe sees both mixed lights, each on its shadowmask channel.
@@ -2366,15 +3233,25 @@ mod lit_tests {
 
     #[test]
     fn lit_world_subtractive_bakes_the_mixed_lights_into_its_lightmap() {
-        let b = LoadedBundle::from_bytes(lit_world_subtractive_bundle(), &LoadOptions::default()).unwrap();
+        let b = LoadedBundle::from_bytes(lit_world_subtractive_bundle(), &LoadOptions::default())
+            .unwrap();
         // Both mixed lights are in Subtractive mode (1) without shadowmask channels; the spot
         // light stays baked.
-        let lights: Vec<_> = b.objects_of_class(class_id::LIGHT).map(|l| b.light(l).unwrap()).collect();
-        let baking: Vec<_> = lights.iter().map(|l| (l.kind, l.bake_type, l.mixed_lighting_mode)).collect();
+        let lights: Vec<_> = b
+            .objects_of_class(class_id::LIGHT)
+            .map(|l| b.light(l).unwrap())
+            .collect();
+        let baking: Vec<_> = lights
+            .iter()
+            .map(|l| (l.kind, l.bake_type, l.mixed_lighting_mode))
+            .collect();
         assert_eq!(baking[..2], [(1, 1, 1), (2, 1, 1)]);
         assert_eq!((baking[2].0, baking[2].1), (0, 2));
         assert!(lights.iter().all(|l| l.occlusion_mask_channel == -1));
-        let probe_indices = lights.iter().map(|l| l.probe_occlusion_light_index).collect::<Vec<_>>();
+        let probe_indices = lights
+            .iter()
+            .map(|l| l.probe_occlusion_light_index)
+            .collect::<Vec<_>>();
         let [sun_index, point_index] = LIT_SHADOWMASK_CHANNELS.map(|c| c as i32);
         assert_eq!(probe_indices, [sun_index, point_index, -1]);
 
@@ -2382,22 +3259,40 @@ mod lit_tests {
         // the four probes' visibility.
         let r = b.first_of_class(class_id::LIGHTMAP_SETTINGS).unwrap();
         let lms = b.lightmap_settings(r).unwrap();
-        let lp = b.light_probes(b.resolve(r.file, lms.light_probes).unwrap()).unwrap();
-        assert_eq!(lp.occlusion(LIT_CUBE_POSITION), Some([1.0; 4]), "no shadowmask channels");
-        let want: f32 = [0.225, 0.225, 0.45, 0.1].iter().zip(LIT_SUBTRACTIVE_PROBE_SUN).map(|(w, v)| w * v).sum();
+        let lp = b
+            .light_probes(b.resolve(r.file, lms.light_probes).unwrap())
+            .unwrap();
+        assert_eq!(
+            lp.occlusion(LIT_CUBE_POSITION),
+            Some([1.0; 4]),
+            "no shadowmask channels"
+        );
+        let want: f32 = [0.225, 0.225, 0.45, 0.1]
+            .iter()
+            .zip(LIT_SUBTRACTIVE_PROBE_SUN)
+            .map(|(w, v)| w * v)
+            .sum();
         let got = lp.light_occlusion(LIT_CUBE_POSITION, sun_index).unwrap();
         assert!((got - want).abs() < 1e-5 && got < 1.0, "{got} vs {want}");
 
         // No shadowmask; the lightmap holds the baked light in the shadowmask's layout.
         assert!(lms.lightmaps[0].shadow_mask.is_null() && lms.lightmaps[0].dir.is_null());
-        let lm = b.texture2d(b.resolve(r.file, lms.lightmaps[0].color).unwrap()).unwrap();
+        let lm = b
+            .texture2d(b.resolve(r.file, lms.lightmaps[0].color).unwrap())
+            .unwrap();
         let n = LIT_SHADOWMASK_SIZE;
-        assert_eq!((lm.format, lm.width as usize, lm.height as usize), (TextureFormat::RGBAHALF, n, n));
+        assert_eq!(
+            (lm.format, lm.width as usize, lm.height as usize),
+            (TextureFormat::RGBAHALF, n, n)
+        );
         let texels = half_rgba(b.texture_data(&lm).unwrap());
         assert_eq!(texels.len(), n * n);
         for (k, t) in texels.iter().enumerate() {
             let want = lit_subtractive_lightmap_texel(lit_floor_point(k, n));
-            let close = t.iter().zip(want).all(|(g, w)| (g - w).abs() <= 2e-3 * w.max(1.0));
+            let close = t
+                .iter()
+                .zip(want)
+                .all(|(g, w)| (g - w).abs() <= 2e-3 * w.max(1.0));
             assert!(close, "texel {k}: {t:?} vs {want:?}");
         }
         // The bake: indirect light everywhere, the sun and point light where they reach, and the
@@ -2407,9 +3302,13 @@ mod lit_tests {
         let open = texel([1.5, 0.0, -1.0]);
         let sun_shadow = texel([0.0, 0.0, 1.0]);
         let point_shadow = texel([-2.0, 0.0, 0.0]);
-        let ordered = (0..3).all(|c| open[c] > sun_shadow[c] && sun_shadow[c] > LIT_LIGHTMAP_COLOR[c]);
+        let ordered =
+            (0..3).all(|c| open[c] > sun_shadow[c] && sun_shadow[c] > LIT_LIGHTMAP_COLOR[c]);
         assert!(ordered, "{open:?} {sun_shadow:?}");
-        assert!((0..3).all(|c| point_shadow[c] > LIT_LIGHTMAP_COLOR[c]), "the sun still reaches {point_shadow:?}");
+        assert!(
+            (0..3).all(|c| point_shadow[c] > LIT_LIGHTMAP_COLOR[c]),
+            "the sun still reaches {point_shadow:?}"
+        );
         // Past the point light's range only the sun adds light.
         let far = texel([-4.5, 0.0, -4.5]);
         let sun_only = texel([-4.6, 0.0, -4.4]);
@@ -2437,12 +3336,16 @@ mod lit_tests {
                 t.n(4, "int", &format!("{field}[{k}]"), 4, 0);
             }
         }
-        t.matrix(4, "Matrix3x4f", "matrix", 3).vector(1, "hullRays").vec3f(3, "data");
+        t.matrix(4, "Matrix3x4f", "matrix", 3)
+            .vector(1, "hullRays")
+            .vec3f(3, "data");
         let tree = t.tree();
         let node = |ty: &str| tree.nodes().iter().position(|n| n.type_name == ty).unwrap();
         let (sh_node, cell_node) = (node("SphericalHarmonicsL2"), node("Tetrahedron"));
         // Probe k has red L0 k + 1, under the unpadded name.
-        let coefficients = (0..4).map(|k| with(zero(&tree, sh_node), vec![("sh[0]", f(k as f32 + 1.0))])).collect();
+        let coefficients = (0..4)
+            .map(|k| with(zero(&tree, sh_node), vec![("sh[0]", f(k as f32 + 1.0))]))
+            .collect();
         let cell = with(
             zero(&tree, cell_node),
             vec![
@@ -2458,20 +3361,43 @@ mod lit_tests {
         let v = with(
             zero(&tree, 0),
             vec![
-                ("bakedPositions", Value::Array(LIT_PROBE_POSITIONS.iter().map(|p| v3(*p)).collect())),
+                (
+                    "bakedPositions",
+                    Value::Array(LIT_PROBE_POSITIONS.iter().map(|p| v3(*p)).collect()),
+                ),
                 ("bakedCoefficients", Value::Array(coefficients)),
                 ("tetrahedra", Value::Array(vec![cell])),
                 ("hullRays", Value::Array(vec![v3([0.0, 1.0, 0.0])])),
             ],
         );
-        let mut w = Writer { trees: vec![(class_id::LIGHT_PROBES_LEGACY, tree)], objects: Vec::new() };
+        let mut w = Writer {
+            trees: vec![(class_id::LIGHT_PROBES_LEGACY, tree)],
+            objects: Vec::new(),
+        };
         w.put(1, 0, &v);
-        let b = LoadedBundle::from_bytes(w.finish("CAB-synthetic-legacy-probes"), &LoadOptions::default()).unwrap();
+        let b = LoadedBundle::from_bytes(
+            w.finish("CAB-synthetic-legacy-probes"),
+            &LoadOptions::default(),
+        )
+        .unwrap();
         let r = b.first_of_class(class_id::LIGHT_PROBES_LEGACY).unwrap();
         let lp = b.light_probes(r).unwrap();
-        assert_eq!((lp.positions.clone(), lp.hull_rays.clone()), (LIT_PROBE_POSITIONS.to_vec(), vec![[0.0, 1.0, 0.0]]));
-        assert_eq!((lp.coefficients.len(), lp.coefficients[3].coeff(0, 0), lp.probe_set_count), (4, 4.0, 0));
-        assert_eq!((lp.tetrahedra[0].indices, lp.tetrahedra[0].neighbors), ([0, 1, 2, 3], [-1; 4]));
+        assert_eq!(
+            (lp.positions.clone(), lp.hull_rays.clone()),
+            (LIT_PROBE_POSITIONS.to_vec(), vec![[0.0, 1.0, 0.0]])
+        );
+        assert_eq!(
+            (
+                lp.coefficients.len(),
+                lp.coefficients[3].coeff(0, 0),
+                lp.probe_set_count
+            ),
+            (4, 4.0, 0)
+        );
+        assert_eq!(
+            (lp.tetrahedra[0].indices, lp.tetrahedra[0].neighbors),
+            ([0, 1, 2, 3], [-1; 4])
+        );
         // The centroid blends the four probes equally; nearest-probe weighting would not.
         let sh = lp.interpolate([0.0, 1.25, -1.25]).unwrap();
         assert!((sh.coeff(0, 0) - 2.5).abs() < 1e-5, "{}", sh.coeff(0, 0));
@@ -2479,7 +3405,16 @@ mod lit_tests {
         let lit = load();
         let rs = lit.first_of_class(class_id::RENDER_SETTINGS).unwrap();
         let refused = lit.light_probes(rs);
-        assert!(matches!(refused, Err(crate::Error::WrongClass { actual: class_id::RENDER_SETTINGS, .. })), "{refused:?}");
+        assert!(
+            matches!(
+                refused,
+                Err(crate::Error::WrongClass {
+                    actual: class_id::RENDER_SETTINGS,
+                    ..
+                })
+            ),
+            "{refused:?}"
+        );
     }
 
     #[test]
@@ -2488,61 +3423,151 @@ mod lit_tests {
         let r = b.first_of_class(class_id::RENDER_SETTINGS).unwrap();
         let rs = b.render_settings(r).unwrap();
         assert!(rs.fog);
-        assert_eq!((rs.fog_mode, rs.fog_color, rs.fog_density), (1, LIT_FOG_COLOR, 0.01));
+        assert_eq!(
+            (rs.fog_mode, rs.fog_color, rs.fog_density),
+            (1, LIT_FOG_COLOR, 0.01)
+        );
         assert_eq!([rs.linear_fog_start, rs.linear_fog_end], LIT_FOG_RANGE);
         assert_eq!((rs.ambient_mode, rs.ambient_intensity), (0, 1.0));
         assert_eq!(rs.ambient_sky_color, [0.4, 0.5, 0.6, 1.0]);
         assert_eq!(rs.ambient_equator_color, [0.3, 0.3, 0.3, 1.0]);
         assert_eq!(rs.ambient_ground_color, [0.2, 0.15, 0.1, 1.0]);
-        assert_eq!((rs.default_reflection_mode, rs.default_reflection_resolution, rs.reflection_bounces), (0, 128, 1));
+        assert_eq!(
+            (
+                rs.default_reflection_mode,
+                rs.default_reflection_resolution,
+                rs.reflection_bounces
+            ),
+            (0, 128, 1)
+        );
         assert_eq!(rs.reflection_intensity, 0.8);
         assert_eq!(rs.indirect_specular_color, [0.15, 0.2, 0.25, 1.0]);
         assert!(rs.custom_reflection.is_null() && !rs.use_radiance_ambient_probe);
         let probe = &rs.ambient_probe;
         let ambient = LIT_AMBIENT_RADIANCE.map(|c| c * LIT_SH_L0_SCALE);
-        assert_near([probe.coeff(0, 0), probe.coeff(1, 0), probe.coeff(2, 0)], ambient, 1e-6);
-        assert!(probe.coefficients.iter().enumerate().all(|(k, c)| k % 9 == 0 || *c == 0.0));
+        assert_near(
+            [probe.coeff(0, 0), probe.coeff(1, 0), probe.coeff(2, 0)],
+            ambient,
+            1e-6,
+        );
+        assert!(probe
+            .coefficients
+            .iter()
+            .enumerate()
+            .all(|(k, c)| k % 9 == 0 || *c == 0.0));
 
         // The procedural skybox material.
         let sky = b.resolve(r.file, rs.skybox_material).unwrap();
         let mat = b.material(sky).unwrap();
-        assert_eq!(b.shader_name(b.resolve(sky.file, mat.shader).unwrap()).unwrap().as_deref(), Some("Skybox/Procedural"));
-        assert_eq!((mat.float("_SunSize"), mat.float("_SunSizeConvergence")), (Some(0.04), Some(5.0)));
-        assert_eq!((mat.float("_AtmosphereThickness"), mat.float("_Exposure")), (Some(1.0), Some(1.3)));
+        assert_eq!(
+            b.shader_name(b.resolve(sky.file, mat.shader).unwrap())
+                .unwrap()
+                .as_deref(),
+            Some("Skybox/Procedural")
+        );
+        assert_eq!(
+            (mat.float("_SunSize"), mat.float("_SunSizeConvergence")),
+            (Some(0.04), Some(5.0))
+        );
+        assert_eq!(
+            (mat.float("_AtmosphereThickness"), mat.float("_Exposure")),
+            (Some(1.0), Some(1.3))
+        );
         assert_eq!(mat.color("_SkyTint"), Some([0.5, 0.5, 0.5, 1.0]));
         assert_eq!(mat.color("_GroundColor"), Some([0.369, 0.349, 0.341, 1.0]));
 
         // The sun and the other lights, in file order.
         let sun_ref = b.resolve(r.file, rs.sun).unwrap();
         let sun = b.light(sun_ref).unwrap();
-        assert_eq!((sun.kind, sun.intensity, sun.color, sun.shadows_type), (1, 1.2, [1.0, 0.95, 0.9, 1.0], 2));
-        assert_eq!((sun.bake_type, sun.mixed_lighting_mode, sun.is_baked, sun.culling_mask), (1, 2, true, u32::MAX));
+        assert_eq!(
+            (sun.kind, sun.intensity, sun.color, sun.shadows_type),
+            (1, 1.2, [1.0, 0.95, 0.9, 1.0], 2)
+        );
+        assert_eq!(
+            (
+                sun.bake_type,
+                sun.mixed_lighting_mode,
+                sun.is_baked,
+                sun.culling_mask
+            ),
+            (1, 2, true, u32::MAX)
+        );
         let [sun_channel, point_channel] = LIT_SHADOWMASK_CHANNELS.map(|c| c as i32);
-        assert_eq!((sun.occlusion_mask_channel, sun.probe_occlusion_light_index), (sun_channel, sun_channel));
+        assert_eq!(
+            (sun.occlusion_mask_channel, sun.probe_occlusion_light_index),
+            (sun_channel, sun_channel)
+        );
         let transform_of = |owner: ObjectRef, go| {
-            b.transform(component(&b, b.resolve(owner.file, go).unwrap(), class_id::TRANSFORM)).unwrap()
+            b.transform(component(
+                &b,
+                b.resolve(owner.file, go).unwrap(),
+                class_id::TRANSFORM,
+            ))
+            .unwrap()
         };
-        assert_eq!(transform_of(sun_ref, sun.game_object).local_rotation, euler(LIT_SUN_EULER));
-        let lights: Vec<_> = b.objects_of_class(class_id::LIGHT).map(|l| (l, b.light(l).unwrap())).collect();
-        assert_eq!(lights.iter().map(|(_, l)| l.kind).collect::<Vec<_>>(), [1, 2, 0]);
+        assert_eq!(
+            transform_of(sun_ref, sun.game_object).local_rotation,
+            euler(LIT_SUN_EULER)
+        );
+        let lights: Vec<_> = b
+            .objects_of_class(class_id::LIGHT)
+            .map(|l| (l, b.light(l).unwrap()))
+            .collect();
+        assert_eq!(
+            lights.iter().map(|(_, l)| l.kind).collect::<Vec<_>>(),
+            [1, 2, 0]
+        );
         let (point_ref, point) = &lights[1];
-        assert_eq!((point.range, point.intensity, point.color, point.bake_type), (6.0, 2.0, [1.0, 0.5, 0.2, 1.0], 1));
-        let point_baking = (point.mixed_lighting_mode, point.occlusion_mask_channel, point.shadows_type);
+        assert_eq!(
+            (point.range, point.intensity, point.color, point.bake_type),
+            (6.0, 2.0, [1.0, 0.5, 0.2, 1.0], 1)
+        );
+        let point_baking = (
+            point.mixed_lighting_mode,
+            point.occlusion_mask_channel,
+            point.shadows_type,
+        );
         assert_eq!(point_baking, (2, point_channel, 1));
-        assert_eq!(transform_of(*point_ref, point.game_object).local_position, LIT_POINT_LIGHT_POSITION);
+        assert_eq!(
+            transform_of(*point_ref, point.game_object).local_position,
+            LIT_POINT_LIGHT_POSITION
+        );
         let (spot_ref, spot) = &lights[2];
-        assert_eq!((spot.bake_type, spot.is_baked, spot.spot_angle, spot.inner_spot_angle), (2, true, 50.0, 40.0));
+        assert_eq!(
+            (
+                spot.bake_type,
+                spot.is_baked,
+                spot.spot_angle,
+                spot.inner_spot_angle
+            ),
+            (2, true, 50.0, 40.0)
+        );
         assert_eq!(spot.occlusion_mask_channel, -1);
         let spot_tr = transform_of(*spot_ref, spot.game_object);
-        assert_eq!((spot_tr.local_position, spot_tr.local_rotation), ([-2.0, 3.0, 0.0], euler([90.0, 0.0, 0.0])));
+        assert_eq!(
+            (spot_tr.local_position, spot_tr.local_rotation),
+            ([-2.0, 3.0, 0.0], euler([90.0, 0.0, 0.0]))
+        );
 
         // The generated skybox reflection: six 4x4 RGBAHalf faces with three mips each, read
         // through the Texture2D fields a Cubemap shares.
         let cube = b.resolve(r.file, rs.generated_skybox_reflection).unwrap();
         assert_eq!(b.class_id(cube), Some(class_id::CUBEMAP));
         let t = Texture2D::from_value(&b.read_value(cube).unwrap()).unwrap();
-        assert_eq!((t.format, t.width, t.height, t.mip_count), (TextureFormat::RGBAHALF, 4, 4, 3));
-        assert_eq!((t.dimension, t.image_count, t.complete_image_size, t.color_space, t.wrap), (4, 6, 168, 0, [1, 1, 1]));
+        assert_eq!(
+            (t.format, t.width, t.height, t.mip_count),
+            (TextureFormat::RGBAHALF, 4, 4, 3)
+        );
+        assert_eq!(
+            (
+                t.dimension,
+                t.image_count,
+                t.complete_image_size,
+                t.color_space,
+                t.wrap
+            ),
+            (4, 6, 168, 0, [1, 1, 1])
+        );
         let data = b.texture_data(&t).unwrap();
         assert_eq!(data.len(), 6 * 168);
         for (face, color) in data.chunks(168).zip(LIT_CUBEMAP_FACE_COLORS) {
@@ -2552,11 +3577,26 @@ mod lit_tests {
         // The reflection probe is baked to the same cubemap.
         let r = b.first_of_class(class_id::REFLECTION_PROBE).unwrap();
         let rp = b.reflection_probe(r).unwrap();
-        assert_eq!((rp.size, rp.box_offset, rp.box_projection), (LIT_REFLECTION_PROBE.1, [0.0; 3], true));
-        assert_eq!((rp.kind, rp.mode, rp.importance, rp.intensity, rp.blend_distance), (0, 0, 1, 1.0, 1.0));
+        assert_eq!(
+            (rp.size, rp.box_offset, rp.box_projection),
+            (LIT_REFLECTION_PROBE.1, [0.0; 3], true)
+        );
+        assert_eq!(
+            (
+                rp.kind,
+                rp.mode,
+                rp.importance,
+                rp.intensity,
+                rp.blend_distance
+            ),
+            (0, 0, 1, 1.0, 1.0)
+        );
         assert_eq!(b.resolve(r.file, rp.baked_texture), Some(cube));
         assert!(rp.custom_baked_texture.is_null());
-        assert_eq!(transform_of(r, rp.game_object).local_position, LIT_REFLECTION_PROBE.0);
+        assert_eq!(
+            transform_of(r, rp.game_object).local_position,
+            LIT_REFLECTION_PROBE.0
+        );
     }
 
     #[test]

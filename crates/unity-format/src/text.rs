@@ -295,7 +295,9 @@ pub fn is_text_tree(tree: &TypeTree) -> bool {
 }
 
 fn f32_of(v: &Value, name: &str) -> Option<f32> {
-    v.get(name).and_then(Value::as_f32).filter(|x| x.is_finite())
+    v.get(name)
+        .and_then(Value::as_f32)
+        .filter(|x| x.is_finite())
 }
 
 impl FontAsset {
@@ -316,7 +318,12 @@ impl FontAsset {
         let pptrs = |name: &str| -> Vec<PPtr> {
             v.get(name)
                 .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(|p| PPtr::from_value(p).ok()).filter(|p| !p.is_null()).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|p| PPtr::from_value(p).ok())
+                        .filter(|p| !p.is_null())
+                        .collect()
+                })
                 .unwrap_or_default()
         };
         let mut fallbacks = pptrs("m_FallbackFontAssetTable");
@@ -328,7 +335,11 @@ impl FontAsset {
             atlas_textures.extend(opt_pptr(v, "atlas").filter(|p| !p.is_null()));
         }
         Self {
-            name: v.get("m_Name").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            name: v
+                .get("m_Name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
             face,
             glyphs: HashMap::new(),
             characters: HashMap::new(),
@@ -344,12 +355,17 @@ impl FontAsset {
             bold_spacing: style("boldSpacing", 7.0),
             italic_style: style("italicStyle", 35.0),
             tab_size: style("tabSize", 10.0),
-            dynamic: v.get("m_AtlasPopulationMode").and_then(Value::as_i64).is_some_and(|m| m != 0),
+            dynamic: v
+                .get("m_AtlasPopulationMode")
+                .and_then(Value::as_i64)
+                .is_some_and(|m| m != 0),
         }
     }
 
     fn current(v: &Value) -> Result<Self> {
-        let fi = v.get("m_FaceInfo").ok_or_else(|| Error::missing("TMP_FontAsset", "m_FaceInfo"))?;
+        let fi = v
+            .get("m_FaceInfo")
+            .ok_or_else(|| Error::missing("TMP_FontAsset", "m_FaceInfo"))?;
         let f = |name: &str, default: f32| f32_of(fi, name).unwrap_or(default);
         let face = FaceInfo {
             point_size: f("m_PointSize", 0.0),
@@ -370,11 +386,22 @@ impl FontAsset {
             tab_width: f("m_TabWidth", 0.0),
         };
         let mut font = Self::common(v, face);
-        font.atlas_size = [f32_of(v, "m_AtlasWidth").unwrap_or(0.0), f32_of(v, "m_AtlasHeight").unwrap_or(0.0)];
+        font.atlas_size = [
+            f32_of(v, "m_AtlasWidth").unwrap_or(0.0),
+            f32_of(v, "m_AtlasHeight").unwrap_or(0.0),
+        ];
         font.atlas_padding = f32_of(v, "m_AtlasPadding").unwrap_or(0.0);
-        let items = |name: &str| v.get(name).and_then(Value::as_array).unwrap_or_default().iter().take(MAX_FONT_GLYPHS);
+        let items = |name: &str| {
+            v.get(name)
+                .and_then(Value::as_array)
+                .unwrap_or_default()
+                .iter()
+                .take(MAX_FONT_GLYPHS)
+        };
         for g in items("m_GlyphTable") {
-            let Some(index) = g.get("m_Index").and_then(Value::as_u64) else { continue };
+            let Some(index) = g.get("m_Index").and_then(Value::as_u64) else {
+                continue;
+            };
             let m = g.get("m_Metrics");
             let metric = |name: &str| m.and_then(|m| f32_of(m, name)).unwrap_or(0.0);
             let r = g.get("m_GlyphRect");
@@ -392,41 +419,66 @@ impl FontAsset {
             font.glyphs.insert(index as u32, glyph);
         }
         for c in items("m_CharacterTable") {
-            let (Some(unicode), Some(glyph)) =
-                (c.get("m_Unicode").and_then(Value::as_u64), c.get("m_GlyphIndex").and_then(Value::as_u64))
-            else {
+            let (Some(unicode), Some(glyph)) = (
+                c.get("m_Unicode").and_then(Value::as_u64),
+                c.get("m_GlyphIndex").and_then(Value::as_u64),
+            ) else {
                 continue;
             };
             let scale = f32_of(c, "m_Scale").unwrap_or(1.0);
-            font.characters.insert(unicode as u32, FontCharacter { glyph: glyph as u32, scale });
+            font.characters.insert(
+                unicode as u32,
+                FontCharacter {
+                    glyph: glyph as u32,
+                    scale,
+                },
+            );
         }
-        let pairs = v.path("m_FontFeatureTable.m_GlyphPairAdjustmentRecords").and_then(Value::as_array);
+        let pairs = v
+            .path("m_FontFeatureTable.m_GlyphPairAdjustmentRecords")
+            .and_then(Value::as_array);
         for p in pairs.unwrap_or_default().iter().take(MAX_FONT_GLYPHS) {
             let record = |name: &str| -> Option<(u32, GlyphAdjustment)> {
                 let r = p.get(name)?;
                 let index = r.get("m_GlyphIndex")?.as_u64()? as u32;
                 let value = r.get("m_GlyphValueRecord");
                 let x = |n: &str| value.and_then(|v| f32_of(v, n)).unwrap_or(0.0);
-                Some((index, GlyphAdjustment {
-                    x_placement: x("m_XPlacement"),
-                    y_placement: x("m_YPlacement"),
-                    x_advance: x("m_XAdvance"),
-                }))
+                Some((
+                    index,
+                    GlyphAdjustment {
+                        x_placement: x("m_XPlacement"),
+                        y_placement: x("m_YPlacement"),
+                        x_advance: x("m_XAdvance"),
+                    },
+                ))
             };
-            let (Some((a, first)), Some((b, second))) =
-                (record("m_FirstAdjustmentRecord"), record("m_SecondAdjustmentRecord"))
-            else {
+            let (Some((a, first)), Some((b, second))) = (
+                record("m_FirstAdjustmentRecord"),
+                record("m_SecondAdjustmentRecord"),
+            ) else {
                 continue;
             };
             // `FontFeatureLookupFlags.IgnoreSpacingAdjustments` is 0x100.
-            let flags = p.get("m_FeatureLookupFlags").and_then(Value::as_i64).unwrap_or(0);
-            font.kerning.insert((a, b), PairAdjustment { first, second, ignore_spacing: flags & 0x100 != 0 });
+            let flags = p
+                .get("m_FeatureLookupFlags")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            font.kerning.insert(
+                (a, b),
+                PairAdjustment {
+                    first,
+                    second,
+                    ignore_spacing: flags & 0x100 != 0,
+                },
+            );
         }
         Ok(font)
     }
 
     fn legacy(v: &Value) -> Result<Self> {
-        let fi = v.get("m_fontInfo").ok_or_else(|| Error::missing("TMP_FontAsset", "m_fontInfo"))?;
+        let fi = v
+            .get("m_fontInfo")
+            .ok_or_else(|| Error::missing("TMP_FontAsset", "m_fontInfo"))?;
         let f = |name: &str, default: f32| f32_of(fi, name).unwrap_or(default);
         let sub = f("SubSize", 0.5);
         let face = FaceInfo {
@@ -451,12 +503,26 @@ impl FontAsset {
         let atlas_height = f("AtlasHeight", 0.0);
         font.atlas_size = [f("AtlasWidth", 0.0), atlas_height];
         font.atlas_padding = f("Padding", 0.0);
-        let glyphs = v.get("m_glyphInfoList").and_then(Value::as_array).unwrap_or_default();
+        let glyphs = v
+            .get("m_glyphInfoList")
+            .and_then(Value::as_array)
+            .unwrap_or_default();
         for g in glyphs.iter().take(MAX_FONT_GLYPHS) {
-            let Some(id) = g.get("id").and_then(Value::as_i64).and_then(|i| u32::try_from(i).ok()) else { continue };
+            let Some(id) = g
+                .get("id")
+                .and_then(Value::as_i64)
+                .and_then(|i| u32::try_from(i).ok())
+            else {
+                continue;
+            };
             let x = |name: &str| f32_of(g, name).unwrap_or(0.0);
             // Legacy rects run from the atlas's top (TMP_FontAsset.UpgradeFontAsset).
-            let rect = [x("x"), atlas_height - (x("y") + x("height") + 0.5).floor(), x("width"), x("height")];
+            let rect = [
+                x("x"),
+                atlas_height - (x("y") + x("height") + 0.5).floor(),
+                x("width"),
+                x("height"),
+            ];
             let glyph = Glyph {
                 width: x("width"),
                 height: x("height"),
@@ -468,7 +534,13 @@ impl FontAsset {
                 atlas: 0,
             };
             font.glyphs.insert(id, glyph);
-            font.characters.insert(id, FontCharacter { glyph: id, scale: 1.0 });
+            font.characters.insert(
+                id,
+                FontCharacter {
+                    glyph: id,
+                    scale: 1.0,
+                },
+            );
         }
         Ok(font)
     }
@@ -560,7 +632,11 @@ fn color32(v: &Value) -> Option<[u8; 4]> {
     if let Some(rgba) = v.get("rgba").and_then(Value::as_u64) {
         return Some((rgba as u32).to_le_bytes());
     }
-    let c = |n: &str| v.get(n).and_then(Value::as_i64).map(|x| x.clamp(0, 255) as u8);
+    let c = |n: &str| {
+        v.get(n)
+            .and_then(Value::as_i64)
+            .map(|x| x.clamp(0, 255) as u8)
+    };
     Some([c("r")?, c("g")?, c("b")?, c("a")?])
 }
 
@@ -572,13 +648,19 @@ fn color(v: &Value) -> Option<[f32; 4]> {
 /// The four corners of a `VertexGradient` or `TMP_ColorGradient`.
 fn gradient_corners(v: &Value) -> Option<[[f32; 4]; 4]> {
     let corner = |n: &str| v.get(n).and_then(color);
-    Some([corner("topLeft")?, corner("topRight")?, corner("bottomLeft")?, corner("bottomRight")?])
+    Some([
+        corner("topLeft")?,
+        corner("topRight")?,
+        corner("bottomLeft")?,
+        corner("bottomRight")?,
+    ])
 }
 
 impl TmpText {
     /// Extracts from a decoded text component. Only `m_GameObject` is required.
     pub fn from_value(v: &Value) -> Result<Self> {
-        let game_object = opt_pptr(v, "m_GameObject").ok_or_else(|| Error::missing("TMP_Text", "m_GameObject"))?;
+        let game_object = opt_pptr(v, "m_GameObject")
+            .ok_or_else(|| Error::missing("TMP_Text", "m_GameObject"))?;
         let f = |name: &str, default: f32| f32_of(v, name).unwrap_or(default);
         let int = |name: &str| v.get(name).and_then(Value::as_i64);
         let ui = v.get("m_RaycastTarget").is_some() || v.get("m_Maskable").is_some();
@@ -610,13 +692,19 @@ impl TmpText {
             Some(mode) => mode == 1 || mode == 2,
             None => opt_bool(v, "m_enableWordWrapping", true),
         };
-        let count = |name: &str, default: i64| int(name).unwrap_or(default).clamp(0, i64::from(u32::MAX)) as usize;
+        let count = |name: &str, default: i64| {
+            int(name).unwrap_or(default).clamp(0, i64::from(u32::MAX)) as usize
+        };
         let margin = v
             .get("m_margin")
             .and_then(|m| floats(m, ["x", "y", "z", "w"]))
             .filter(|m| m.iter().all(|x| x.is_finite()))
             .unwrap_or([0.0; 4]);
-        let mut text: String = v.get("m_text").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let mut text: String = v
+            .get("m_text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
         if let Some((cut, _)) = text.char_indices().nth(MAX_TEXT_CHARS) {
             text.truncate(cut);
         }
@@ -675,7 +763,11 @@ pub struct RectGeometry {
 impl RectGeometry {
     /// Reads a decoded `RectTransform`; `None` for a plain Transform.
     pub fn from_value(v: &Value) -> Option<Self> {
-        let get = |name: &str| v.get(name).and_then(vec2).filter(|p| p.iter().all(|x| x.is_finite()));
+        let get = |name: &str| {
+            v.get(name)
+                .and_then(vec2)
+                .filter(|p| p.iter().all(|x| x.is_finite()))
+        };
         Some(Self {
             anchor_min: get("m_AnchorMin").unwrap_or([0.5; 2]),
             anchor_max: get("m_AnchorMax").unwrap_or([0.5; 2]),
@@ -695,7 +787,11 @@ pub struct Rects<'a> {
 impl<'a> Rects<'a> {
     /// Rects of `scene`'s nodes, read on demand.
     pub fn new(bundle: &'a LoadedBundle, scene: &'a Scene) -> Self {
-        Self { bundle, scene, cache: HashMap::new() }
+        Self {
+            bundle,
+            scene,
+            cache: HashMap::new(),
+        }
     }
 
     /// The rect of `node`'s RectTransform as `[x min, y min, width, height]` in its local space
@@ -716,11 +812,20 @@ impl<'a> Rects<'a> {
             .and_then(|v| RectGeometry::from_value(&v));
         let rect = geometry.map(|g| {
             // A hierarchy is shallow; the depth cap only guards against malformed cycles.
-            let parent = n.parent.filter(|_| depth < 64).and_then(|p| self.rect_at(p, depth + 1));
+            let parent = n
+                .parent
+                .filter(|_| depth < 64)
+                .and_then(|p| self.rect_at(p, depth + 1));
             let span = parent.map_or([0.0; 2], |p| [p[2], p[3]]);
-            let size: [f32; 2] =
-                std::array::from_fn(|i| span[i] * (g.anchor_max[i] - g.anchor_min[i]) + g.size_delta[i]);
-            [-g.pivot[0] * size[0], -g.pivot[1] * size[1], size[0], size[1]]
+            let size: [f32; 2] = std::array::from_fn(|i| {
+                span[i] * (g.anchor_max[i] - g.anchor_min[i]) + g.size_delta[i]
+            });
+            [
+                -g.pivot[0] * size[0],
+                -g.pivot[1] * size[1],
+                size[0],
+                size[1],
+            ]
         });
         self.cache.insert(node, rect);
         rect
@@ -767,7 +872,10 @@ pub fn read_font_asset(bundle: &LoadedBundle, r: ObjectRef) -> Result<FontAsset>
         return Err(Error::malformed("a TMP font asset is a MonoBehaviour"));
     }
     let file = &bundle.files()[r.file].file;
-    let info = file.object(r.path_id).ok_or(Error::UnresolvedPPtr { file_id: 0, path_id: r.path_id })?;
+    let info = file.object(r.path_id).ok_or(Error::UnresolvedPPtr {
+        file_id: 0,
+        path_id: r.path_id,
+    })?;
     if !file.type_tree(info).is_some_and(is_font_asset_tree) {
         return Err(Error::missing("TMP_FontAsset", "m_GlyphTable"));
     }
@@ -781,13 +889,20 @@ pub fn read_texts(bundle: &LoadedBundle, scene: &Scene) -> Vec<TextInfo> {
     let mut found = Vec::new();
     for r in bundle.objects_of_class(class_id::MONO_BEHAVIOUR) {
         let file = &bundle.files()[r.file].file;
-        let Some(info) = file.object(r.path_id) else { continue };
+        let Some(info) = file.object(r.path_id) else {
+            continue;
+        };
         if !file.type_tree(info).is_some_and(is_text_tree) {
             continue;
         }
         let text = bundle.read_value(r).and_then(|v| TmpText::from_value(&v));
-        let Ok(text) = text.map_err(|e| tracing::warn!(?r, error = %e, "skipping TMP text")) else { continue };
-        let Some(node) = bundle.resolve(r.file, text.game_object).and_then(|g| scene.node_for_game_object(g)) else {
+        let Ok(text) = text.map_err(|e| tracing::warn!(?r, error = %e, "skipping TMP text")) else {
+            continue;
+        };
+        let Some(node) = bundle
+            .resolve(r.file, text.game_object)
+            .and_then(|g| scene.node_for_game_object(g))
+        else {
             tracing::debug!(?r, "TMP text without a scene GameObject");
             continue;
         };
@@ -808,11 +923,21 @@ pub fn read_texts(bundle: &LoadedBundle, scene: &Scene) -> Vec<TextInfo> {
             {
                 text.gradient = text.gradient.map(|_| preset);
             }
-            let renderer = (!text.ui).then(|| mesh_renderer(bundle, scene, node)).flatten();
+            let renderer = (!text.ui)
+                .then(|| mesh_renderer(bundle, scene, node))
+                .flatten();
             let canvas = text.ui.then(|| canvases.canvas_of(scene, node)).flatten();
             let rect = rects.rect(node).unwrap_or([0.0; 4]);
             let active_in_hierarchy = active.get(node) == Some(&true);
-            TextInfo { object, node, text, rect, active_in_hierarchy, renderer, canvas }
+            TextInfo {
+                object,
+                node,
+                text,
+                rect,
+                active_in_hierarchy,
+                renderer,
+                canvas,
+            }
         })
         .collect();
     out.sort_by_key(|t| t.object);
@@ -883,7 +1008,12 @@ mod tests {
                         "m_GlyphRect",
                         obj(
                             "GlyphRect",
-                            vec![("m_X", int(x as i64)), ("m_Y", int(4)), ("m_Width", int(20)), ("m_Height", int(30))],
+                            vec![
+                                ("m_X", int(x as i64)),
+                                ("m_Y", int(4)),
+                                ("m_Width", int(20)),
+                                ("m_Height", int(30)),
+                            ],
                         ),
                     ),
                     ("m_Scale", fl(1.0)),
@@ -894,7 +1024,11 @@ mod tests {
         let character = |unicode: u64, glyph: u64| {
             obj(
                 "TMP_Character",
-                vec![("m_ElementType", int(1)), ("m_Unicode", uint(unicode)), ("m_GlyphIndex", uint(glyph))],
+                vec![
+                    ("m_ElementType", int(1)),
+                    ("m_Unicode", uint(unicode)),
+                    ("m_GlyphIndex", uint(glyph)),
+                ],
             )
         };
         let adjust = |index: u64, advance: f32| {
@@ -902,7 +1036,10 @@ mod tests {
                 "GlyphAdjustmentRecord",
                 vec![
                     ("m_GlyphIndex", uint(index)),
-                    ("m_GlyphValueRecord", obj("GlyphValueRecord", vec![("m_XAdvance", fl(advance))])),
+                    (
+                        "m_GlyphValueRecord",
+                        obj("GlyphValueRecord", vec![("m_XAdvance", fl(advance))]),
+                    ),
                 ],
             )
         };
@@ -920,32 +1057,68 @@ mod tests {
                 ("m_Name", s("Sans SDF")),
                 ("material", pptr(0, 7)),
                 ("m_FaceInfo", face),
-                ("m_GlyphTable", Value::Array(vec![glyph(1, 10.0), glyph(2, 40.0)])),
-                ("m_CharacterTable", Value::Array(vec![character(65, 1), character(66, 2), character(67, 9)])),
+                (
+                    "m_GlyphTable",
+                    Value::Array(vec![glyph(1, 10.0), glyph(2, 40.0)]),
+                ),
+                (
+                    "m_CharacterTable",
+                    Value::Array(vec![character(65, 1), character(66, 2), character(67, 9)]),
+                ),
                 ("m_AtlasTextures", Value::Array(vec![pptr(0, 8)])),
                 ("m_AtlasWidth", int(256)),
                 ("m_AtlasHeight", int(128)),
                 ("m_AtlasPadding", int(5)),
                 (
                     "m_FontFeatureTable",
-                    obj("TMP_FontFeatureTable", vec![("m_GlyphPairAdjustmentRecords", Value::Array(vec![pair]))]),
+                    obj(
+                        "TMP_FontFeatureTable",
+                        vec![("m_GlyphPairAdjustmentRecords", Value::Array(vec![pair]))],
+                    ),
                 ),
-                ("m_FallbackFontAssetTable", Value::Array(vec![pptr(0, 0), pptr(0, 9)])),
+                (
+                    "m_FallbackFontAssetTable",
+                    Value::Array(vec![pptr(0, 0), pptr(0, 9)]),
+                ),
                 ("boldSpacing", fl(5.0)),
                 ("italicStyle", uint(20)),
             ],
         );
         let f = FontAsset::from_value(&v).unwrap();
         assert_eq!(f.name, "Sans SDF");
-        assert_eq!((f.face.point_size, f.face.line_height, f.face.ascent_line), (48.0, 58.0, 44.0));
-        assert_eq!((f.face.descent_line, f.face.superscript_size, f.face.subscript_size), (-12.0, 0.6, 0.5));
+        assert_eq!(
+            (f.face.point_size, f.face.line_height, f.face.ascent_line),
+            (48.0, 58.0, 44.0)
+        );
+        assert_eq!(
+            (
+                f.face.descent_line,
+                f.face.superscript_size,
+                f.face.subscript_size
+            ),
+            (-12.0, 0.6, 0.5)
+        );
         assert_eq!((f.atlas_size, f.atlas_padding), ([256.0, 128.0], 5.0));
-        assert_eq!((f.material.path_id, f.atlas_textures.len(), f.fallbacks.len()), (7, 1, 1), "null fallbacks drop");
+        assert_eq!(
+            (
+                f.material.path_id,
+                f.atlas_textures.len(),
+                f.fallbacks.len()
+            ),
+            (7, 1, 1),
+            "null fallbacks drop"
+        );
         let (a, g) = f.character(65).unwrap();
-        assert_eq!((a.glyph, g.rect, g.advance, g.bearing_y), (1, [10.0, 4.0, 20.0, 30.0], 24.0, 30.0));
+        assert_eq!(
+            (a.glyph, g.rect, g.advance, g.bearing_y),
+            (1, [10.0, 4.0, 20.0, 30.0], 24.0, 30.0)
+        );
         assert!(f.character(67).is_none(), "a character without its glyph");
         assert_eq!(f.kerning[&(1, 2)].first.x_advance, -3.0);
-        assert_eq!((f.bold_spacing, f.italic_style, f.bold_style, f.tab_size), (5.0, 20.0, 0.75, 10.0));
+        assert_eq!(
+            (f.bold_spacing, f.italic_style, f.bold_style, f.tab_size),
+            (5.0, 20.0, 0.75, 10.0)
+        );
 
         // TMP 1 layout: rects from the atlas's top, characters are glyph ids.
         let info = obj(
@@ -976,12 +1149,22 @@ mod tests {
         );
         let legacy = obj(
             "MonoBehaviour",
-            vec![("m_fontInfo", info), ("atlas", pptr(0, 3)), ("m_glyphInfoList", Value::Array(vec![g]))],
+            vec![
+                ("m_fontInfo", info),
+                ("atlas", pptr(0, 3)),
+                ("m_glyphInfoList", Value::Array(vec![g])),
+            ],
         );
         let f = FontAsset::from_value(&legacy).unwrap();
         let (_, g) = f.character(97).unwrap();
-        assert_eq!((g.rect, g.bearing_y, g.advance), ([8.0, 34.0, 12.0, 20.0], 18.0, 14.0));
-        assert_eq!((f.atlas_size, f.atlas_padding, f.atlas_textures.len()), ([128.0, 64.0], 4.0, 1));
+        assert_eq!(
+            (g.rect, g.bearing_y, g.advance),
+            ([8.0, 34.0, 12.0, 20.0], 18.0, 14.0)
+        );
+        assert_eq!(
+            (f.atlas_size, f.atlas_padding, f.atlas_textures.len()),
+            ([128.0, 64.0], 4.0, 1)
+        );
         assert!(FontAsset::from_value(&obj("MonoBehaviour", vec![])).is_err());
     }
 
@@ -996,7 +1179,10 @@ mod tests {
                 ("m_text", s("Hello")),
                 ("m_fontAsset", pptr(0, 20)),
                 ("m_sharedMaterial", pptr(0, 21)),
-                ("m_fontColor32", obj("ColorRGBA", vec![("rgba", uint(0x80FF_0010))])),
+                (
+                    "m_fontColor32",
+                    obj("ColorRGBA", vec![("rgba", uint(0x80FF_0010))]),
+                ),
                 ("m_enableVertexGradient", uint(1)),
                 (
                     "m_fontColorGradient",
@@ -1004,7 +1190,15 @@ mod tests {
                         "VertexGradient",
                         ["topLeft", "topRight", "bottomLeft", "bottomRight"]
                             .iter()
-                            .map(|n| (*n, obj("ColorRGBA", ["r", "g", "b", "a"].map(|c| (c, fl(0.5))).to_vec())))
+                            .map(|n| {
+                                (
+                                    *n,
+                                    obj(
+                                        "ColorRGBA",
+                                        ["r", "g", "b", "a"].map(|c| (c, fl(0.5))).to_vec(),
+                                    ),
+                                )
+                            })
                             .collect(),
                     ),
                 ),
@@ -1020,19 +1214,42 @@ mod tests {
                 ("m_overflowMode", int(3)),
                 (
                     "m_margin",
-                    obj("Vector4f", vec![("x", fl(1.0)), ("y", fl(2.0)), ("z", fl(3.0)), ("w", fl(4.0))]),
+                    obj(
+                        "Vector4f",
+                        vec![
+                            ("x", fl(1.0)),
+                            ("y", fl(2.0)),
+                            ("z", fl(3.0)),
+                            ("w", fl(4.0)),
+                        ],
+                    ),
                 ),
                 ("m_isOrthographic", uint(0)),
             ],
         );
         let t = TmpText::from_value(&v).unwrap();
-        assert!(t.ui && t.enabled && t.orthographic, "UI text is orthographic");
-        assert_eq!((t.text.as_str(), t.font.path_id, t.material.path_id), ("Hello", 20, 21));
+        assert!(
+            t.ui && t.enabled && t.orthographic,
+            "UI text is orthographic"
+        );
+        assert_eq!(
+            (t.text.as_str(), t.font.path_id, t.material.path_id),
+            ("Hello", 20, 21)
+        );
         assert_eq!(t.color, [0x10, 0x00, 0xFF, 0x80]);
         assert_eq!(t.gradient, Some([[0.5; 4]; 4]));
-        assert_eq!((t.font_size, t.auto_size, t.style), (24.0, Some([10.0, 40.0]), 3));
-        assert_eq!((t.horizontal, t.vertical), (HorizontalAlignment::Center, VerticalAlignment::Middle));
-        assert_eq!((t.wrap, t.overflow, t.margin), (false, Overflow::Truncate, [1.0, 2.0, 3.0, 4.0]));
+        assert_eq!(
+            (t.font_size, t.auto_size, t.style),
+            (24.0, Some([10.0, 40.0]), 3)
+        );
+        assert_eq!(
+            (t.horizontal, t.vertical),
+            (HorizontalAlignment::Center, VerticalAlignment::Middle)
+        );
+        assert_eq!(
+            (t.wrap, t.overflow, t.margin),
+            (false, Overflow::Truncate, [1.0, 2.0, 3.0, 4.0])
+        );
         assert!(t.rich_text && t.parse_escapes && t.kerning);
 
         // TMP 1: one combined alignment; 3D text is perspective unless set.
@@ -1041,13 +1258,27 @@ mod tests {
             vec![
                 ("m_GameObject", pptr(0, 5)),
                 ("m_text", s("x")),
-                ("m_fontColor", obj("ColorRGBA", vec![("r", fl(1.0)), ("g", fl(0.5)), ("b", fl(0.0)), ("a", fl(1.0))])),
+                (
+                    "m_fontColor",
+                    obj(
+                        "ColorRGBA",
+                        vec![
+                            ("r", fl(1.0)),
+                            ("g", fl(0.5)),
+                            ("b", fl(0.0)),
+                            ("a", fl(1.0)),
+                        ],
+                    ),
+                ),
                 ("m_textAlignment", int(1028)),
             ],
         );
         let t = TmpText::from_value(&old).unwrap();
         assert!(!t.ui && !t.orthographic && t.wrap);
-        assert_eq!((t.horizontal, t.vertical), (HorizontalAlignment::Right, VerticalAlignment::Bottom));
+        assert_eq!(
+            (t.horizontal, t.vertical),
+            (HorizontalAlignment::Right, VerticalAlignment::Bottom)
+        );
         assert_eq!((t.color, t.font_size), ([255, 128, 0, 255], 36.0));
         assert!(TmpText::from_value(&obj("MonoBehaviour", vec![])).is_err());
     }
@@ -1065,7 +1296,10 @@ mod tests {
             ],
         );
         let g = RectGeometry::from_value(&rt).unwrap();
-        assert_eq!((g.anchor_max, g.size_delta, g.pivot), ([1.0, 0.5], [-10.0, 4.0], [0.5, 0.0]));
+        assert_eq!(
+            (g.anchor_max, g.size_delta, g.pivot),
+            ([1.0, 0.5], [-10.0, 4.0], [0.5, 0.0])
+        );
         assert!(RectGeometry::from_value(&obj("Transform", vec![])).is_none());
     }
 }

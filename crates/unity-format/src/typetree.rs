@@ -229,9 +229,9 @@ fn resolve_string(local: &[u8], off: u32) -> Result<String> {
         ))
     } else {
         let off = off as usize;
-        let rest = local
-            .get(off..)
-            .ok_or_else(|| Error::malformed(format!("type tree string offset {off} out of range")))?;
+        let rest = local.get(off..).ok_or_else(|| {
+            Error::malformed(format!("type tree string offset {off} out of range"))
+        })?;
         let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
         Ok(String::from_utf8_lossy(&rest[..end]).into_owned())
     }
@@ -507,7 +507,8 @@ mod tests {
     #[test]
     fn level_255_does_not_overflow() {
         // Levels 0..=255 then one more node: `level + 1` must not overflow u8.
-        let mut spec: Vec<(u8, &str, &str, i32, i32)> = (0..=255u8).map(|l| (l, "A", "a", -1, 0)).collect();
+        let mut spec: Vec<(u8, &str, &str, i32, i32)> =
+            (0..=255u8).map(|l| (l, "A", "a", -1, 0)).collect();
         spec.push((255, "int", "x", 4, 0));
         let t = TypeTree::from_nodes(nodes(&spec)).unwrap();
         assert_eq!(t.nodes().len(), 257);

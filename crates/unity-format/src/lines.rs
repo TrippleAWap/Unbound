@@ -84,7 +84,10 @@ impl Default for LineRenderer {
     fn default() -> Self {
         let null = Value::Object(Object {
             type_name: "PPtr<GameObject>".into(),
-            fields: vec![("m_FileID".into(), Value::Int(0)), ("m_PathID".into(), Value::Int(0))],
+            fields: vec![
+                ("m_FileID".into(), Value::Int(0)),
+                ("m_PathID".into(), Value::Int(0)),
+            ],
         });
         let v = Value::Object(Object {
             type_name: "LineRenderer".into(),
@@ -125,8 +128,12 @@ impl LineRenderer {
             positions,
             use_world_space: opt_bool(v, "m_UseWorldSpace", true),
             looped: opt_bool(v, "m_Loop", false),
-            width_multiplier: p("widthMultiplier").and_then(Value::as_f32).filter(|x| x.is_finite()).unwrap_or(1.0),
-            width_curve: p("widthCurve").map_or_else(|| AnimationCurve::constant(1.0), AnimationCurve::from_value),
+            width_multiplier: p("widthMultiplier")
+                .and_then(Value::as_f32)
+                .filter(|x| x.is_finite())
+                .unwrap_or(1.0),
+            width_curve: p("widthCurve")
+                .map_or_else(|| AnimationCurve::constant(1.0), AnimationCurve::from_value),
             color_gradient: p("colorGradient").map_or_else(Gradient::default, Gradient::from_value),
             corner_vertices: int("numCornerVertices").clamp(0, 90) as u32,
             cap_vertices: int("numCapVertices").clamp(0, 90) as u32,
@@ -168,17 +175,28 @@ pub struct LineRendererInfo {
 /// decode, or whose GameObject has no node, are logged and skipped.
 pub fn read_line_renderers(bundle: &LoadedBundle, scene: &Scene) -> Vec<LineRendererInfo> {
     let active = active_in_hierarchy(scene);
-    let node_of = |file: usize, go: PPtr| bundle.resolve(file, go).and_then(|g| scene.node_for_game_object(g));
+    let node_of = |file: usize, go: PPtr| {
+        bundle
+            .resolve(file, go)
+            .and_then(|g| scene.node_for_game_object(g))
+    };
     let mut out: Vec<LineRendererInfo> = bundle
         .objects_of_class(CLASS_LINE_RENDERER)
         .filter_map(|r| {
-            let line = bundle.line_renderer(r).map_err(|e| tracing::warn!(?r, error = %e, "skipping LineRenderer"));
+            let line = bundle
+                .line_renderer(r)
+                .map_err(|e| tracing::warn!(?r, error = %e, "skipping LineRenderer"));
             let line = line.ok()?;
             let Some(node) = node_of(r.file, line.base.game_object) else {
                 tracing::debug!(?r, "LineRenderer without a scene GameObject");
                 return None;
             };
-            Some(LineRendererInfo { object: r, node, line, active_in_hierarchy: active.get(node) == Some(&true) })
+            Some(LineRendererInfo {
+                object: r,
+                node,
+                line,
+                active_in_hierarchy: active.get(node) == Some(&true),
+            })
         })
         .collect();
     out.sort_by_key(|l| l.object);
@@ -226,7 +244,13 @@ mod tests {
                 ("numCapVertices", Value::Int(-2)),
                 ("alignment", Value::Int(1)),
                 ("textureMode", Value::Int(1)),
-                ("textureScale", obj("Vector2f", vec![("x", Value::Float(2.0)), ("y", Value::Float(1.0))])),
+                (
+                    "textureScale",
+                    obj(
+                        "Vector2f",
+                        vec![("x", Value::Float(2.0)), ("y", Value::Float(1.0))],
+                    ),
+                ),
             ],
         );
         let v = obj(
@@ -235,7 +259,14 @@ mod tests {
                 ("m_GameObject", pptr(0, 5)),
                 ("m_Enabled", Value::Bool(true)),
                 ("m_Materials", Value::Array(vec![pptr(0, 9)])),
-                ("m_Positions", Value::Array(vec![v3(0.0, 0.0, 0.0), v3(1.0, f32::NAN, 0.0), v3(1.0, 2.0, 3.0)])),
+                (
+                    "m_Positions",
+                    Value::Array(vec![
+                        v3(0.0, 0.0, 0.0),
+                        v3(1.0, f32::NAN, 0.0),
+                        v3(1.0, 2.0, 3.0),
+                    ]),
+                ),
                 ("m_Parameters", params),
                 ("m_UseWorldSpace", Value::Bool(false)),
                 ("m_Loop", Value::Bool(true)),
@@ -243,26 +274,56 @@ mod tests {
             ],
         );
         let l = LineRenderer::from_value(&v).unwrap();
-        assert_eq!(l.positions, [[0.0; 3], [1.0, 2.0, 3.0]], "non-finite points are dropped");
-        assert_eq!((l.use_world_space, l.looped, l.apply_active_color_space), (false, true, true));
-        assert_eq!((l.width_multiplier, l.width_curve.evaluate(0.5)), (0.25, 1.0));
+        assert_eq!(
+            l.positions,
+            [[0.0; 3], [1.0, 2.0, 3.0]],
+            "non-finite points are dropped"
+        );
+        assert_eq!(
+            (l.use_world_space, l.looped, l.apply_active_color_space),
+            (false, true, true)
+        );
+        assert_eq!(
+            (l.width_multiplier, l.width_curve.evaluate(0.5)),
+            (0.25, 1.0)
+        );
         assert_eq!((l.corner_vertices, l.cap_vertices), (4, 0));
-        assert_eq!((l.alignment, l.texture_mode), (LineAlignment::TransformZ, LineTextureMode::Tile));
+        assert_eq!(
+            (l.alignment, l.texture_mode),
+            (LineAlignment::TransformZ, LineTextureMode::Tile)
+        );
         assert_eq!(l.texture_scale, [2.0, 1.0]);
         assert_eq!(l.base.materials.len(), 1);
 
         // Unity's defaults for what is missing.
-        let bare = LineRenderer::from_value(&obj("LineRenderer", vec![("m_GameObject", pptr(0, 5))])).unwrap();
+        let bare =
+            LineRenderer::from_value(&obj("LineRenderer", vec![("m_GameObject", pptr(0, 5))]))
+                .unwrap();
         assert!(bare.positions.is_empty() && bare.use_world_space && !bare.looped);
-        assert_eq!((bare.width_multiplier, bare.width_curve.evaluate(0.3)), (1.0, 1.0));
+        assert_eq!(
+            (bare.width_multiplier, bare.width_curve.evaluate(0.3)),
+            (1.0, 1.0)
+        );
         let white = Gradient {
-            color_keys: vec![GradientColorKey { time: 0.0, color: [1.0; 3] }],
-            alpha_keys: vec![GradientAlphaKey { time: 0.0, alpha: 1.0 }],
+            color_keys: vec![GradientColorKey {
+                time: 0.0,
+                color: [1.0; 3],
+            }],
+            alpha_keys: vec![GradientAlphaKey {
+                time: 0.0,
+                alpha: 1.0,
+            }],
             ..Gradient::default()
         };
         assert_eq!(bare.color_gradient.evaluate(0.7), white.evaluate(0.7));
-        assert_eq!((bare.alignment, bare.texture_mode), (LineAlignment::View, LineTextureMode::Stretch));
-        assert!(LineRenderer::from_value(&obj("LineRenderer", vec![])).is_err(), "m_GameObject is required");
+        assert_eq!(
+            (bare.alignment, bare.texture_mode),
+            (LineAlignment::View, LineTextureMode::Stretch)
+        );
+        assert!(
+            LineRenderer::from_value(&obj("LineRenderer", vec![])).is_err(),
+            "m_GameObject is required"
+        );
         let mut d = LineRenderer::default();
         assert!(d.base.game_object.is_null() && d.base.enabled && d.apply_active_color_space);
         (d.base.game_object, d.apply_active_color_space) = (bare.base.game_object, false);

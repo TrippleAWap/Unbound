@@ -77,7 +77,9 @@ pub const LAYER_PLAYER_LOCAL: u32 = 10;
 
 impl LayerCollisionMatrix {
     /// Every layer collides with every layer (Unity's default matrix).
-    pub const ALL: Self = Self { rows: [u32::MAX; 32] };
+    pub const ALL: Self = Self {
+        rows: [u32::MAX; 32],
+    };
 
     /// Whether layers `a` and `b` collide (layers above 31 never do).
     pub fn collides(&self, a: u32, b: u32) -> bool {
@@ -164,7 +166,11 @@ pub struct SpawnPoint {
 impl SpawnPoint {
     /// Whether the position, rotation and heading are all finite.
     pub fn is_finite(&self) -> bool {
-        self.position.iter().chain(&self.rotation).all(|c| c.is_finite()) && self.yaw_degrees.is_finite()
+        self.position
+            .iter()
+            .chain(&self.rotation)
+            .all(|c| c.is_finite())
+            && self.yaw_degrees.is_finite()
     }
 }
 
@@ -174,7 +180,9 @@ const REQUIRED_FIELDS: [&str; 3] = ["spawns", "spawnOrder", "spawnRadius"];
 
 fn has_descriptor_fields(tree: &crate::typetree::TypeTree) -> bool {
     let nodes = tree.nodes();
-    REQUIRED_FIELDS.iter().all(|f| nodes.iter().any(|n| n.level == 1 && n.name == *f))
+    REQUIRED_FIELDS
+        .iter()
+        .all(|f| nodes.iter().any(|n| n.level == 1 && n.name == *f))
 }
 
 impl SceneDescriptor {
@@ -184,15 +192,30 @@ impl SceneDescriptor {
         let spawns_v = v.get("spawns")?.as_array()?;
         let order = v.get("spawnOrder")?.as_i64()?;
         let radius = v.get("spawnRadius")?.as_f32()?;
-        let resolve = |p: &Value| PPtr::from_value(p).ok().filter(|p| !p.is_null()).and_then(|p| bundle.resolve(object.file, p));
+        let resolve = |p: &Value| {
+            PPtr::from_value(p)
+                .ok()
+                .filter(|p| !p.is_null())
+                .and_then(|p| bundle.resolve(object.file, p))
+        };
         Some(Self {
             object,
             spawns: spawns_v.iter().map(resolve).collect(),
-            spawn_radius: if radius.is_finite() { radius.max(0.0) } else { 0.0 },
+            spawn_radius: if radius.is_finite() {
+                radius.max(0.0)
+            } else {
+                0.0
+            },
             spawn_order: SpawnOrder::from(order),
-            spawn_orientation: v.get("spawnOrientation").and_then(Value::as_i64).unwrap_or(0),
+            spawn_orientation: v
+                .get("spawnOrientation")
+                .and_then(Value::as_i64)
+                .unwrap_or(0),
             reference_camera: v.get("ReferenceCamera").and_then(resolve),
-            respawn_height_y: v.get("RespawnHeightY").and_then(Value::as_f32).filter(|y| y.is_finite()),
+            respawn_height_y: v
+                .get("RespawnHeightY")
+                .and_then(Value::as_f32)
+                .filter(|y| y.is_finite()),
             gravity: v.get("gravity").and_then(|g| {
                 let c = |k: &str| g.get(k).and_then(Value::as_f32).filter(|x| x.is_finite());
                 Some([c("x")?, c("y")?, c("z")?])
@@ -226,7 +249,11 @@ impl SceneDescriptor {
                 let q = quat_normalize(q);
                 // +Z of the world matrix (column 2), projected on the ground plane.
                 let yaw = m[8].atan2(m[10]).to_degrees();
-                SpawnPoint { position: [m[12], m[13], m[14]], rotation: q, yaw_degrees: if yaw < 0.0 { yaw + 360.0 } else { yaw } }
+                SpawnPoint {
+                    position: [m[12], m[13], m[14]],
+                    rotation: q,
+                    yaw_degrees: if yaw < 0.0 { yaw + 360.0 } else { yaw },
+                }
             })
             .filter(SpawnPoint::is_finite)
             .collect()
@@ -253,7 +280,9 @@ impl SceneDescriptor {
 pub fn find_scene_descriptor(bundle: &LoadedBundle) -> Option<SceneDescriptor> {
     for r in bundle.objects_of_class(class_id::MONO_BEHAVIOUR) {
         let file = &bundle.files()[r.file].file;
-        let Some(info) = file.object(r.path_id) else { continue };
+        let Some(info) = file.object(r.path_id) else {
+            continue;
+        };
         if !file.type_tree(info).is_some_and(has_descriptor_fields) {
             continue;
         }
@@ -275,16 +304,24 @@ pub fn find_scene_descriptor(bundle: &LoadedBundle) -> Option<SceneDescriptor> {
 pub fn find_avatar_view_position(bundle: &LoadedBundle) -> Option<[f32; 3]> {
     for r in bundle.objects_of_class(class_id::MONO_BEHAVIOUR) {
         let file = &bundle.files()[r.file].file;
-        let Some(info) = file.object(r.path_id) else { continue };
+        let Some(info) = file.object(r.path_id) else {
+            continue;
+        };
         let fields = |t: &crate::typetree::TypeTree| {
-            ["ViewPosition", "ScaleIPD"].iter().all(|f| t.nodes().iter().any(|n| n.level == 1 && n.name == *f))
+            ["ViewPosition", "ScaleIPD"]
+                .iter()
+                .all(|f| t.nodes().iter().any(|n| n.level == 1 && n.name == *f))
         };
         if !file.type_tree(info).is_some_and(fields) {
             continue;
         }
-        let Ok(v) = bundle.read_value(r) else { continue };
+        let Ok(v) = bundle.read_value(r) else {
+            continue;
+        };
         // A look-alike script (or a non-finite value) must not hide the real descriptor.
-        let Some(vp) = v.get("ViewPosition") else { continue };
+        let Some(vp) = v.get("ViewPosition") else {
+            continue;
+        };
         let c = |k: &str| vp.get(k).and_then(Value::as_f32).filter(|x| x.is_finite());
         if let (Some(x), Some(y), Some(z)) = (c("x"), c("y"), c("z")) {
             return Some([x, y, z]);
@@ -306,7 +343,11 @@ fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 
 fn quat_normalize(q: [f32; 4]) -> [f32; 4] {
     let l = q.iter().map(|c| c * c).sum::<f32>().sqrt();
-    if l > 1e-12 && l.is_finite() { q.map(|c| c / l) } else { [0.0, 0.0, 0.0, 1.0] }
+    if l > 1e-12 && l.is_finite() {
+        q.map(|c| c / l)
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
 }
 
 #[cfg(test)]
@@ -317,11 +358,27 @@ mod tests {
     /// putting the camera at a non-finite position.
     #[test]
     fn non_finite_spawn_points_are_recognised() {
-        let ok = SpawnPoint { position: [1.0, 0.0, -2.0], rotation: [0.0, 0.0, 0.0, 1.0], yaw_degrees: 0.0 };
+        let ok = SpawnPoint {
+            position: [1.0, 0.0, -2.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            yaw_degrees: 0.0,
+        };
         assert!(ok.is_finite());
-        assert!(!SpawnPoint { position: [f32::NAN, 0.0, 0.0], ..ok }.is_finite());
-        assert!(!SpawnPoint { rotation: [0.0, f32::INFINITY, 0.0, 1.0], ..ok }.is_finite());
-        assert!(!SpawnPoint { yaw_degrees: f32::NAN, ..ok }.is_finite());
+        assert!(!SpawnPoint {
+            position: [f32::NAN, 0.0, 0.0],
+            ..ok
+        }
+        .is_finite());
+        assert!(!SpawnPoint {
+            rotation: [0.0, f32::INFINITY, 0.0, 1.0],
+            ..ok
+        }
+        .is_finite());
+        assert!(!SpawnPoint {
+            yaw_degrees: f32::NAN,
+            ..ok
+        }
+        .is_finite());
     }
 
     #[test]
@@ -339,7 +396,9 @@ mod tests {
         // One-sided entries do not collide; wrong lengths are rejected.
         let mut one_sided = collide.clone();
         one_sided[10 * 32 + 11] = false;
-        assert!(!LayerCollisionMatrix::from_descriptor(&one_sided).unwrap().collides(11, 10));
+        assert!(!LayerCollisionMatrix::from_descriptor(&one_sided)
+            .unwrap()
+            .collides(11, 10));
         assert_eq!(LayerCollisionMatrix::from_descriptor(&[true; 32]), None);
         assert!(!m.collides(40, 0));
     }

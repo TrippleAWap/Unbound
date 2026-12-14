@@ -24,21 +24,28 @@
 //!   texts and a scene descriptor.
 
 use super::{
-    box_collider, euler, f, game_object, light_fields, lit_mesh, lit_trees, material_fields, obj, pptr, push_quad,
-    renderer_fields, rgba, s, sh_uniform, standard_material, transform, transform_q, u, v3, LitTexture, Tree, Writer,
-    L_BOX_COL, L_DESC, L_GO, L_LIGHT, L_MAT, L_MESH, L_MF, L_MR, L_RENDER_SETTINGS, L_SHADER, L_TEX, L_TR,
+    box_collider, euler, f, game_object, light_fields, lit_mesh, lit_trees, material_fields, obj,
+    pptr, push_quad, renderer_fields, rgba, s, sh_uniform, standard_material, transform,
+    transform_q, u, v3, LitTexture, Tree, Writer, L_BOX_COL, L_DESC, L_GO, L_LIGHT, L_MAT, L_MESH,
+    L_MF, L_MR, L_RENDER_SETTINGS, L_SHADER, L_TEX, L_TR,
 };
 use crate::classes::RendererBase;
 use crate::serialized::class_id;
-use crate::ui::{CLASS_CANVAS, CLASS_CANVAS_GROUP};
 use crate::typetree::{TypeTree, ALIGN_BYTES};
+use crate::ui::{CLASS_CANVAS, CLASS_CANVAS_GROUP};
 use crate::value::Value;
 
 /// The spawn point of [`text_world_bundle`]: `(position, yaw degrees)`, facing the texts.
 pub const TEXT_WORLD_SPAWN: ([f32; 3], f32) = ([0.0, 0.0, -4.0], 0.0);
 /// The TMP text components, in file order: GameObject name and whether it is drawn.
-pub const TEXT_NAMES: [(&str, bool); 6] =
-    [("Sign", true), ("Title", true), ("Body", true), ("Footer", true), ("Hidden", false), ("HUD", false)];
+pub const TEXT_NAMES: [(&str, bool); 6] = [
+    ("Sign", true),
+    ("Title", true),
+    ("Body", true),
+    ("Footer", true),
+    ("Hidden", false),
+    ("HUD", false),
+];
 /// Text of the "Sign".
 pub const TEXT_SIGN: &str = "Hello, World!";
 /// Text of the "Title".
@@ -88,22 +95,116 @@ const SPACE_ADVANCE: f32 = 16.0;
 
 type Stroke = &'static [[f32; 2]];
 
-const O_RING: Stroke = &[[1., 0.], [0., 1.], [0., 5.], [1., 6.], [3., 6.], [4., 5.], [4., 1.], [3., 0.], [1., 0.]];
-const P_BOWL: Stroke = &[[0., 0.], [0., 6.], [3., 6.], [4., 5.], [4., 4.], [3., 3.], [0., 3.]];
+const O_RING: Stroke = &[
+    [1., 0.],
+    [0., 1.],
+    [0., 5.],
+    [1., 6.],
+    [3., 6.],
+    [4., 5.],
+    [4., 1.],
+    [3., 0.],
+    [1., 0.],
+];
+const P_BOWL: Stroke = &[
+    [0., 0.],
+    [0., 6.],
+    [3., 6.],
+    [4., 5.],
+    [4., 4.],
+    [3., 3.],
+    [0., 3.],
+];
 
 /// The letter and punctuation glyphs: polylines on a 4 x 6 grid, y up from the baseline.
 const LETTERS: &[(char, &[Stroke])] = &[
-    ('A', &[&[[0., 0.], [0., 4.], [2., 6.], [4., 4.], [4., 0.]], &[[0., 3.], [4., 3.]]]),
-    ('B', &[P_BOWL, &[[3., 3.], [4., 2.], [4., 1.], [3., 0.], [0., 0.]]]),
-    ('C', &[&[[4., 5.], [3., 6.], [1., 6.], [0., 5.], [0., 1.], [1., 0.], [3., 0.], [4., 1.]]]),
-    ('D', &[&[[0., 0.], [0., 6.], [2., 6.], [4., 4.], [4., 2.], [2., 0.], [0., 0.]]]),
-    ('E', &[&[[4., 6.], [0., 6.], [0., 0.], [4., 0.]], &[[0., 3.], [3., 3.]]]),
-    ('F', &[&[[4., 6.], [0., 6.], [0., 0.]], &[[0., 3.], [3., 3.]]]),
-    ('G', &[&[[4., 5.], [3., 6.], [1., 6.], [0., 5.], [0., 1.], [1., 0.], [3., 0.], [4., 1.], [4., 3.], [2., 3.]]]),
-    ('H', &[&[[0., 0.], [0., 6.]], &[[4., 0.], [4., 6.]], &[[0., 3.], [4., 3.]]]),
-    ('I', &[&[[1., 6.], [3., 6.]], &[[2., 6.], [2., 0.]], &[[1., 0.], [3., 0.]]]),
+    (
+        'A',
+        &[
+            &[[0., 0.], [0., 4.], [2., 6.], [4., 4.], [4., 0.]],
+            &[[0., 3.], [4., 3.]],
+        ],
+    ),
+    (
+        'B',
+        &[P_BOWL, &[[3., 3.], [4., 2.], [4., 1.], [3., 0.], [0., 0.]]],
+    ),
+    (
+        'C',
+        &[&[
+            [4., 5.],
+            [3., 6.],
+            [1., 6.],
+            [0., 5.],
+            [0., 1.],
+            [1., 0.],
+            [3., 0.],
+            [4., 1.],
+        ]],
+    ),
+    (
+        'D',
+        &[&[
+            [0., 0.],
+            [0., 6.],
+            [2., 6.],
+            [4., 4.],
+            [4., 2.],
+            [2., 0.],
+            [0., 0.],
+        ]],
+    ),
+    (
+        'E',
+        &[
+            &[[4., 6.], [0., 6.], [0., 0.], [4., 0.]],
+            &[[0., 3.], [3., 3.]],
+        ],
+    ),
+    (
+        'F',
+        &[&[[4., 6.], [0., 6.], [0., 0.]], &[[0., 3.], [3., 3.]]],
+    ),
+    (
+        'G',
+        &[&[
+            [4., 5.],
+            [3., 6.],
+            [1., 6.],
+            [0., 5.],
+            [0., 1.],
+            [1., 0.],
+            [3., 0.],
+            [4., 1.],
+            [4., 3.],
+            [2., 3.],
+        ]],
+    ),
+    (
+        'H',
+        &[
+            &[[0., 0.], [0., 6.]],
+            &[[4., 0.], [4., 6.]],
+            &[[0., 3.], [4., 3.]],
+        ],
+    ),
+    (
+        'I',
+        &[
+            &[[1., 6.], [3., 6.]],
+            &[[2., 6.], [2., 0.]],
+            &[[1., 0.], [3., 0.]],
+        ],
+    ),
     ('J', &[&[[4., 6.], [4., 1.], [3., 0.], [1., 0.], [0., 1.]]]),
-    ('K', &[&[[0., 0.], [0., 6.]], &[[4., 6.], [0., 2.]], &[[1., 3.], [4., 0.]]]),
+    (
+        'K',
+        &[
+            &[[0., 0.], [0., 6.]],
+            &[[4., 6.], [0., 2.]],
+            &[[1., 3.], [4., 0.]],
+        ],
+    ),
     ('L', &[&[[0., 6.], [0., 0.], [4., 0.]]]),
     ('M', &[&[[0., 0.], [0., 6.], [2., 3.], [4., 6.], [4., 0.]]]),
     ('N', &[&[[0., 0.], [0., 6.], [4., 0.], [4., 6.]]]),
@@ -114,21 +215,49 @@ const LETTERS: &[(char, &[Stroke])] = &[
     (
         'S',
         &[
-            &[[4., 5.], [3., 6.], [1., 6.], [0., 5.], [0., 4.], [1., 3.], [3., 3.]],
+            &[
+                [4., 5.],
+                [3., 6.],
+                [1., 6.],
+                [0., 5.],
+                [0., 4.],
+                [1., 3.],
+                [3., 3.],
+            ],
             &[[3., 3.], [4., 2.], [4., 1.], [3., 0.], [1., 0.], [0., 1.]],
         ],
     ),
     ('T', &[&[[0., 6.], [4., 6.]], &[[2., 6.], [2., 0.]]]),
-    ('U', &[&[[0., 6.], [0., 1.], [1., 0.], [3., 0.], [4., 1.], [4., 6.]]]),
+    (
+        'U',
+        &[&[[0., 6.], [0., 1.], [1., 0.], [3., 0.], [4., 1.], [4., 6.]]],
+    ),
     ('V', &[&[[0., 6.], [2., 0.], [4., 6.]]]),
     ('W', &[&[[0., 6.], [1., 0.], [2., 3.], [3., 0.], [4., 6.]]]),
     ('X', &[&[[0., 0.], [4., 6.]], &[[0., 6.], [4., 0.]]]),
-    ('Y', &[&[[0., 6.], [2., 3.], [4., 6.]], &[[2., 3.], [2., 0.]]]),
+    (
+        'Y',
+        &[&[[0., 6.], [2., 3.], [4., 6.]], &[[2., 3.], [2., 0.]]],
+    ),
     ('Z', &[&[[0., 6.], [4., 6.], [0., 0.], [4., 0.]]]),
     ('.', &[&[[2., 0.], [2., 0.]]]),
     (',', &[&[[2., 0.5], [1.5, -1.]]]),
     ('!', &[&[[2., 6.], [2., 2.]], &[[2., 0.], [2., 0.]]]),
-    ('?', &[&[[0., 5.], [1., 6.], [3., 6.], [4., 5.], [4., 4.], [2., 3.], [2., 2.]], &[[2., 0.], [2., 0.]]]),
+    (
+        '?',
+        &[
+            &[
+                [0., 5.],
+                [1., 6.],
+                [3., 6.],
+                [4., 5.],
+                [4., 4.],
+                [2., 3.],
+                [2., 2.],
+            ],
+            &[[2., 0.], [2., 0.]],
+        ],
+    ),
     ('-', &[&[[1., 3.], [3., 3.]]]),
     (':', &[&[[2., 4.], [2., 4.]], &[[2., 1.], [2., 1.]]]),
     ('\'', &[&[[2., 6.], [2., 4.5]]]),
@@ -137,8 +266,22 @@ const LETTERS: &[(char, &[Stroke])] = &[
 /// The fallback font's glyphs.
 const DIGITS: &[(char, &[Stroke])] = &[
     ('0', &[O_RING, &[[1., 1.], [3., 5.]]]),
-    ('1', &[&[[1., 5.], [2., 6.], [2., 0.]], &[[1., 0.], [3., 0.]]]),
-    ('2', &[&[[0., 5.], [1., 6.], [3., 6.], [4., 5.], [4., 4.], [0., 0.], [4., 0.]]]),
+    (
+        '1',
+        &[&[[1., 5.], [2., 6.], [2., 0.]], &[[1., 0.], [3., 0.]]],
+    ),
+    (
+        '2',
+        &[&[
+            [0., 5.],
+            [1., 6.],
+            [3., 6.],
+            [4., 5.],
+            [4., 4.],
+            [0., 0.],
+            [4., 0.],
+        ]],
+    ),
     (
         '3',
         &[
@@ -148,7 +291,19 @@ const DIGITS: &[(char, &[Stroke])] = &[
         ],
     ),
     ('4', &[&[[3., 0.], [3., 6.], [0., 2.], [4., 2.]]]),
-    ('5', &[&[[4., 6.], [0., 6.], [0., 3.], [3., 3.], [4., 2.], [4., 1.], [3., 0.], [0., 0.]]]),
+    (
+        '5',
+        &[&[
+            [4., 6.],
+            [0., 6.],
+            [0., 3.],
+            [3., 3.],
+            [4., 2.],
+            [4., 1.],
+            [3., 0.],
+            [0., 0.],
+        ]],
+    ),
     (
         '6',
         &[
@@ -160,8 +315,27 @@ const DIGITS: &[(char, &[Stroke])] = &[
     (
         '8',
         &[
-            &[[1., 3.], [0., 4.], [0., 5.], [1., 6.], [3., 6.], [4., 5.], [4., 4.], [3., 3.], [1., 3.]],
-            &[[1., 3.], [0., 2.], [0., 1.], [1., 0.], [3., 0.], [4., 1.], [4., 2.], [3., 3.]],
+            &[
+                [1., 3.],
+                [0., 4.],
+                [0., 5.],
+                [1., 6.],
+                [3., 6.],
+                [4., 5.],
+                [4., 4.],
+                [3., 3.],
+                [1., 3.],
+            ],
+            &[
+                [1., 3.],
+                [0., 2.],
+                [0., 1.],
+                [1., 0.],
+                [3., 0.],
+                [4., 1.],
+                [4., 2.],
+                [3., 3.],
+            ],
         ],
     ),
     (
@@ -171,7 +345,10 @@ const DIGITS: &[(char, &[Stroke])] = &[
             &[[3., 6.], [4., 5.], [4., 1.], [3., 0.], [1., 0.], [0., 1.]],
         ],
     ),
-    ('\u{25A1}', &[&[[0., 0.], [0., 6.], [4., 6.], [4., 0.], [0., 0.]]]),
+    (
+        '\u{25A1}',
+        &[&[[0., 0.], [0., 6.], [4., 6.], [4., 0.], [0., 0.]]],
+    ),
 ];
 
 /// One glyph of the atlas: its `Glyph` fields.
@@ -188,7 +365,11 @@ struct AtlasGlyph {
 fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     let (ab, ap) = ([b[0] - a[0], b[1] - a[1]], [p[0] - a[0], p[1] - a[1]]);
     let len2 = ab[0] * ab[0] + ab[1] * ab[1];
-    let t = if len2 > 0.0 { ((ap[0] * ab[0] + ap[1] * ab[1]) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    let t = if len2 > 0.0 {
+        ((ap[0] * ab[0] + ap[1] * ab[1]) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let d = [ap[0] - ab[0] * t, ap[1] - ab[1] * t];
     (d[0] * d[0] + d[1] * d[1]).sqrt()
 }
@@ -211,19 +392,34 @@ fn atlas() -> (Vec<u8>, Vec<AtlasGlyph>) {
         // The inked box, in pixels from the pen on the baseline.
         let x0 = SIDE_BEARING + lo[0] * GRID - HALF_STROKE;
         let y0 = lo[1] * GRID - HALF_STROKE;
-        let (w, h) = ((hi[0] - lo[0]) * GRID + 2.0 * HALF_STROKE, (hi[1] - lo[1]) * GRID + 2.0 * HALF_STROKE);
+        let (w, h) = (
+            (hi[0] - lo[0]) * GRID + 2.0 * HALF_STROKE,
+            (hi[1] - lo[1]) * GRID + 2.0 * HALF_STROKE,
+        );
         let pad = PADDING as usize;
         let (cell_w, cell_h) = (w.ceil() as usize + 2 * pad, h.ceil() as usize + 2 * pad);
         if cell_x + cell_w > size {
             (cell_x, cell_y, row_height) = (0, cell_y + row_height, 0);
         }
-        let rect = [cell_x + pad, cell_y + pad, w.ceil() as usize, h.ceil() as usize];
+        let rect = [
+            cell_x + pad,
+            cell_y + pad,
+            w.ceil() as usize,
+            h.ceil() as usize,
+        ];
         for ty in cell_y..cell_y + cell_h {
             for tx in cell_x..cell_x + cell_w {
-                let p = [x0 + (tx as f32 - rect[0] as f32) + 0.5, y0 + (ty as f32 - rect[1] as f32) + 0.5];
+                let p = [
+                    x0 + (tx as f32 - rect[0] as f32) + 0.5,
+                    y0 + (ty as f32 - rect[1] as f32) + 0.5,
+                ];
                 let d = strokes
                     .iter()
-                    .flat_map(|s| s.windows(2).map(|w| (w[0], w[1])).chain(s.first().map(|&a| (a, a))))
+                    .flat_map(|s| {
+                        s.windows(2)
+                            .map(|w| (w[0], w[1]))
+                            .chain(s.first().map(|&a| (a, a)))
+                    })
                     .map(|(a, b)| {
                         let at = |q: [f32; 2]| [SIDE_BEARING + q[0] * GRID, q[1] * GRID];
                         segment_distance(p, at(a), at(b))
@@ -414,7 +610,13 @@ fn ui_trees() -> [TypeTree; 3] {
         .vector(1, "m_Children")
         .pptr(3, "data")
         .pptr(1, "m_Father");
-    for name in ["m_AnchorMin", "m_AnchorMax", "m_AnchoredPosition", "m_SizeDelta", "m_Pivot"] {
+    for name in [
+        "m_AnchorMin",
+        "m_AnchorMax",
+        "m_AnchoredPosition",
+        "m_SizeDelta",
+        "m_Pivot",
+    ] {
         rect.floats(1, "Vector2f", name, &["x", "y"]);
     }
     let mut canvas = Tree::default();
@@ -432,7 +634,13 @@ fn ui_trees() -> [TypeTree; 3] {
         .n(1, "float", "m_SortingBucketNormalizedSize", 4, 0)
         .n(1, "bool", "m_VertexColorAlwaysGammaSpace", 1, ALIGN_BYTES)
         .n(1, "int", "m_AdditionalShaderChannelsFlag", 4, 0)
-        .n(1, "bool", "m_UpdateRectTransformForStandalone", 1, ALIGN_BYTES)
+        .n(
+            1,
+            "bool",
+            "m_UpdateRectTransformForStandalone",
+            1,
+            ALIGN_BYTES,
+        )
         .n(1, "int", "m_SortingLayerID", 4, 0)
         .n(1, "SInt16", "m_SortingOrder", 2, 0)
         .n(1, "SInt8", "m_TargetDisplay", 1, ALIGN_BYTES);
@@ -475,7 +683,11 @@ fn rect_fields(
     children: &[i64],
     father: i64,
 ) -> Vec<(&'static str, Value)> {
-    let RectLayout { anchors, size_delta, pivot } = layout;
+    let RectLayout {
+        anchors,
+        size_delta,
+        pivot,
+    } = layout;
     // The anchored position is the pivot's offset from the anchors' reference point.
     let reference = |axis: usize| {
         let (lo, hi) = (anchors[axis], anchors[axis + 2]);
@@ -487,7 +699,10 @@ fn rect_fields(
         ("m_LocalRotation", super::yaw(0.0)),
         ("m_LocalPosition", v3(position)),
         ("m_LocalScale", v3([scale; 3])),
-        ("m_Children", Value::Array(children.iter().map(|c| pptr(0, *c)).collect())),
+        (
+            "m_Children",
+            Value::Array(children.iter().map(|c| pptr(0, *c)).collect()),
+        ),
         ("m_Father", pptr(0, father)),
         ("m_AnchorMin", vec2(anchors[0], anchors[1])),
         ("m_AnchorMax", vec2(anchors[2], anchors[3])),
@@ -550,7 +765,10 @@ fn ui_text_fields(
     vertical: i64,
 ) -> Vec<(&'static str, Value)> {
     let mut fields = text_fields(go, text, material, size, horizontal, vertical);
-    let raycast = [("m_RaycastTarget", Value::Bool(true)), ("m_Maskable", Value::Bool(true))];
+    let raycast = [
+        ("m_RaycastTarget", Value::Bool(true)),
+        ("m_Maskable", Value::Bool(true)),
+    ];
     fields.push(("m_Color", rgba([1.0; 4])));
     fields.extend(raycast);
     fields
@@ -558,7 +776,11 @@ fn ui_text_fields(
 
 /// A canvas on `go` in `render_mode` (0: screen-space overlay, 2: world space).
 fn canvas_fields(go: i64, render_mode: i64) -> Vec<(&'static str, Value)> {
-    vec![("m_GameObject", pptr(0, go)), ("m_Enabled", u(1)), ("m_RenderMode", Value::Int(render_mode))]
+    vec![
+        ("m_GameObject", pptr(0, go)),
+        ("m_Enabled", u(1)),
+        ("m_RenderMode", Value::Int(render_mode)),
+    ]
 }
 
 /// A font asset `name` drawn with `material` over the atlas: `glyphs` and their characters
@@ -573,8 +795,14 @@ fn font_fields(
 ) -> Vec<(&'static str, Value)> {
     let space = 1000;
     let glyph = |index: u32, metrics: [f32; 4], advance: f32, rect: [i64; 4]| {
-        let m = ["m_Width", "m_Height", "m_HorizontalBearingX", "m_HorizontalBearingY"];
-        let mut metric_fields: Vec<(&str, Value)> = m.iter().zip(metrics).map(|(n, x)| (*n, f(x))).collect();
+        let m = [
+            "m_Width",
+            "m_Height",
+            "m_HorizontalBearingX",
+            "m_HorizontalBearingY",
+        ];
+        let mut metric_fields: Vec<(&str, Value)> =
+            m.iter().zip(metrics).map(|(n, x)| (*n, f(x))).collect();
         metric_fields.push(("m_HorizontalAdvance", f(advance)));
         let r = ["m_X", "m_Y", "m_Width", "m_Height"];
         obj(
@@ -582,7 +810,16 @@ fn font_fields(
             vec![
                 ("m_Index", u(index.into())),
                 ("m_Metrics", obj("GlyphMetrics", metric_fields)),
-                ("m_GlyphRect", obj("GlyphRect", r.iter().zip(rect).map(|(n, x)| (*n, Value::Int(x))).collect())),
+                (
+                    "m_GlyphRect",
+                    obj(
+                        "GlyphRect",
+                        r.iter()
+                            .zip(rect)
+                            .map(|(n, x)| (*n, Value::Int(x)))
+                            .collect(),
+                    ),
+                ),
                 ("m_Scale", f(1.0)),
                 ("m_AtlasIndex", Value::Int(0)),
                 ("m_ClassDefinitionType", Value::Int(0)),
@@ -600,7 +837,10 @@ fn font_fields(
             ],
         )
     };
-    let mut glyph_table: Vec<Value> = glyphs.iter().map(|g| glyph(g.index, g.metrics, ADVANCE, g.rect)).collect();
+    let mut glyph_table: Vec<Value> = glyphs
+        .iter()
+        .map(|g| glyph(g.index, g.metrics, ADVANCE, g.rect))
+        .collect();
     glyph_table.push(glyph(space, [0.0; 4], SPACE_ADVANCE, [0; 4]));
     let mut characters = vec![character(' ', space)];
     for g in glyphs {
@@ -609,12 +849,25 @@ fn font_fields(
             characters.push(character(g.unicode.to_ascii_lowercase(), g.index));
         }
     }
-    let index_of = |c: char| glyphs.iter().find(|g| g.unicode == c).map_or(0, |g| g.index);
+    let index_of = |c: char| {
+        glyphs
+            .iter()
+            .find(|g| g.unicode == c)
+            .map_or(0, |g| g.index)
+    };
     let record = |index: u32, advance: f32| {
         let values = ["m_XPlacement", "m_YPlacement", "m_XAdvance", "m_YAdvance"];
-        let fields = values.iter().map(|n| (*n, f(if *n == "m_XAdvance" { advance } else { 0.0 })));
+        let fields = values
+            .iter()
+            .map(|n| (*n, f(if *n == "m_XAdvance" { advance } else { 0.0 })));
         let value = obj("TMP_GlyphValueRecord", fields.collect());
-        obj("TMP_GlyphAdjustmentRecord", vec![("m_GlyphIndex", u(index.into())), ("m_GlyphValueRecord", value)])
+        obj(
+            "TMP_GlyphAdjustmentRecord",
+            vec![
+                ("m_GlyphIndex", u(index.into())),
+                ("m_GlyphValueRecord", value),
+            ],
+        )
     };
     let pairs = kerning
         .iter()
@@ -661,8 +914,14 @@ fn font_fields(
         ("m_AtlasHeight", Value::Int(size)),
         ("m_AtlasPadding", Value::Int(PADDING as i64)),
         ("m_AtlasRenderMode", Value::Int(4165)),
-        ("m_FontFeatureTable.m_GlyphPairAdjustmentRecords", Value::Array(pairs)),
-        ("m_FallbackFontAssetTable", Value::Array(fallbacks.iter().map(|p| pptr(0, *p)).collect())),
+        (
+            "m_FontFeatureTable.m_GlyphPairAdjustmentRecords",
+            Value::Array(pairs),
+        ),
+        (
+            "m_FallbackFontAssetTable",
+            Value::Array(fallbacks.iter().map(|p| pptr(0, *p)).collect()),
+        ),
         ("normalStyle", f(0.0)),
         ("normalSpacingOffset", f(0.0)),
         ("boldStyle", f(0.75)),
@@ -718,7 +977,15 @@ fn text_material(
             slot.1 = c;
         }
     }
-    material_fields(name, 1001, keywords, 4, &[("_MainTex", ATLAS)], &all_floats, &all_colors)
+    material_fields(
+        name,
+        1001,
+        keywords,
+        4,
+        &[("_MainTex", ATLAS)],
+        &all_floats,
+        &all_colors,
+    )
 }
 
 /// A world of TextMeshPro texts (see the module docs).
@@ -733,16 +1000,39 @@ pub fn text_world_bundle() -> Vec<u8> {
         (class_id::MONO_BEHAVIOUR, text_tree(false)),
         (class_id::MONO_BEHAVIOUR, text_tree(true)),
     ]);
-    let mut w = Writer { trees, objects: Vec::new() };
+    let mut w = Writer {
+        trees,
+        objects: Vec::new(),
+    };
 
     // The floor (base, +1 Transform, +2 MeshFilter, +3 MeshRenderer, +4 BoxCollider).
     w.put(10, L_GO, &game_object("Floor", &[11, 12, 13, 14]));
     w.put(11, L_TR, &transform(10, [0.0; 3], 0.0, [1.0; 3], &[], 0));
-    w.put(12, L_MF, &obj("MeshFilter", vec![("m_GameObject", pptr(0, 10)), ("m_Mesh", pptr(0, 1300))]));
-    w.put_fields(13, L_MR, renderer_fields(10, 1200, RendererBase::LIGHTMAP_NONE, [1.0, 1.0, 0.0, 0.0]));
-    w.put(14, L_BOX_COL, &box_collider(10, true, [12.0, 0.1, 12.0], [0.0, -0.05, 0.0]));
+    w.put(
+        12,
+        L_MF,
+        &obj(
+            "MeshFilter",
+            vec![("m_GameObject", pptr(0, 10)), ("m_Mesh", pptr(0, 1300))],
+        ),
+    );
+    w.put_fields(
+        13,
+        L_MR,
+        renderer_fields(10, 1200, RendererBase::LIGHTMAP_NONE, [1.0, 1.0, 0.0, 0.0]),
+    );
+    w.put(
+        14,
+        L_BOX_COL,
+        &box_collider(10, true, [12.0, 0.1, 12.0], [0.0, -0.05, 0.0]),
+    );
     let (mut verts, mut idx) = (Vec::new(), Vec::new());
-    let corners = [[-6.0, 0.0, -6.0], [-6.0, 0.0, 6.0], [6.0, 0.0, 6.0], [6.0, 0.0, -6.0]];
+    let corners = [
+        [-6.0, 0.0, -6.0],
+        [-6.0, 0.0, 6.0],
+        [6.0, 0.0, 6.0],
+        [6.0, 0.0, -6.0],
+    ];
     push_quad([0.0, 1.0, 0.0], corners, &mut verts, &mut idx);
     w.put(1300, L_MESH, &lit_mesh("Floor", &verts, &idx, true));
 
@@ -751,15 +1041,35 @@ pub fn text_world_bundle() -> Vec<u8> {
         w.put_fields(id, L_SHADER, vec![("m_ParsedForm.m_Name", s(name))]);
     }
     let floor = [("_Glossiness", 0.2), ("_Metallic", 0.0)];
-    let floor = standard_material("Floor", &[], 4, &[], &floor, [0.3, 0.3, 0.33, 1.0], [0.0, 0.0, 0.0, 1.0]);
+    let floor = standard_material(
+        "Floor",
+        &[],
+        4,
+        &[],
+        &floor,
+        [0.3, 0.3, 0.33, 1.0],
+        [0.0, 0.0, 0.0, 1.0],
+    );
     w.put_fields(1200, L_MAT, floor);
     let (data, glyphs) = atlas();
     let size = TEXT_ATLAS_SIZE as i64;
     // Alpha8, linear, clamped, one mip.
-    let texture =
-        LitTexture { name: "Strokes SDF Atlas", size, format: 1, mips: 1, images: 1, color_space: 0, wrap: 1, data };
+    let texture = LitTexture {
+        name: "Strokes SDF Atlas",
+        size,
+        format: 1,
+        mips: 1,
+        images: 1,
+        color_space: 0,
+        wrap: 1,
+        data,
+    };
     w.put_fields(ATLAS, L_TEX, texture.fields());
-    w.put_fields(FACE_MATERIAL, L_MAT, text_material("Strokes SDF Material", &[], &[], &[]));
+    w.put_fields(
+        FACE_MATERIAL,
+        L_MAT,
+        text_material("Strokes SDF Material", &[], &[], &[]),
+    );
     let outline = text_material(
         "Strokes SDF - Outline",
         &["OUTLINE_ON", "UNDERLAY_ON"],
@@ -771,24 +1081,69 @@ pub fn text_world_bundle() -> Vec<u8> {
             ("_UnderlaySoftness", 0.3),
             ("_ScaleRatioC", 0.645_833_3),
         ],
-        &[("_OutlineColor", [0.15, 0.05, 0.35, 1.0]), ("_UnderlayColor", [0.0, 0.0, 0.0, 0.6])],
+        &[
+            ("_OutlineColor", [0.15, 0.05, 0.35, 1.0]),
+            ("_UnderlayColor", [0.0, 0.0, 0.0, 0.6]),
+        ],
     );
     w.put_fields(OUTLINE_MATERIAL, L_MAT, outline);
-    w.put_fields(DIGITS_MATERIAL, L_MAT, text_material("Strokes Digits SDF Material", &[], &[], &[]));
+    w.put_fields(
+        DIGITS_MATERIAL,
+        L_MAT,
+        text_material("Strokes Digits SDF Material", &[], &[], &[]),
+    );
     let in_fallback = |g: &&AtlasGlyph| DIGITS.iter().any(|(c, _)| *c == g.unicode);
     let letters: Vec<&AtlasGlyph> = glyphs.iter().filter(|g| !in_fallback(g)).collect();
     let digits: Vec<&AtlasGlyph> = glyphs.iter().filter(in_fallback).collect();
     let kerning = [('A', 'V', -4.0), ('V', 'A', -4.0)];
-    w.put_fields(FONT, T_FONT, font_fields("Strokes SDF", FACE_MATERIAL, &letters, &kerning, &[DIGITS_FONT]));
-    w.put_fields(DIGITS_FONT, T_FONT, font_fields("Strokes Digits SDF", DIGITS_MATERIAL, &digits, &[], &[]));
+    w.put_fields(
+        FONT,
+        T_FONT,
+        font_fields(
+            "Strokes SDF",
+            FACE_MATERIAL,
+            &letters,
+            &kerning,
+            &[DIGITS_FONT],
+        ),
+    );
+    w.put_fields(
+        DIGITS_FONT,
+        T_FONT,
+        font_fields("Strokes Digits SDF", DIGITS_MATERIAL, &digits, &[], &[]),
+    );
 
     // The sign: a 3D text (base, +1 RectTransform, +2 MeshFilter without a mesh, +3
     // MeshRenderer, +4 TextMeshPro).
     w.put(20, L_GO, &game_object("Sign", &[21, 22, 23, 24]));
-    let layout = RectLayout { anchors: [0.5; 4], size_delta: [3.0, 0.6], pivot: [0.5; 2] };
-    w.put_fields(21, T_RECT, rect_fields(20, TEXT_SIGN_POSITION, 1.0, layout, [0.0; 2], &[], 0));
-    w.put(22, L_MF, &obj("MeshFilter", vec![("m_GameObject", pptr(0, 20)), ("m_Mesh", pptr(0, 0))]));
-    w.put_fields(23, L_MR, renderer_fields(20, FACE_MATERIAL, RendererBase::LIGHTMAP_NONE, [1.0, 1.0, 0.0, 0.0]));
+    let layout = RectLayout {
+        anchors: [0.5; 4],
+        size_delta: [3.0, 0.6],
+        pivot: [0.5; 2],
+    };
+    w.put_fields(
+        21,
+        T_RECT,
+        rect_fields(20, TEXT_SIGN_POSITION, 1.0, layout, [0.0; 2], &[], 0),
+    );
+    w.put(
+        22,
+        L_MF,
+        &obj(
+            "MeshFilter",
+            vec![("m_GameObject", pptr(0, 20)), ("m_Mesh", pptr(0, 0))],
+        ),
+    );
+    w.put_fields(
+        23,
+        L_MR,
+        renderer_fields(
+            20,
+            FACE_MATERIAL,
+            RendererBase::LIGHTMAP_NONE,
+            [1.0, 1.0, 0.0, 0.0],
+        ),
+    );
     let mut sign = text_fields(20, TEXT_SIGN, FACE_MATERIAL, 2.5, CENTER, MIDDLE);
     let (yellow, orange) = ([1.0, 0.9, 0.2, 1.0], [1.0, 0.45, 0.1, 1.0]);
     sign.extend([
@@ -803,47 +1158,130 @@ pub fn text_world_bundle() -> Vec<u8> {
     // The world-space canvas (base, +1 RectTransform, +2 Canvas): 300 x 200 units of 1 cm.
     w.put(30, L_GO, &game_object("Canvas", &[31, 32]));
     let children = [41, 45, 49, 53];
-    let layout = RectLayout { anchors: [0.0; 4], size_delta: CANVAS_SIZE, pivot: [0.5; 2] };
-    w.put_fields(31, T_RECT, rect_fields(30, TEXT_CANVAS_POSITION, 0.01, layout, [0.0; 2], &children, 0));
+    let layout = RectLayout {
+        anchors: [0.0; 4],
+        size_delta: CANVAS_SIZE,
+        pivot: [0.5; 2],
+    };
+    w.put_fields(
+        31,
+        T_RECT,
+        rect_fields(
+            30,
+            TEXT_CANVAS_POSITION,
+            0.01,
+            layout,
+            [0.0; 2],
+            &children,
+            0,
+        ),
+    );
     w.put_fields(32, T_CANVAS, canvas_fields(30, 2));
     // Title: top centered, 280 x 60 hanging 10 below the canvas's top edge.
     w.put(40, L_GO, &game_object("Title", &[41, 42]));
-    let layout = RectLayout { anchors: [0.5, 1.0, 0.5, 1.0], size_delta: [280.0, 60.0], pivot: [0.5, 1.0] };
-    w.put_fields(41, T_RECT, rect_fields(40, [0.0, 90.0, 0.0], 1.0, layout, CANVAS_SIZE, &[], 31));
+    let layout = RectLayout {
+        anchors: [0.5, 1.0, 0.5, 1.0],
+        size_delta: [280.0, 60.0],
+        pivot: [0.5, 1.0],
+    };
+    w.put_fields(
+        41,
+        T_RECT,
+        rect_fields(40, [0.0, 90.0, 0.0], 1.0, layout, CANVAS_SIZE, &[], 31),
+    );
     let mut title = ui_text_fields(40, TEXT_TITLE, OUTLINE_MATERIAL, 30.0, CENTER, TOP);
     title.push(("m_fontStyle", Value::Int(1)));
     w.put_fields(42, T_UGUI, title);
     // Body: stretched over the canvas less 20 x 90, its center 25 below the canvas's.
     w.put(44, L_GO, &game_object("Body", &[45, 46]));
-    let layout = RectLayout { anchors: [0.0, 0.0, 1.0, 1.0], size_delta: [-20.0, -90.0], pivot: [0.5; 2] };
-    w.put_fields(45, T_RECT, rect_fields(44, [0.0, -25.0, 0.0], 1.0, layout, CANVAS_SIZE, &[], 31));
-    w.put_fields(46, T_UGUI, ui_text_fields(44, TEXT_BODY, FACE_MATERIAL, 16.0, LEFT, TOP));
+    let layout = RectLayout {
+        anchors: [0.0, 0.0, 1.0, 1.0],
+        size_delta: [-20.0, -90.0],
+        pivot: [0.5; 2],
+    };
+    w.put_fields(
+        45,
+        T_RECT,
+        rect_fields(44, [0.0, -25.0, 0.0], 1.0, layout, CANVAS_SIZE, &[], 31),
+    );
+    w.put_fields(
+        46,
+        T_UGUI,
+        ui_text_fields(44, TEXT_BODY, FACE_MATERIAL, 16.0, LEFT, TOP),
+    );
     // Footer: auto-sized into 280 x 16 at the bottom, faded by a canvas group.
     w.put(48, L_GO, &game_object("Footer", &[49, 50, 51]));
-    let layout = RectLayout { anchors: [0.5, 0.0, 0.5, 0.0], size_delta: [280.0, 16.0], pivot: [0.5, 0.0] };
-    w.put_fields(49, T_RECT, rect_fields(48, [0.0, -94.0, 0.0], 1.0, layout, CANVAS_SIZE, &[], 31));
+    let layout = RectLayout {
+        anchors: [0.5, 0.0, 0.5, 0.0],
+        size_delta: [280.0, 16.0],
+        pivot: [0.5, 0.0],
+    };
+    w.put_fields(
+        49,
+        T_RECT,
+        rect_fields(48, [0.0, -94.0, 0.0], 1.0, layout, CANVAS_SIZE, &[], 31),
+    );
     let mut footer = ui_text_fields(48, TEXT_FOOTER, FACE_MATERIAL, 36.0, CENTER, MIDDLE);
-    footer.extend([("m_enableAutoSizing", Value::Bool(true)), ("m_fontSizeMin", f(4.0))]);
+    footer.extend([
+        ("m_enableAutoSizing", Value::Bool(true)),
+        ("m_fontSizeMin", f(4.0)),
+    ]);
     w.put_fields(50, T_UGUI, footer);
-    w.put_fields(51, T_GROUP, vec![("m_GameObject", pptr(0, 48)), ("m_Enabled", u(1)), ("m_Alpha", f(0.5))]);
+    w.put_fields(
+        51,
+        T_GROUP,
+        vec![
+            ("m_GameObject", pptr(0, 48)),
+            ("m_Enabled", u(1)),
+            ("m_Alpha", f(0.5)),
+        ],
+    );
     // Hidden: its component disabled.
     w.put(52, L_GO, &game_object("Hidden", &[53, 54]));
-    let layout = RectLayout { anchors: [0.5; 4], size_delta: [100.0, 30.0], pivot: [0.5; 2] };
-    w.put_fields(53, T_RECT, rect_fields(52, [0.0; 3], 1.0, layout, CANVAS_SIZE, &[], 31));
+    let layout = RectLayout {
+        anchors: [0.5; 4],
+        size_delta: [100.0, 30.0],
+        pivot: [0.5; 2],
+    };
+    w.put_fields(
+        53,
+        T_RECT,
+        rect_fields(52, [0.0; 3], 1.0, layout, CANVAS_SIZE, &[], 31),
+    );
     let mut hidden = ui_text_fields(52, "HIDDEN", FACE_MATERIAL, 24.0, CENTER, MIDDLE);
     hidden[1].1 = u(0);
     w.put_fields(54, T_UGUI, hidden);
     // HUD: on a screen-space overlay canvas.
     w.put(56, L_GO, &game_object("HUD", &[57, 58, 59]));
-    let layout = RectLayout { anchors: [0.0; 4], size_delta: [1920.0, 1080.0], pivot: [0.5; 2] };
-    w.put_fields(57, T_RECT, rect_fields(56, [0.0; 3], 1.0, layout, [0.0; 2], &[], 0));
+    let layout = RectLayout {
+        anchors: [0.0; 4],
+        size_delta: [1920.0, 1080.0],
+        pivot: [0.5; 2],
+    };
+    w.put_fields(
+        57,
+        T_RECT,
+        rect_fields(56, [0.0; 3], 1.0, layout, [0.0; 2], &[], 0),
+    );
     w.put_fields(58, T_CANVAS, canvas_fields(56, 0));
-    w.put_fields(59, T_UGUI, ui_text_fields(56, "HUD", FACE_MATERIAL, 36.0, LEFT, TOP));
+    w.put_fields(
+        59,
+        T_UGUI,
+        ui_text_fields(56, "HUD", FACE_MATERIAL, 36.0, LEFT, TOP),
+    );
 
     // A realtime sun (base, +1 Transform, +2 Light) and a flat ambient probe.
     w.put(60, L_GO, &game_object("Directional Light", &[61, 62]));
-    w.put(61, L_TR, &transform_q(60, [0.0, 3.0, 0.0], euler([50.0, -30.0, 0.0])));
-    w.put_fields(62, L_LIGHT, light_fields(60, 1, [1.0, 0.95, 0.9], 1.0, 10.0, 4));
+    w.put(
+        61,
+        L_TR,
+        &transform_q(60, [0.0, 3.0, 0.0], euler([50.0, -30.0, 0.0])),
+    );
+    w.put_fields(
+        62,
+        L_LIGHT,
+        light_fields(60, 1, [1.0, 0.95, 0.9], 1.0, 10.0, 4),
+    );
     w.put_fields(
         2001,
         L_RENDER_SETTINGS,
@@ -865,7 +1303,9 @@ pub fn text_world_bundle() -> Vec<u8> {
     w.put(90, L_GO, &game_object("VRCWorld", &[91, 92]));
     w.put(91, L_TR, &transform(90, [0.0; 3], 0.0, [1.0; 3], &[], 0));
     let m = crate::LayerCollisionMatrix::vrchat_fallback();
-    let layers = (0..32 * 32).map(|i| Value::Bool(m.collides(i / 32, i % 32))).collect();
+    let layers = (0..32 * 32)
+        .map(|i| Value::Bool(m.collides(i / 32, i % 32)))
+        .collect();
     w.put_fields(
         92,
         L_DESC,
@@ -893,34 +1333,77 @@ mod tests {
         let b = LoadedBundle::from_bytes(text_world_bundle(), &LoadOptions::default()).unwrap();
         let scene = Scene::build(&b).unwrap();
         let texts = read_texts(&b, &scene);
-        let names: Vec<(&str, bool)> = texts.iter().map(|t| (scene.nodes[t.node].name.as_str(), t.drawn())).collect();
+        let names: Vec<(&str, bool)> = texts
+            .iter()
+            .map(|t| (scene.nodes[t.node].name.as_str(), t.drawn()))
+            .collect();
         assert_eq!(names, TEXT_NAMES);
         let [sign, title, body, footer] = [0, 1, 2, 3].map(|k| &texts[k]);
-        assert_eq!((sign.text.text.as_str(), sign.text.ui, sign.text.orthographic), (TEXT_SIGN, false, false));
+        assert_eq!(
+            (
+                sign.text.text.as_str(),
+                sign.text.ui,
+                sign.text.orthographic
+            ),
+            (TEXT_SIGN, false, false)
+        );
         assert!(sign.renderer.as_ref().is_some_and(|r| r.enabled) && sign.canvas.is_none());
         assert_eq!(sign.rect, [-1.5, -0.3, 3.0, 0.6]);
         assert_eq!(sign.text.gradient.map(|g| g[0]), Some([1.0, 0.9, 0.2, 1.0]));
         let alignment = (title.text.horizontal, title.text.vertical);
-        assert_eq!((title.text.style, alignment), (1, (HorizontalAlignment::Center, VerticalAlignment::Top)));
+        assert_eq!(
+            (title.text.style, alignment),
+            (1, (HorizontalAlignment::Center, VerticalAlignment::Top))
+        );
         assert_eq!(title.rect, [-140.0, -60.0, 280.0, 60.0]);
-        assert_eq!(body.rect, [-140.0, -55.0, 280.0, 110.0], "stretched over the canvas");
-        assert_eq!((body.text.ui, body.text.orthographic, body.text.color), (true, true, [255; 4]));
+        assert_eq!(
+            body.rect,
+            [-140.0, -55.0, 280.0, 110.0],
+            "stretched over the canvas"
+        );
+        assert_eq!(
+            (body.text.ui, body.text.orthographic, body.text.color),
+            (true, true, [255; 4])
+        );
         let canvas = body.canvas.expect("on the canvas");
-        assert_eq!((canvas.render_mode, canvas.enabled, canvas.alpha), (2, true, 1.0));
-        assert_eq!((footer.text.auto_size, footer.canvas.map(|c| c.alpha)), (Some([4.0, 72.0]), Some(0.5)));
+        assert_eq!(
+            (canvas.render_mode, canvas.enabled, canvas.alpha),
+            (2, true, 1.0)
+        );
+        assert_eq!(
+            (footer.text.auto_size, footer.canvas.map(|c| c.alpha)),
+            (Some([4.0, 72.0]), Some(0.5))
+        );
         assert!(!texts[4].text.enabled && texts[5].canvas.is_some_and(|c| c.render_mode == 0));
 
-        let font = read_font_asset(&b, b.resolve(sign.object.file, sign.text.font).unwrap()).unwrap();
-        assert_eq!((font.name.as_str(), font.face.point_size, font.atlas_size), ("Strokes SDF", 48.0, [512.0; 2]));
+        let font =
+            read_font_asset(&b, b.resolve(sign.object.file, sign.text.font).unwrap()).unwrap();
+        assert_eq!(
+            (font.name.as_str(), font.face.point_size, font.atlas_size),
+            ("Strokes SDF", 48.0, [512.0; 2])
+        );
         assert_eq!(font.fallbacks.len(), 1);
-        let (a, glyph) = font.character(u32::from('a')).expect("lower case maps to the capital");
-        assert_eq!(Some(a.glyph), font.character(u32::from('A')).map(|c| c.0.glyph));
+        let (a, glyph) = font
+            .character(u32::from('a'))
+            .expect("lower case maps to the capital");
+        assert_eq!(
+            Some(a.glyph),
+            font.character(u32::from('A')).map(|c| c.0.glyph)
+        );
         // 'A' spans the whole grid: 4 x 6 steps of 6 pixels and the stroke.
-        assert_eq!((glyph.width, glyph.height, glyph.bearing_x, glyph.bearing_y), (29.0, 41.0, 2.5, 38.5));
+        assert_eq!(
+            (glyph.width, glyph.height, glyph.bearing_x, glyph.bearing_y),
+            (29.0, 41.0, 2.5, 38.5)
+        );
         assert_eq!(glyph.advance, ADVANCE);
         let v = font.character(u32::from('V')).unwrap().0.glyph;
-        assert_eq!(font.kerning.get(&(a.glyph, v)).map(|k| k.first.x_advance), Some(-4.0));
-        assert!(font.character(u32::from('5')).is_none() && font.character(u32::from(' ')).is_some());
+        assert_eq!(
+            font.kerning.get(&(a.glyph, v)).map(|k| k.first.x_advance),
+            Some(-4.0)
+        );
+        assert!(
+            font.character(u32::from('5')).is_none() && font.character(u32::from(' ')).is_some()
+        );
         let digits = read_font_asset(&b, b.resolve(0, font.fallbacks[0]).unwrap()).unwrap();
         assert!(digits.character(u32::from('5')).is_some() && digits.character(0x25A1).is_some());
     }
@@ -933,7 +1416,12 @@ mod tests {
         // 'I' has a stem in the middle of its rect: 0.75 on its center line, 0.5 on its edge
         // (2.5 pixels out), falling by 0.1 a pixel to 0 at 7.5 pixels.
         let [x, y, w, h] = i.rect;
-        assert_eq!([0, 2, 5, 8].map(|dx| at(x + w / 2 + dx, y + h / 2)), [191, 140, 64, 0]);
-        assert!(glyphs.iter().all(|g| g.rect[0] + g.rect[2] + 5 <= 512 && g.rect[1] + g.rect[3] + 5 <= 512));
+        assert_eq!(
+            [0, 2, 5, 8].map(|dx| at(x + w / 2 + dx, y + h / 2)),
+            [191, 140, 64, 0]
+        );
+        assert!(glyphs
+            .iter()
+            .all(|g| g.rect[0] + g.rect[2] + 5 <= 512 && g.rect[1] + g.rect[3] + 5 <= 512));
     }
 }

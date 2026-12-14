@@ -51,7 +51,12 @@ pub(super) fn trees() -> (Vec<(i32, crate::typetree::TypeTree)>, usize) {
         .n(1, "bool", "m_DrawTreesAndFoliage", 1, ALIGN_BYTES)
         .pptr(1, "m_MaterialTemplate")
         .n(1, "UInt16", "m_LightmapIndex", 2, ALIGN_BYTES)
-        .floats(1, "Vector4f", "m_LightmapTilingOffset", &["x", "y", "z", "w"])
+        .floats(
+            1,
+            "Vector4f",
+            "m_LightmapTilingOffset",
+            &["x", "y", "z", "w"],
+        )
         .n(1, "float", "m_DetailObjectDistance", 4, 0);
     let mut data = Tree::default();
     data.n(0, "TerrainData", "Base", -1, 0)
@@ -180,11 +185,19 @@ pub(super) fn detail_database(
             }
             patches.push(obj(
                 "DetailPatch",
-                vec![("layerIndices", Value::Bytes(layers)), ("coverage", Value::Bytes(values))],
+                vec![
+                    ("layerIndices", Value::Bytes(layers)),
+                    ("coverage", Value::Bytes(values)),
+                ],
             ));
         }
     }
-    let color = |[r, g, b]: [f32; 3]| obj("ColorRGBA", vec![("r", f(r)), ("g", f(g)), ("b", f(b)), ("a", f(1.0))]);
+    let color = |[r, g, b]: [f32; 3]| {
+        obj(
+            "ColorRGBA",
+            vec![("r", f(r)), ("g", f(g)), ("b", f(b)), ("a", f(1.0))],
+        )
+    };
     let prototypes = prototypes
         .into_iter()
         .map(|d| {
@@ -265,10 +278,17 @@ pub fn terrain_bundle() -> Vec<u8> {
 pub fn terrain_bundle_with_detail_distance(detail_distance: f32) -> Vec<u8> {
     let (trees, base) = trees();
     let (terrain_ty, data_ty, layer_ty) = (base, base + 1, base + 2);
-    let mut w = Writer { trees, objects: Vec::new() };
+    let mut w = Writer {
+        trees,
+        objects: Vec::new(),
+    };
 
     w.put(10, super::GO, &game_object("Terrain", &[11, 12]));
-    w.put(11, super::TR, &transform(10, TERRAIN_ORIGIN, 0.0, [1.0; 3], &[], 0));
+    w.put(
+        11,
+        super::TR,
+        &transform(10, TERRAIN_ORIGIN, 0.0, [1.0; 3], &[], 0),
+    );
     w.put(
         12,
         terrain_ty,
@@ -284,7 +304,10 @@ pub fn terrain_bundle_with_detail_distance(detail_distance: f32) -> Vec<u8> {
                 ("m_LightmapIndex", Value::UInt(0xFFFF)),
                 (
                     "m_LightmapTilingOffset",
-                    obj("Vector4f", vec![("x", f(1.0)), ("y", f(1.0)), ("z", f(0.0)), ("w", f(0.0))]),
+                    obj(
+                        "Vector4f",
+                        vec![("x", f(1.0)), ("y", f(1.0)), ("z", f(0.0)), ("w", f(0.0))],
+                    ),
                 ),
                 ("m_DetailObjectDistance", f(detail_distance)),
             ],
@@ -317,7 +340,13 @@ pub fn terrain_bundle_with_detail_distance(detail_distance: f32) -> Vec<u8> {
         vec![grass],
         TERRAIN_DETAIL_RESOLUTION,
         8,
-        |_, x, _| if x < TERRAIN_GRASS_COLUMNS { TERRAIN_GRASS_PER_CELL } else { 0 },
+        |_, x, _| {
+            if x < TERRAIN_GRASS_COLUMNS {
+                TERRAIN_GRASS_PER_CELL
+            } else {
+                0
+            }
+        },
         (Vec::new(), Vec::new()),
     );
     let heightmap = obj(
@@ -326,7 +355,13 @@ pub fn terrain_bundle_with_detail_distance(detail_distance: f32) -> Vec<u8> {
             ("m_Heights", Value::Array(heights)),
             ("m_Holes", Value::Bytes(Vec::new())),
             ("m_Resolution", Value::Int(res as i64)),
-            ("m_Scale", obj("Vector3f", vec![("x", f(sx / cells)), ("y", f(sy)), ("z", f(sz / cells))])),
+            (
+                "m_Scale",
+                obj(
+                    "Vector3f",
+                    vec![("x", f(sx / cells)), ("y", f(sy)), ("z", f(sz / cells))],
+                ),
+            ),
         ],
     );
     w.put(
@@ -341,9 +376,15 @@ pub fn terrain_bundle_with_detail_distance(detail_distance: f32) -> Vec<u8> {
                     obj(
                         "SplatDatabase",
                         vec![
-                            ("m_TerrainLayers", Value::Array(vec![pptr(0, 30), pptr(0, 31)])),
+                            (
+                                "m_TerrainLayers",
+                                Value::Array(vec![pptr(0, 30), pptr(0, 31)]),
+                            ),
                             ("m_AlphaTextures", Value::Array(vec![pptr(0, 40)])),
-                            ("m_AlphamapResolution", Value::Int(TERRAIN_ALPHAMAP_RESOLUTION.into())),
+                            (
+                                "m_AlphamapResolution",
+                                Value::Int(TERRAIN_ALPHAMAP_RESOLUTION.into()),
+                            ),
                             ("m_BaseMapResolution", Value::Int(64)),
                         ],
                     ),
@@ -354,7 +395,10 @@ pub fn terrain_bundle_with_detail_distance(detail_distance: f32) -> Vec<u8> {
         ),
     );
 
-    for (k, (id, tex, name)) in [(30, 50, "Grass"), (31, 51, "Rock")].into_iter().enumerate() {
+    for (k, (id, tex, name)) in [(30, 50, "Grass"), (31, 51, "Rock")]
+        .into_iter()
+        .enumerate()
+    {
         w.put(
             id,
             layer_ty,
@@ -367,7 +411,13 @@ pub fn terrain_bundle_with_detail_distance(detail_distance: f32) -> Vec<u8> {
                     ("m_MaskMapTexture", pptr(0, 0)),
                     ("m_TileSize", vec2(4.0, 4.0)),
                     ("m_TileOffset", vec2(0.0, 0.0)),
-                    ("m_Specular", obj("ColorRGBA", vec![("r", f(0.0)), ("g", f(0.0)), ("b", f(0.0)), ("a", f(0.0))])),
+                    (
+                        "m_Specular",
+                        obj(
+                            "ColorRGBA",
+                            vec![("r", f(0.0)), ("g", f(0.0)), ("b", f(0.0)), ("a", f(0.0))],
+                        ),
+                    ),
                     ("m_Metallic", f(0.0)),
                     ("m_Smoothness", f(0.1)),
                     ("m_NormalScale", f(1.0)),
@@ -384,7 +434,12 @@ pub fn terrain_bundle_with_detail_distance(detail_distance: f32) -> Vec<u8> {
         for x in 0..a {
             let u = (x as f32 + 0.5) / a as f32;
             let w1 = terrain_layer1_weight(u);
-            control.extend_from_slice(&[((1.0 - w1) * 255.0).round() as u8, (w1 * 255.0).round() as u8, 0, 0]);
+            control.extend_from_slice(&[
+                ((1.0 - w1) * 255.0).round() as u8,
+                (w1 * 255.0).round() as u8,
+                0,
+                0,
+            ]);
         }
     }
     w.put(40, TEX, &texture("SplatAlpha 0", a, a, control));
@@ -393,7 +448,9 @@ pub fn terrain_bundle_with_detail_distance(detail_distance: f32) -> Vec<u8> {
     for y in 0..16 {
         for x in 0..16 {
             let half = 2.5 * (1.0 - y as f32 / 16.0);
-            let inside = [2.5f32, 7.5, 12.5].iter().any(|c| (x as f32 + 0.5 - c).abs() < half);
+            let inside = [2.5f32, 7.5, 12.5]
+                .iter()
+                .any(|c| (x as f32 + 0.5 - c).abs() < half);
             blades.extend_from_slice(&[90, 170, 60, if inside { 255 } else { 0 }]);
         }
     }
@@ -419,13 +476,19 @@ mod tests {
         assert_eq!(d.resolution(), TERRAIN_DETAIL_RESOLUTION);
         for z in 0..TERRAIN_DETAIL_RESOLUTION {
             for x in 0..TERRAIN_DETAIL_RESOLUTION {
-                let expected = if x < TERRAIN_GRASS_COLUMNS { TERRAIN_GRASS_PER_CELL } else { 0 };
+                let expected = if x < TERRAIN_GRASS_COLUMNS {
+                    TERRAIN_GRASS_PER_CELL
+                } else {
+                    0
+                };
                 assert_eq!(d.value(0, x, z), expected, "cell ({x}, {z})");
             }
         }
         let grass = &d.prototypes[0];
         assert!(!grass.use_mesh && grass.render_mode == DetailRenderMode::Grass);
-        let texture = bundle.texture2d(bundle.resolve(data_ref.file, grass.texture).unwrap()).unwrap();
+        let texture = bundle
+            .texture2d(bundle.resolve(data_ref.file, grass.texture).unwrap())
+            .unwrap();
         assert_eq!((texture.width, texture.height), (16, 16));
     }
 }

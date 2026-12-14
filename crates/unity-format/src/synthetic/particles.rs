@@ -47,9 +47,10 @@
 use std::f32::consts::TAU;
 
 use super::{
-    box_collider, euler, f, game_object, light_fields, lit_mesh, lit_trees, material_fields, obj, pptr, push_quad,
-    renderer_fields, rgba, s, sh_uniform, standard_material, transform, transform_q, u, v3, vec4, LitTexture, Tree,
-    Writer, L_BOX_COL, L_DESC, L_GO, L_LIGHT, L_MAT, L_MESH, L_MF, L_MR, L_RENDER_SETTINGS, L_SHADER, L_TEX, L_TR,
+    box_collider, euler, f, game_object, light_fields, lit_mesh, lit_trees, material_fields, obj,
+    pptr, push_quad, renderer_fields, rgba, s, sh_uniform, standard_material, transform,
+    transform_q, u, v3, vec4, LitTexture, Tree, Writer, L_BOX_COL, L_DESC, L_GO, L_LIGHT, L_MAT,
+    L_MESH, L_MF, L_MR, L_RENDER_SETTINGS, L_SHADER, L_TEX, L_TR,
 };
 use crate::classes::RendererBase;
 use crate::lines::CLASS_LINE_RENDERER;
@@ -68,7 +69,8 @@ pub const PARTICLE_CUBES_POSITION: [f32; 3] = [2.5, 0.0, 1.0];
 /// Position of the "Rockets" particle system and of its sub-emitters "Sparks" and "Trail".
 pub const PARTICLE_ROCKETS_POSITION: [f32; 3] = [0.0, 0.0, 4.0];
 /// GameObject names of the six particle systems, in file order.
-pub const PARTICLE_SYSTEM_NAMES: [&str; 6] = ["Fountain", "Fire", "Cubes", "Rockets", "Sparks", "Trail"];
+pub const PARTICLE_SYSTEM_NAMES: [&str; 6] =
+    ["Fountain", "Fire", "Cubes", "Rockets", "Sparks", "Trail"];
 /// `maxNumParticles` of the six systems, in file order.
 pub const PARTICLE_MAX_PARTICLES: [i64; 6] = [200, 100, 64, 4, 240, 120];
 /// GameObject names of the four line renderers, in file order.
@@ -359,11 +361,17 @@ fn line_fields(
         ("m_LightProbeUsage", u(0)),
         ("m_RenderingLayerMask", u(1)),
         ("m_LightmapIndex", u(RendererBase::LIGHTMAP_NONE.into())),
-        ("m_LightmapIndexDynamic", u(RendererBase::LIGHTMAP_NONE.into())),
+        (
+            "m_LightmapIndexDynamic",
+            u(RendererBase::LIGHTMAP_NONE.into()),
+        ),
         ("m_LightmapTilingOffset", vec4([1.0, 1.0, 0.0, 0.0])),
         ("m_LightmapTilingOffsetDynamic", vec4([1.0, 1.0, 0.0, 0.0])),
         ("m_Materials", Value::Array(vec![material])),
-        ("m_Positions", Value::Array(points.iter().map(|&p| v3(p)).collect())),
+        (
+            "m_Positions",
+            Value::Array(points.iter().map(|&p| v3(p)).collect()),
+        ),
         ("m_Parameters.widthMultiplier", f(width.0)),
         ("m_Parameters.widthCurve", keys(width.1)),
         ("m_Parameters.colorGradient", colors),
@@ -371,7 +379,10 @@ fn line_fields(
         ("m_Parameters.textureMode", Value::Int(texture_mode)),
         (
             "m_Parameters.textureScale",
-            obj("Vector2f", vec![("x", f(texture_scale[0])), ("y", f(texture_scale[1]))]),
+            obj(
+                "Vector2f",
+                vec![("x", f(texture_scale[0])), ("y", f(texture_scale[1]))],
+            ),
         ),
         ("m_Parameters.shadowBias", f(0.5)),
         ("m_UseWorldSpace", Value::Bool(world)),
@@ -385,8 +396,14 @@ fn keys(points: &[(f32, f32)]) -> Value {
     let slope = |a: (f32, f32), b: (f32, f32)| (b.1 - a.1) / (b.0 - a.0);
     let keys = (0..points.len())
         .map(|i| {
-            let in_slope = if i > 0 { slope(points[i - 1], points[i]) } else { 0.0 };
-            let out_slope = points.get(i + 1).map_or(0.0, |&next| slope(points[i], next));
+            let in_slope = if i > 0 {
+                slope(points[i - 1], points[i])
+            } else {
+                0.0
+            };
+            let out_slope = points
+                .get(i + 1)
+                .map_or(0.0, |&next| slope(points[i], next));
             obj(
                 "Keyframe",
                 vec![
@@ -444,18 +461,34 @@ fn gradient(colors: &[(f32, [f32; 3])], alphas: &[(f32, f32)]) -> Value {
     let mut fields: Vec<(String, Value)> = (0..8)
         .map(|i| {
             let [r, g, b] = colors.get(i).map_or([0.0; 3], |c| c.1);
-            (format!("key{i}"), rgba([r, g, b, alphas.get(i).map_or(0.0, |a| a.1)]))
+            (
+                format!("key{i}"),
+                rgba([r, g, b, alphas.get(i).map_or(0.0, |a| a.1)]),
+            )
         })
         .collect();
-    fields.extend((0..8).map(|i| (format!("ctime{i}"), colors.get(i).map_or(u(0), |c| time(c.0)))));
-    fields.extend((0..8).map(|i| (format!("atime{i}"), alphas.get(i).map_or(u(0), |a| time(a.0)))));
+    fields.extend((0..8).map(|i| {
+        (
+            format!("ctime{i}"),
+            colors.get(i).map_or(u(0), |c| time(c.0)),
+        )
+    }));
+    fields.extend((0..8).map(|i| {
+        (
+            format!("atime{i}"),
+            alphas.get(i).map_or(u(0), |a| time(a.0)),
+        )
+    }));
     fields.extend([
         ("m_Mode".to_owned(), u(0)),
         ("m_ColorSpace".to_owned(), Value::Int(0)),
         ("m_NumColorKeys".to_owned(), u(colors.len() as u64)),
         ("m_NumAlphaKeys".to_owned(), u(alphas.len() as u64)),
     ]);
-    Value::Object(Object { type_name: "Gradient".into(), fields })
+    Value::Object(Object {
+        type_name: "Gradient".into(),
+        fields,
+    })
 }
 
 /// A `MinMaxGradient` that is `c` everywhere.
@@ -534,14 +567,25 @@ fn over_life_color(g: Value) -> Value {
 fn multi_mode(value: f32) -> Value {
     obj(
         "MultiModeParameter",
-        vec![("value", f(value)), ("mode", Value::Int(0)), ("spread", f(0.0)), ("speed", constant(1.0))],
+        vec![
+            ("value", f(value)),
+            ("mode", Value::Int(0)),
+            ("spread", f(0.0)),
+            ("speed", constant(1.0)),
+        ],
     )
 }
 
 /// The fields every system shares: looping for `duration` seconds from load, world space,
 /// local scaling, the fixed `seed`, `max` particles, and a `shape` (type, radius and cone angle)
 /// at unit scale.
-fn system_fields(go: i64, duration: f32, seed: i64, max: i64, shape: (i64, f32, f32)) -> Vec<(&'static str, Value)> {
+fn system_fields(
+    go: i64,
+    duration: f32,
+    seed: i64,
+    max: i64,
+    shape: (i64, f32, f32),
+) -> Vec<(&'static str, Value)> {
     let (shape_type, radius, angle) = shape;
     vec![
         ("m_GameObject", pptr(0, go)),
@@ -572,13 +616,22 @@ fn system_fields(go: i64, duration: f32, seed: i64, max: i64, shape: (i64, f32, 
 
 /// Renderer fields: material `material`, `m_RenderMode` `mode`, `m_SortMode` `sort`, mesh
 /// `mesh` (0 for none); no lightmap, probes off (Unity's defaults for a particle renderer).
-fn particle_renderer(go: i64, material: i64, mode: u64, sort: u64, mesh: i64) -> Vec<(&'static str, Value)> {
+fn particle_renderer(
+    go: i64,
+    material: i64,
+    mode: u64,
+    sort: u64,
+    mesh: i64,
+) -> Vec<(&'static str, Value)> {
     vec![
         ("m_GameObject", pptr(0, go)),
         ("m_Enabled", Value::Bool(true)),
         ("m_RenderingLayerMask", u(1)),
         ("m_LightmapIndex", u(RendererBase::LIGHTMAP_NONE.into())),
-        ("m_LightmapIndexDynamic", u(RendererBase::LIGHTMAP_NONE.into())),
+        (
+            "m_LightmapIndexDynamic",
+            u(RendererBase::LIGHTMAP_NONE.into()),
+        ),
         ("m_LightmapTilingOffset", vec4([1.0, 1.0, 0.0, 0.0])),
         ("m_LightmapTilingOffsetDynamic", vec4([1.0, 1.0, 0.0, 0.0])),
         ("m_Materials", Value::Array(vec![pptr(0, material)])),
@@ -596,7 +649,12 @@ fn particle_renderer(go: i64, material: i64, mode: u64, sort: u64, mesh: i64) ->
 /// is `texel(u, v)` at its centre.
 fn image(size: usize, texel: impl Fn(f32, f32) -> [u8; 4]) -> Vec<u8> {
     (0..size * size)
-        .flat_map(|k| texel(((k % size) as f32 + 0.5) / size as f32, ((k / size) as f32 + 0.5) / size as f32))
+        .flat_map(|k| {
+            texel(
+                ((k % size) as f32 + 0.5) / size as f32,
+                ((k / size) as f32 + 0.5) / size as f32,
+            )
+        })
         .collect()
 }
 
@@ -611,12 +669,30 @@ fn cube_mesh() -> Value {
     let (mut verts, mut idx) = (Vec::new(), Vec::new());
     let ([x0, y0, z0], [x1, y1, z1]) = ([-0.5; 3], [0.5; 3]);
     let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
-        ([1.0, 0.0, 0.0], [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]]),
-        ([-1.0, 0.0, 0.0], [[x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [x0, y0, z0]]),
-        ([0.0, 1.0, 0.0], [[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]]),
-        ([0.0, -1.0, 0.0], [[x0, y0, z1], [x0, y0, z0], [x1, y0, z0], [x1, y0, z1]]),
-        ([0.0, 0.0, 1.0], [[x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [x0, y0, z1]]),
-        ([0.0, 0.0, -1.0], [[x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]]),
+        (
+            [1.0, 0.0, 0.0],
+            [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]],
+        ),
+        (
+            [-1.0, 0.0, 0.0],
+            [[x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [x0, y0, z0]],
+        ),
+        (
+            [0.0, 1.0, 0.0],
+            [[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]],
+        ),
+        (
+            [0.0, -1.0, 0.0],
+            [[x0, y0, z1], [x0, y0, z0], [x1, y0, z0], [x1, y0, z1]],
+        ),
+        (
+            [0.0, 0.0, 1.0],
+            [[x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [x0, y0, z1]],
+        ),
+        (
+            [0.0, 0.0, -1.0],
+            [[x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]],
+        ),
     ];
     for (n, c) in faces {
         push_quad(n, c, &mut verts, &mut idx);
@@ -632,76 +708,186 @@ pub fn particle_world_bundle() -> Vec<u8> {
         (CLASS_PARTICLE_SYSTEM_RENDERER, renderer_tree()),
         (CLASS_LINE_RENDERER, line_tree()),
     ]);
-    let mut w = Writer { trees, objects: Vec::new() };
+    let mut w = Writer {
+        trees,
+        objects: Vec::new(),
+    };
 
     // The floor (base, +1 Transform, +2 MeshFilter, +3 MeshRenderer, +4 BoxCollider).
     w.put(10, L_GO, &game_object("Floor", &[11, 12, 13, 14]));
     w.put(11, L_TR, &transform(10, [0.0; 3], 0.0, [1.0; 3], &[], 0));
-    w.put(12, L_MF, &obj("MeshFilter", vec![("m_GameObject", pptr(0, 10)), ("m_Mesh", pptr(0, 1300))]));
-    w.put_fields(13, L_MR, renderer_fields(10, 1200, RendererBase::LIGHTMAP_NONE, [1.0, 1.0, 0.0, 0.0]));
-    w.put(14, L_BOX_COL, &box_collider(10, true, [12.0, 0.1, 12.0], [0.0, -0.05, 0.0]));
+    w.put(
+        12,
+        L_MF,
+        &obj(
+            "MeshFilter",
+            vec![("m_GameObject", pptr(0, 10)), ("m_Mesh", pptr(0, 1300))],
+        ),
+    );
+    w.put_fields(
+        13,
+        L_MR,
+        renderer_fields(10, 1200, RendererBase::LIGHTMAP_NONE, [1.0, 1.0, 0.0, 0.0]),
+    );
+    w.put(
+        14,
+        L_BOX_COL,
+        &box_collider(10, true, [12.0, 0.1, 12.0], [0.0, -0.05, 0.0]),
+    );
     let (mut verts, mut idx) = (Vec::new(), Vec::new());
-    let corners = [[-6.0, 0.0, -6.0], [-6.0, 0.0, 6.0], [6.0, 0.0, 6.0], [6.0, 0.0, -6.0]];
+    let corners = [
+        [-6.0, 0.0, -6.0],
+        [-6.0, 0.0, 6.0],
+        [6.0, 0.0, 6.0],
+        [6.0, 0.0, -6.0],
+    ];
     push_quad([0.0, 1.0, 0.0], corners, &mut verts, &mut idx);
     w.put(1300, L_MESH, &lit_mesh("Floor", &verts, &idx, true));
     w.put(1301, L_MESH, &cube_mesh());
 
     // Shaders, materials and textures.
-    let shaders = [(1000, "Standard"), (1001, "Particles/Standard Unlit"), (1002, "Legacy Shaders/Particles/Additive")];
+    let shaders = [
+        (1000, "Standard"),
+        (1001, "Particles/Standard Unlit"),
+        (1002, "Legacy Shaders/Particles/Additive"),
+    ];
     for (id, name) in shaders {
         w.put_fields(id, L_SHADER, vec![("m_ParsedForm.m_Name", s(name))]);
     }
     let plain = |name, rgb: [f32; 3]| {
         let floats = [("_Glossiness", 0.3), ("_Metallic", 0.0)];
-        standard_material(name, &[], 4, &[], &floats, [rgb[0], rgb[1], rgb[2], 1.0], [0.0, 0.0, 0.0, 1.0])
+        standard_material(
+            name,
+            &[],
+            4,
+            &[],
+            &floats,
+            [rgb[0], rgb[1], rgb[2], 1.0],
+            [0.0, 0.0, 0.0, 1.0],
+        )
     };
     w.put_fields(1200, L_MAT, plain("Floor", [0.3, 0.3, 0.33]));
     // Particles/Standard Unlit in Fade mode: SrcAlpha / OneMinusSrcAlpha, no depth writes.
-    let water_floats = [("_Mode", 2.0), ("_SrcBlend", 5.0), ("_DstBlend", 10.0), ("_ZWrite", 0.0), ("_Cull", 0.0)];
+    let water_floats = [
+        ("_Mode", 2.0),
+        ("_SrcBlend", 5.0),
+        ("_DstBlend", 10.0),
+        ("_ZWrite", 0.0),
+        ("_Cull", 0.0),
+    ];
     let water_colors = [("_Color", [1.0; 4])];
-    let water = material_fields("Water", 1001, &[], 4, &[("_MainTex", 1101)], &water_floats, &water_colors);
+    let water = material_fields(
+        "Water",
+        1001,
+        &[],
+        4,
+        &[("_MainTex", 1101)],
+        &water_floats,
+        &water_colors,
+    );
     w.put_fields(1201, L_MAT, water);
     let fire_colors = [("_TintColor", [0.5, 0.5, 0.5, 0.5])];
-    let fire = material_fields("Fire", 1002, &[], 4, &[("_MainTex", 1102)], &[("_InvFade", 1.0)], &fire_colors);
+    let fire = material_fields(
+        "Fire",
+        1002,
+        &[],
+        4,
+        &[("_MainTex", 1102)],
+        &[("_InvFade", 1.0)],
+        &fire_colors,
+    );
     w.put_fields(1202, L_MAT, fire);
     w.put_fields(1203, L_MAT, plain("Crate", [1.0, 0.55, 0.15]));
     let spark_colors = [("_TintColor", [0.5; 4])];
-    let spark = material_fields("Spark", 1002, &[], 4, &[("_MainTex", 1101)], &[("_InvFade", 1.0)], &spark_colors);
+    let spark = material_fields(
+        "Spark",
+        1002,
+        &[],
+        4,
+        &[("_MainTex", 1101)],
+        &[("_InvFade", 1.0)],
+        &spark_colors,
+    );
     w.put_fields(1204, L_MAT, spark);
-    let streak = material_fields("Streak", 1002, &[], 4, &[("_MainTex", 1103)], &[("_InvFade", 1.0)], &spark_colors);
+    let streak = material_fields(
+        "Streak",
+        1002,
+        &[],
+        4,
+        &[("_MainTex", 1103)],
+        &[("_InvFade", 1.0)],
+        &spark_colors,
+    );
     w.put_fields(1205, L_MAT, streak);
-    let glow = material_fields("Glow", 1001, &[], 4, &[("_MainTex", 1103)], &water_floats, &water_colors);
+    let glow = material_fields(
+        "Glow",
+        1001,
+        &[],
+        4,
+        &[("_MainTex", 1103)],
+        &water_floats,
+        &water_colors,
+    );
     w.put_fields(1206, L_MAT, glow);
-    let tex = |name, size, data| {
-        LitTexture { name, size, format: 4, mips: 1, images: 1, color_space: 1, wrap: 1, data }
+    let tex = |name, size, data| LitTexture {
+        name,
+        size,
+        format: 4,
+        mips: 1,
+        images: 1,
+        color_space: 1,
+        wrap: 1,
+        data,
     };
     // A soft white dot, faded out by alpha.
-    let soft = image(32, |x, y| [255, 255, 255, (dot(x, y, 0.5) * 255.0).round() as u8]);
+    let soft = image(32, |x, y| {
+        [255, 255, 255, (dot(x, y, 0.5) * 255.0).round() as u8]
+    });
     w.put_fields(1101, L_TEX, tex("SoftDot", 32, soft).fields());
     // A 2x2 sheet of flame frames shrinking from the top-left tile (frame 0) to the bottom-right.
     let flames = image(64, |x, y| {
         let (col, row_from_top) = ((x * 2.0) as usize, 1 - (y * 2.0) as usize);
         let frame = row_from_top * 2 + col;
-        let b = dot((x * 2.0).fract(), (y * 2.0).fract(), 0.5 - 0.08 * frame as f32);
+        let b = dot(
+            (x * 2.0).fract(),
+            (y * 2.0).fract(),
+            0.5 - 0.08 * frame as f32,
+        );
         let level = (b * 255.0).round() as u8;
         [level, level, level, level]
     });
     w.put_fields(1102, L_TEX, tex("FlameSheet", 64, flames).fields());
     // A soft white line along U, faded out across it by alpha.
-    let line = image(32, |_, y| [255, 255, 255, ((1.0 - (2.0 * y - 1.0).abs()).powi(2) * 255.0).round() as u8]);
+    let line = image(32, |_, y| {
+        [
+            255,
+            255,
+            255,
+            ((1.0 - (2.0 * y - 1.0).abs()).powi(2) * 255.0).round() as u8,
+        ]
+    });
     w.put_fields(1103, L_TEX, tex("SoftLine", 32, line).fields());
 
     // The particle systems, each on its own GameObject (base, +1 Transform, +2 ParticleSystem,
     // +3 ParticleSystemRenderer).
     let mut system = |base: i64, name: &str, pos: [f32; 3], up: bool, fields, renderer| {
-        w.put(base, L_GO, &game_object(name, &[base + 1, base + 2, base + 3]));
+        w.put(
+            base,
+            L_GO,
+            &game_object(name, &[base + 1, base + 2, base + 3]),
+        );
         // Particle systems emit along their local +Z; turned -90° about X, that is up.
-        let rotation = if up { euler([-90.0, 0.0, 0.0]) } else { [0.0, 0.0, 0.0, 1.0] };
+        let rotation = if up {
+            euler([-90.0, 0.0, 0.0])
+        } else {
+            [0.0, 0.0, 0.0, 1.0]
+        };
         w.put(base + 1, L_TR, &transform_q(base, pos, rotation));
         w.put_fields(base + 2, P_SYSTEM, fields);
         w.put_fields(base + 3, P_RENDERER, renderer);
     };
-    let [fountain_max, fire_max, cubes_max, rockets_max, sparks_max, trail_max] = PARTICLE_MAX_PARTICLES;
+    let [fountain_max, fire_max, cubes_max, rockets_max, sparks_max, trail_max] =
+        PARTICLE_MAX_PARTICLES;
     let mut fountain = system_fields(20, 5.0, 1234, fountain_max, (4, 0.1, 15.0));
     fountain.extend([
         ("InitialModule.startLifetime", constant(1.5)),
@@ -713,11 +899,21 @@ pub fn particle_world_bundle() -> Vec<u8> {
         ("ColorModule.enabled", Value::Bool(true)),
         (
             "ColorModule.gradient",
-            over_life_color(gradient(&[(0.0, [1.0; 3]), (1.0, [1.0; 3])], &[(0.0, 1.0), (0.6, 0.8), (1.0, 0.0)])),
+            over_life_color(gradient(
+                &[(0.0, [1.0; 3]), (1.0, [1.0; 3])],
+                &[(0.0, 1.0), (0.6, 0.8), (1.0, 0.0)],
+            )),
         ),
     ]);
     let renderer = particle_renderer(20, 1201, 0, 1, 0);
-    system(20, PARTICLE_SYSTEM_NAMES[0], PARTICLE_FOUNTAIN_POSITION, true, fountain, renderer);
+    system(
+        20,
+        PARTICLE_SYSTEM_NAMES[0],
+        PARTICLE_FOUNTAIN_POSITION,
+        true,
+        fountain,
+        renderer,
+    );
 
     let mut fire = system_fields(30, 5.0, 77, fire_max, (0, 0.25, 0.0));
     fire.extend([
@@ -729,24 +925,41 @@ pub fn particle_world_bundle() -> Vec<u8> {
         ("InitialModule.gravityModifier", constant(-0.3)),
         ("EmissionModule.rateOverTime", constant(30.0)),
         ("SizeModule.enabled", Value::Bool(true)),
-        ("SizeModule.curve", over_life(1.0, &[(0.0, 1.0), (1.0, 0.2)])),
+        (
+            "SizeModule.curve",
+            over_life(1.0, &[(0.0, 1.0), (1.0, 0.2)]),
+        ),
         ("ColorModule.enabled", Value::Bool(true)),
         (
             "ColorModule.gradient",
             over_life_color(gradient(
-                &[(0.0, [1.0, 0.9, 0.4]), (0.5, [1.0, 0.5, 0.1]), (1.0, [0.8, 0.15, 0.05])],
+                &[
+                    (0.0, [1.0, 0.9, 0.4]),
+                    (0.5, [1.0, 0.5, 0.1]),
+                    (1.0, [0.8, 0.15, 0.05]),
+                ],
                 &[(0.0, 0.0), (0.15, 1.0), (1.0, 0.0)],
             )),
         ),
         ("UVModule.enabled", Value::Bool(true)),
         ("UVModule.fps", f(30.0)),
-        ("UVModule.frameOverTime", over_life(0.9999, &[(0.0, 0.0), (1.0, 1.0)])),
+        (
+            "UVModule.frameOverTime",
+            over_life(0.9999, &[(0.0, 0.0), (1.0, 1.0)]),
+        ),
         ("UVModule.startFrame", constant(0.0)),
         ("UVModule.tilesX", Value::Int(2)),
         ("UVModule.tilesY", Value::Int(2)),
         ("UVModule.cycles", f(1.0)),
     ]);
-    system(30, PARTICLE_SYSTEM_NAMES[1], PARTICLE_FIRE_POSITION, false, fire, particle_renderer(30, 1202, 0, 0, 0));
+    system(
+        30,
+        PARTICLE_SYSTEM_NAMES[1],
+        PARTICLE_FIRE_POSITION,
+        false,
+        fire,
+        particle_renderer(30, 1202, 0, 0, 0),
+    );
 
     let mut cubes = system_fields(40, 3.0, 5, cubes_max, (4, 0.2, 20.0));
     cubes.extend([
@@ -758,24 +971,47 @@ pub fn particle_world_bundle() -> Vec<u8> {
         ("InitialModule.gravityModifier", constant(1.0)),
         ("EmissionModule.rateOverTime", constant(0.0)),
         ("EmissionModule.m_BurstCount", Value::Int(1)),
-        ("EmissionModule.m_Bursts", Value::Array(vec![burst(0.0, 8.0, 0, 0.5)])),
+        (
+            "EmissionModule.m_Bursts",
+            Value::Array(vec![burst(0.0, 8.0, 0, 0.5)]),
+        ),
     ]);
-    system(40, PARTICLE_SYSTEM_NAMES[2], PARTICLE_CUBES_POSITION, true, cubes, particle_renderer(40, 1203, 4, 0, 1301));
+    system(
+        40,
+        PARTICLE_SYSTEM_NAMES[2],
+        PARTICLE_CUBES_POSITION,
+        true,
+        cubes,
+        particle_renderer(40, 1203, 4, 0, 1301),
+    );
 
     // Fireworks: rockets that leave a trail and burst into sparks of their color.
     let mut rockets = system_fields(60, 2.0, 99, rockets_max, (4, 0.05, 5.0));
     rockets.extend([
         ("InitialModule.startLifetime", constant(0.7)),
         ("InitialModule.startSpeed", between(6.5, 7.5)),
-        ("InitialModule.startColor", two_colors([1.0, 0.3, 0.8, 1.0], [0.3, 0.8, 1.0, 1.0])),
+        (
+            "InitialModule.startColor",
+            two_colors([1.0, 0.3, 0.8, 1.0], [0.3, 0.8, 1.0, 1.0]),
+        ),
         ("InitialModule.startSize", constant(0.12)),
         ("InitialModule.gravityModifier", constant(1.0)),
         ("EmissionModule.rateOverTime", constant(1.5)),
         ("SubModule.enabled", Value::Bool(true)),
-        ("SubModule.subEmitters", Value::Array(vec![sub_emitter(66, 2, 1), sub_emitter(70, 0, 0)])),
+        (
+            "SubModule.subEmitters",
+            Value::Array(vec![sub_emitter(66, 2, 1), sub_emitter(70, 0, 0)]),
+        ),
     ]);
     let renderer = particle_renderer(60, 1204, 0, 0, 0);
-    system(60, PARTICLE_SYSTEM_NAMES[3], PARTICLE_ROCKETS_POSITION, true, rockets, renderer);
+    system(
+        60,
+        PARTICLE_SYSTEM_NAMES[3],
+        PARTICLE_ROCKETS_POSITION,
+        true,
+        rockets,
+        renderer,
+    );
     let mut sparks = system_fields(64, 1.0, 7, sparks_max, (0, 0.05, 0.0));
     sparks.extend([
         ("InitialModule.startLifetime", between(0.8, 1.3)),
@@ -785,7 +1021,10 @@ pub fn particle_world_bundle() -> Vec<u8> {
         ("InitialModule.gravityModifier", constant(0.4)),
         ("EmissionModule.rateOverTime", constant(0.0)),
         ("EmissionModule.m_BurstCount", Value::Int(1)),
-        ("EmissionModule.m_Bursts", Value::Array(vec![burst(0.0, 40.0, 1, 0.01)])),
+        (
+            "EmissionModule.m_Bursts",
+            Value::Array(vec![burst(0.0, 40.0, 1, 0.01)]),
+        ),
         ("ColorModule.enabled", Value::Bool(true)),
         (
             "ColorModule.gradient",
@@ -805,8 +1044,14 @@ pub fn particle_world_bundle() -> Vec<u8> {
         ("TrailModule.sizeAffectsWidth", Value::Bool(true)),
         ("TrailModule.inheritParticleColor", Value::Bool(true)),
         ("TrailModule.colorOverLifetime", color([1.0; 4])),
-        ("TrailModule.widthOverTrail", over_life(1.0, &[(0.0, 1.0), (1.0, 0.2)])),
-        ("TrailModule.colorOverTrail", over_life_color(gradient(&[(0.0, [1.0; 3])], &[(0.0, 1.0), (1.0, 0.0)]))),
+        (
+            "TrailModule.widthOverTrail",
+            over_life(1.0, &[(0.0, 1.0), (1.0, 0.2)]),
+        ),
+        (
+            "TrailModule.colorOverTrail",
+            over_life_color(gradient(&[(0.0, [1.0; 3])], &[(0.0, 1.0), (1.0, 0.0)])),
+        ),
     ]);
     let mut renderer = particle_renderer(64, 1204, 0, 0, 0);
     for (name, value) in &mut renderer {
@@ -814,7 +1059,14 @@ pub fn particle_world_bundle() -> Vec<u8> {
             *value = Value::Array(vec![pptr(0, 1204), pptr(0, 1205)]);
         }
     }
-    system(64, PARTICLE_SYSTEM_NAMES[4], PARTICLE_ROCKETS_POSITION, false, sparks, renderer);
+    system(
+        64,
+        PARTICLE_SYSTEM_NAMES[4],
+        PARTICLE_ROCKETS_POSITION,
+        false,
+        sparks,
+        renderer,
+    );
     let mut trail = system_fields(68, 1.0, 11, trail_max, (0, 0.02, 0.0));
     trail.extend([
         ("InitialModule.startLifetime", constant(0.5)),
@@ -824,9 +1076,19 @@ pub fn particle_world_bundle() -> Vec<u8> {
         ("EmissionModule.rateOverTime", constant(0.0)),
         ("EmissionModule.rateOverDistance", constant(12.0)),
         ("ColorModule.enabled", Value::Bool(true)),
-        ("ColorModule.gradient", over_life_color(gradient(&[(0.0, [1.0; 3])], &[(0.0, 0.8), (1.0, 0.0)]))),
+        (
+            "ColorModule.gradient",
+            over_life_color(gradient(&[(0.0, [1.0; 3])], &[(0.0, 0.8), (1.0, 0.0)])),
+        ),
     ]);
-    system(68, PARTICLE_SYSTEM_NAMES[5], PARTICLE_ROCKETS_POSITION, false, trail, particle_renderer(68, 1201, 0, 1, 0));
+    system(
+        68,
+        PARTICLE_SYSTEM_NAMES[5],
+        PARTICLE_ROCKETS_POSITION,
+        false,
+        trail,
+        particle_renderer(68, 1201, 0, 1, 0),
+    );
 
     // The lines, each on its own GameObject (base, +1 Transform, +2 LineRenderer).
     let mut line = |base: i64, name: &str, (pos, rotation): ([f32; 3], [f32; 4]), fields| {
@@ -848,22 +1110,40 @@ pub fn particle_world_bundle() -> Vec<u8> {
         pptr(0, 1205),
         &arc(3.5, (0.3, 2.5), 2.5),
         (0.06, &[(0.0, 1.0), (1.0, 0.5)]),
-        gradient(&[(0.0, [0.3, 1.0, 0.4]), (1.0, [0.3, 0.8, 1.0])], &[(0.0, 1.0)]),
+        gradient(
+            &[(0.0, [0.3, 1.0, 0.4]), (1.0, [0.3, 0.8, 1.0])],
+            &[(0.0, 1.0)],
+        ),
         (0, 0, [1.0; 2]),
         (true, false),
     );
     line(100, LINE_RENDERER_NAMES[0], still, laser);
-    let circle: Vec<[f32; 3]> = (0..24).map(|i| i as f32 / 24.0 * TAU).map(|a| [a.cos(), a.sin(), 0.0]).collect();
+    let circle: Vec<[f32; 3]> = (0..24)
+        .map(|i| i as f32 / 24.0 * TAU)
+        .map(|a| [a.cos(), a.sin(), 0.0])
+        .collect();
     let ring = line_fields(
         103,
         pptr(0, 1206),
         &circle,
         (0.12, &[(0.0, 1.0), (1.0, 1.0)]),
-        gradient(&[(0.0, [1.0, 0.5, 0.1]), (0.5, [1.0, 0.9, 0.2]), (1.0, [1.0, 0.5, 0.1])], &[(0.0, 1.0)]),
+        gradient(
+            &[
+                (0.0, [1.0, 0.5, 0.1]),
+                (0.5, [1.0, 0.9, 0.2]),
+                (1.0, [1.0, 0.5, 0.1]),
+            ],
+            &[(0.0, 1.0)],
+        ),
         (1, 1, [2.0, 1.0]),
         (false, true),
     );
-    line(103, LINE_RENDERER_NAMES[1], (LINE_RING_POSITION, euler([90.0, 0.0, 0.0])), ring);
+    line(
+        103,
+        LINE_RENDERER_NAMES[1],
+        (LINE_RING_POSITION, euler([90.0, 0.0, 0.0])),
+        ring,
+    );
     // Any object in the first external file (Unity's default resources) stands for the
     // built-in "Default-Line" material.
     let grey = [0.15, 0.15, 0.18];
@@ -891,8 +1171,16 @@ pub fn particle_world_bundle() -> Vec<u8> {
 
     // A realtime sun (base, +1 Transform, +2 Light) and a flat grey-blue ambient probe.
     w.put(50, L_GO, &game_object("Directional Light", &[51, 52]));
-    w.put(51, L_TR, &transform_q(50, [0.0, 3.0, 0.0], euler([50.0, -30.0, 0.0])));
-    w.put_fields(52, L_LIGHT, light_fields(50, 1, [1.0, 0.95, 0.9], 1.0, 10.0, 4));
+    w.put(
+        51,
+        L_TR,
+        &transform_q(50, [0.0, 3.0, 0.0], euler([50.0, -30.0, 0.0])),
+    );
+    w.put_fields(
+        52,
+        L_LIGHT,
+        light_fields(50, 1, [1.0, 0.95, 0.9], 1.0, 10.0, 4),
+    );
     w.put_fields(
         2001,
         L_RENDER_SETTINGS,
@@ -914,7 +1202,9 @@ pub fn particle_world_bundle() -> Vec<u8> {
     w.put(90, L_GO, &game_object("VRCWorld", &[91, 92]));
     w.put(91, L_TR, &transform(90, [0.0; 3], 0.0, [1.0; 3], &[], 0));
     let m = crate::LayerCollisionMatrix::vrchat_fallback();
-    let layers = (0..32 * 32).map(|i| Value::Bool(m.collides(i / 32, i % 32))).collect();
+    let layers = (0..32 * 32)
+        .map(|i| Value::Bool(m.collides(i / 32, i % 32)))
+        .collect();
     w.put_fields(
         92,
         L_DESC,
@@ -933,12 +1223,12 @@ pub fn particle_world_bundle() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::particles::{
-        read_particle_systems, MinMaxCurveMode, ParticleRenderMode, ParticleSortMode, ShapeType, SimulationSpace,
-        SubEmitter, SubEmitterType, TrailMode,
-    };
     use crate::classes::PPtr;
     use crate::lines::{read_line_renderers, LineAlignment, LineTextureMode};
+    use crate::particles::{
+        read_particle_systems, MinMaxCurveMode, ParticleRenderMode, ParticleSortMode, ShapeType,
+        SimulationSpace, SubEmitter, SubEmitterType, TrailMode,
+    };
     use crate::scene::Scene;
     use crate::{LoadOptions, LoadedBundle};
 
@@ -947,31 +1237,70 @@ mod tests {
         let b = LoadedBundle::from_bytes(particle_world_bundle(), &LoadOptions::default()).unwrap();
         let scene = Scene::build(&b).unwrap();
         let lines = read_line_renderers(&b, &scene);
-        let names: Vec<&str> = lines.iter().map(|l| scene.nodes[l.node].name.as_str()).collect();
+        let names: Vec<&str> = lines
+            .iter()
+            .map(|l| scene.nodes[l.node].name.as_str())
+            .collect();
         assert_eq!(names, LINE_RENDERER_NAMES);
         assert!(lines.iter().all(|l| l.active_in_hierarchy));
         let [laser, ring, wire, hidden] = [0, 1, 2, 3].map(|k| &lines[k].line);
         let close = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5);
 
         assert_eq!((laser.positions.len(), laser.width_multiplier), (9, 0.06));
-        assert!(close(&laser.positions[4], &[0.0, 2.5, 2.5]) && close(&laser.positions[8], &[3.5, 0.3, 2.5]));
-        assert!(close(&[laser.width_curve.evaluate(0.0), laser.width_curve.evaluate(1.0)], &[1.0, 0.5]));
-        assert_eq!((laser.alignment, laser.texture_mode), (LineAlignment::View, LineTextureMode::Stretch));
+        assert!(
+            close(&laser.positions[4], &[0.0, 2.5, 2.5])
+                && close(&laser.positions[8], &[3.5, 0.3, 2.5])
+        );
+        assert!(close(
+            &[
+                laser.width_curve.evaluate(0.0),
+                laser.width_curve.evaluate(1.0)
+            ],
+            &[1.0, 0.5]
+        ));
+        assert_eq!(
+            (laser.alignment, laser.texture_mode),
+            (LineAlignment::View, LineTextureMode::Stretch)
+        );
         assert!(laser.use_world_space && !laser.looped && laser.apply_active_color_space);
-        assert!(close(&laser.color_gradient.evaluate(1.0), &[0.3, 0.8, 1.0, 1.0]));
-        assert_eq!(laser.base.materials, [PPtr { file_id: 0, path_id: 1205 }]);
+        assert!(close(
+            &laser.color_gradient.evaluate(1.0),
+            &[0.3, 0.8, 1.0, 1.0]
+        ));
+        assert_eq!(
+            laser.base.materials,
+            [PPtr {
+                file_id: 0,
+                path_id: 1205
+            }]
+        );
 
-        assert_eq!((ring.positions.len(), ring.alignment), (24, LineAlignment::TransformZ));
-        assert_eq!((ring.texture_mode, ring.texture_scale), (LineTextureMode::Tile, [2.0, 1.0]));
+        assert_eq!(
+            (ring.positions.len(), ring.alignment),
+            (24, LineAlignment::TransformZ)
+        );
+        assert_eq!(
+            (ring.texture_mode, ring.texture_scale),
+            (LineTextureMode::Tile, [2.0, 1.0])
+        );
         assert!(!ring.use_world_space && ring.looped);
         assert!(close(&ring.positions[6], &[0.0, 1.0, 0.0]));
-        assert!(close(&ring.color_gradient.evaluate(0.5), &[1.0, 0.9, 0.2, 1.0]));
+        assert!(close(
+            &ring.color_gradient.evaluate(0.5),
+            &[1.0, 0.9, 0.2, 1.0]
+        ));
         let world = scene.world_matrices();
         assert!(close(&world[lines[1].node][12..15], &LINE_RING_POSITION));
         // Turned 90 degrees about X: the ring's Transform Z points down.
         assert!(close(&world[lines[1].node][8..11], &[0.0, -1.0, 0.0]));
 
-        assert_eq!(wire.base.materials, [PPtr { file_id: 1, path_id: 10_306 }]);
+        assert_eq!(
+            wire.base.materials,
+            [PPtr {
+                file_id: 1,
+                path_id: 10_306
+            }]
+        );
         assert!(wire.base.enabled && !hidden.base.enabled);
     }
 
@@ -980,23 +1309,51 @@ mod tests {
         let b = LoadedBundle::from_bytes(particle_world_bundle(), &LoadOptions::default()).unwrap();
         let scene = Scene::build(&b).unwrap();
         let systems = read_particle_systems(&b, &scene);
-        let names: Vec<&str> = systems.iter().map(|p| scene.nodes[p.node].name.as_str()).collect();
+        let names: Vec<&str> = systems
+            .iter()
+            .map(|p| scene.nodes[p.node].name.as_str())
+            .collect();
         assert_eq!(names, PARTICLE_SYSTEM_NAMES);
-        assert!(systems.iter().all(|p| p.active_in_hierarchy && p.renderer.is_some()));
+        assert!(systems
+            .iter()
+            .all(|p| p.active_in_hierarchy && p.renderer.is_some()));
         for (p, max) in systems.iter().zip(PARTICLE_MAX_PARTICLES) {
             let s = &p.system;
             assert_eq!(s.initial.max_num_particles, max);
-            assert_eq!((s.duration > 0.0, s.simulation_speed, s.looping, s.play_on_awake), (true, 1.0, true, true));
-            assert_eq!((s.simulation_space, s.auto_random_seed), (SimulationSpace::World, false));
+            assert_eq!(
+                (
+                    s.duration > 0.0,
+                    s.simulation_speed,
+                    s.looping,
+                    s.play_on_awake
+                ),
+                (true, 1.0, true, true)
+            );
+            assert_eq!(
+                (s.simulation_space, s.auto_random_seed),
+                (SimulationSpace::World, false)
+            );
             assert_eq!(s.shape.scale, [1.0; 3]);
         }
 
         let fountain = &systems[0].system;
         assert_eq!(fountain.random_seed, 1234);
         let shape = &fountain.shape;
-        assert_eq!((shape.shape_type, shape.angle, shape.radius), (ShapeType::Cone, 15.0, 0.1));
-        assert_eq!(fountain.initial.start_speed.mode, MinMaxCurveMode::TwoConstants);
-        assert_eq!((fountain.initial.start_speed.min_scalar, fountain.initial.start_speed.scalar), (4.0, 5.0));
+        assert_eq!(
+            (shape.shape_type, shape.angle, shape.radius),
+            (ShapeType::Cone, 15.0, 0.1)
+        );
+        assert_eq!(
+            fountain.initial.start_speed.mode,
+            MinMaxCurveMode::TwoConstants
+        );
+        assert_eq!(
+            (
+                fountain.initial.start_speed.min_scalar,
+                fountain.initial.start_speed.scalar
+            ),
+            (4.0, 5.0)
+        );
         assert_eq!(fountain.emission.rate_over_time.evaluate(0.5, 0.0), 60.0);
         assert_eq!(fountain.initial.gravity_modifier.evaluate(0.0, 0.0), 1.0);
         assert!(fountain.color.enabled);
@@ -1005,11 +1362,20 @@ mod tests {
         let (_, renderer) = systems[0].renderer.as_ref().unwrap();
         assert_eq!(renderer.render_mode, ParticleRenderMode::Billboard);
         assert_eq!(renderer.sort_mode, ParticleSortMode::Distance);
-        assert_eq!((renderer.max_particle_size, renderer.apply_active_color_space), (0.5, true));
+        assert_eq!(
+            (
+                renderer.max_particle_size,
+                renderer.apply_active_color_space
+            ),
+            (0.5, true)
+        );
         assert_eq!(renderer.base.materials.len(), 1);
 
         let fire = &systems[1].system;
-        assert_eq!((fire.uv.enabled, fire.uv.tiles_x, fire.uv.tiles_y), (true, 2, 2));
+        assert_eq!(
+            (fire.uv.enabled, fire.uv.tiles_x, fire.uv.tiles_y),
+            (true, 2, 2)
+        );
         assert!(fire.size.enabled && (fire.size.curve.evaluate(1.0, 0.0) - 0.2).abs() < 1e-5);
         assert_eq!(fire.shape.shape_type, ShapeType::Sphere);
         assert_eq!(fire.initial.gravity_modifier.evaluate(0.0, 0.0), -0.3);
@@ -1017,11 +1383,20 @@ mod tests {
         let cubes = &systems[2].system;
         assert_eq!(cubes.emission.bursts.len(), 1);
         let burst = &cubes.emission.bursts[0];
-        assert_eq!((burst.cycle_count, burst.repeat_interval, burst.count.evaluate(0.0, 0.0)), (0, 0.5, 8.0));
+        assert_eq!(
+            (
+                burst.cycle_count,
+                burst.repeat_interval,
+                burst.count.evaluate(0.0, 0.0)
+            ),
+            (0, 0.5, 8.0)
+        );
         let (_, renderer) = systems[2].renderer.as_ref().unwrap();
         assert_eq!(renderer.render_mode, ParticleRenderMode::Mesh);
         assert!(!renderer.mesh.is_null());
-        let mesh = b.mesh(b.resolve(systems[2].object.file, renderer.mesh).unwrap()).unwrap();
+        let mesh = b
+            .mesh(b.resolve(systems[2].object.file, renderer.mesh).unwrap())
+            .unwrap();
         assert_eq!(mesh.name, "Cube");
 
         // The rockets fire the sparks when they die (in their color) and the trail as they fly.
@@ -1039,19 +1414,35 @@ mod tests {
             .collect();
         let death = ("Sparks", SubEmitterType::Death, SubEmitter::INHERIT_COLOR);
         assert_eq!(fired, [death, ("Trail", SubEmitterType::Birth, 0)]);
-        assert!(systems.iter().enumerate().all(|(k, p)| p.system.sub_emitters.enabled == (k == 3)));
-        assert_eq!(systems[3].system.initial.start_color.mode, crate::particles::MinMaxGradientMode::TwoColors);
+        assert!(systems
+            .iter()
+            .enumerate()
+            .all(|(k, p)| p.system.sub_emitters.enabled == (k == 3)));
+        assert_eq!(
+            systems[3].system.initial.start_color.mode,
+            crate::particles::MinMaxGradientMode::TwoColors
+        );
 
         // The sparks leave fading trails drawn with the renderer's second material.
-        assert!(systems.iter().enumerate().all(|(k, p)| p.system.trails.enabled == (k == 4)));
+        assert!(systems
+            .iter()
+            .enumerate()
+            .all(|(k, p)| p.system.trails.enabled == (k == 4)));
         let trails = &systems[4].system.trails;
-        assert_eq!((trails.mode, trails.ratio, trails.min_vertex_distance), (TrailMode::PerParticle, 1.0, 0.05));
-        assert!(trails.die_with_particles && trails.size_affects_width && trails.inherit_particle_color);
+        assert_eq!(
+            (trails.mode, trails.ratio, trails.min_vertex_distance),
+            (TrailMode::PerParticle, 1.0, 0.05)
+        );
+        assert!(
+            trails.die_with_particles && trails.size_affects_width && trails.inherit_particle_color
+        );
         assert_eq!(trails.lifetime.evaluate(0.5, 0.0), 0.25);
         assert!((trails.width_over_trail.evaluate(1.0, 0.0) - 0.2).abs() < 1e-5);
         assert!(trails.color_over_trail.evaluate(1.0, 0.0)[3].abs() < 1e-4);
         let (_, renderer) = systems[4].renderer.as_ref().unwrap();
-        let streak = b.resolve(systems[4].object.file, renderer.base.materials[1]).unwrap();
+        let streak = b
+            .resolve(systems[4].object.file, renderer.base.materials[1])
+            .unwrap();
         assert_eq!(b.material(streak).unwrap().name, "Streak");
     }
 }

@@ -59,10 +59,16 @@ impl UiCanvas {
 }
 
 /// Per node: the components of `class` on its GameObject, decoded.
-pub(crate) fn components_by_node(bundle: &LoadedBundle, scene: &Scene, class: i32) -> HashMap<usize, Value> {
+pub(crate) fn components_by_node(
+    bundle: &LoadedBundle,
+    scene: &Scene,
+    class: i32,
+) -> HashMap<usize, Value> {
     let mut out = HashMap::new();
     for r in bundle.objects_of_class(class) {
-        let Ok(v) = bundle.read_value(r) else { continue };
+        let Ok(v) = bundle.read_value(r) else {
+            continue;
+        };
         if let Some(node) = node_of(bundle, scene, r, &v) {
             out.entry(node).or_insert(v);
         }
@@ -82,15 +88,21 @@ pub(crate) fn mono_behaviours<'a>(
     bundle: &'a LoadedBundle,
     matches: impl Fn(&TypeTree) -> bool + 'a,
 ) -> impl Iterator<Item = ObjectRef> + 'a {
-    bundle.objects_of_class(class_id::MONO_BEHAVIOUR).filter(move |r| {
-        let file = &bundle.files()[r.file].file;
-        file.object(r.path_id).and_then(|info| file.type_tree(info)).is_some_and(&matches)
-    })
+    bundle
+        .objects_of_class(class_id::MONO_BEHAVIOUR)
+        .filter(move |r| {
+            let file = &bundle.files()[r.file].file;
+            file.object(r.path_id)
+                .and_then(|info| file.type_tree(info))
+                .is_some_and(&matches)
+        })
 }
 
 /// Whether a type tree has all of `names` as top-level fields.
 pub(crate) fn has_fields(tree: &TypeTree, names: &[&str]) -> bool {
-    names.iter().all(|name| tree.nodes().iter().any(|n| n.level == 1 && n.name == *name))
+    names
+        .iter()
+        .all(|name| tree.nodes().iter().any(|n| n.level == 1 && n.name == *name))
 }
 
 /// Whether a MonoBehaviour type tree is a `CanvasScaler`'s.
@@ -99,7 +111,9 @@ pub fn is_canvas_scaler_tree(tree: &TypeTree) -> bool {
 }
 
 fn f32_of(v: &Value, name: &str) -> Option<f32> {
-    v.get(name).and_then(Value::as_f32).filter(|x| x.is_finite())
+    v.get(name)
+        .and_then(Value::as_f32)
+        .filter(|x| x.is_finite())
 }
 
 /// The canvases, canvas groups and canvas scalers of a scene.
@@ -115,7 +129,9 @@ impl Canvases {
     pub fn read(bundle: &LoadedBundle, scene: &Scene) -> Self {
         let mut scalers = HashMap::new();
         for r in mono_behaviours(bundle, is_canvas_scaler_tree) {
-            let Ok(v) = bundle.read_value(r) else { continue };
+            let Ok(v) = bundle.read_value(r) else {
+                continue;
+            };
             let ppu = f32_of(&v, "m_ReferencePixelsPerUnit").filter(|p| *p > 0.0);
             if let (Some(node), Some(ppu)) = (node_of(bundle, scene, r, &v), ppu) {
                 scalers.entry(node).or_insert(ppu);
@@ -155,7 +171,8 @@ impl Canvases {
                     render_mode: c.get("m_RenderMode").and_then(Value::as_i64).unwrap_or(0),
                     enabled,
                     alpha: 1.0,
-                    sorting_order: c.get("m_SortingOrder").and_then(Value::as_i64).unwrap_or(0) as i32,
+                    sorting_order: c.get("m_SortingOrder").and_then(Value::as_i64).unwrap_or(0)
+                        as i32,
                     reference_pixels_per_unit: DEFAULT_REFERENCE_PIXELS_PER_UNIT,
                 });
             }
@@ -163,7 +180,11 @@ impl Canvases {
         }
         found.map(|c| UiCanvas {
             alpha,
-            reference_pixels_per_unit: self.scalers.get(&c.root).copied().unwrap_or(DEFAULT_REFERENCE_PIXELS_PER_UNIT),
+            reference_pixels_per_unit: self
+                .scalers
+                .get(&c.root)
+                .copied()
+                .unwrap_or(DEFAULT_REFERENCE_PIXELS_PER_UNIT),
             ..c
         })
     }
@@ -301,7 +322,8 @@ impl UiGraphic {
     /// Extracts from a decoded `Image` or `RawImage`: an `Image` when it has `m_Sprite`, else a
     /// `RawImage` when it has `m_UVRect` or `m_Texture`.
     pub fn from_value(v: &Value) -> Result<Self> {
-        let game_object = opt_pptr(v, "m_GameObject").ok_or_else(|| Error::missing("Graphic", "m_GameObject"))?;
+        let game_object =
+            opt_pptr(v, "m_GameObject").ok_or_else(|| Error::missing("Graphic", "m_GameObject"))?;
         let f = |name: &str, default: f32| f32_of(v, name).unwrap_or(default);
         let int = |name: &str, default: i64| v.get(name).and_then(Value::as_i64).unwrap_or(default);
         let kind = if let Some(sprite) = opt_pptr(v, "m_Sprite") {
@@ -320,7 +342,10 @@ impl UiGraphic {
         } else if v.get("m_UVRect").is_some() || v.get("m_Texture").is_some() {
             GraphicKind::RawImage {
                 texture: opt_pptr(v, "m_Texture").unwrap_or_default(),
-                uv_rect: v.get("m_UVRect").and_then(rect).unwrap_or([0.0, 0.0, 1.0, 1.0]),
+                uv_rect: v
+                    .get("m_UVRect")
+                    .and_then(rect)
+                    .unwrap_or([0.0, 0.0, 1.0, 1.0]),
             }
         } else {
             return Err(Error::missing("Image", "m_Sprite"));
@@ -367,10 +392,14 @@ pub fn read_graphics(bundle: &LoadedBundle, scene: &Scene) -> Vec<GraphicInfo> {
     let mut found = Vec::new();
     for r in mono_behaviours(bundle, |t| is_image_tree(t) || is_raw_image_tree(t)) {
         let graphic = bundle.read_value(r).and_then(|v| UiGraphic::from_value(&v));
-        let Ok(graphic) = graphic.map_err(|e| tracing::warn!(?r, error = %e, "skipping UI graphic")) else {
+        let Ok(graphic) =
+            graphic.map_err(|e| tracing::warn!(?r, error = %e, "skipping UI graphic"))
+        else {
             continue;
         };
-        let Some(node) = bundle.resolve(r.file, graphic.game_object).and_then(|g| scene.node_for_game_object(g))
+        let Some(node) = bundle
+            .resolve(r.file, graphic.game_object)
+            .and_then(|g| scene.node_for_game_object(g))
         else {
             tracing::debug!(?r, "UI graphic without a scene GameObject");
             continue;
@@ -452,7 +481,13 @@ impl SpriteInfo {
     pub fn padding(&self) -> [f32; 4] {
         let [ox, oy] = self.texture_rect_offset;
         let [_, _, w, h] = self.rect;
-        [ox, oy, w - self.texture_rect[2] - ox, h - self.texture_rect[3] - oy].map(|p| p.max(0.0))
+        [
+            ox,
+            oy,
+            w - self.texture_rect[2] - ox,
+            h - self.texture_rect[3] - oy,
+        ]
+        .map(|p| p.max(0.0))
     }
 
     /// Whether any border is set (`Sprite.border != 0`).
@@ -463,7 +498,10 @@ impl SpriteInfo {
 
 /// A box in pixels as UVs of a texture of `size`.
 fn uv_box(b: [f32; 4], size: [f32; 2]) -> [f32; 4] {
-    let (sx, sy) = (if size[0] > 0.0 { 1.0 / size[0] } else { 0.0 }, if size[1] > 0.0 { 1.0 / size[1] } else { 0.0 });
+    let (sx, sy) = (
+        if size[0] > 0.0 { 1.0 / size[0] } else { 0.0 },
+        if size[1] > 0.0 { 1.0 / size[1] } else { 0.0 },
+    );
     [b[0] * sx, b[1] * sy, b[2] * sx, b[3] * sy]
 }
 
@@ -488,7 +526,9 @@ pub fn read_sprite(bundle: &LoadedBundle, r: ObjectRef) -> Result<SpriteInfo> {
         return Err(Error::malformed("not a Sprite"));
     }
     let v = bundle.read_value(r)?;
-    let rd = v.get("m_RD").ok_or_else(|| Error::missing("Sprite", "m_RD"))?;
+    let rd = v
+        .get("m_RD")
+        .ok_or_else(|| Error::missing("Sprite", "m_RD"))?;
     // The atlas's render data for this sprite, when it is in one that holds it.
     let key = v.get("m_RenderDataKey").map(render_key);
     let atlas_data = opt_pptr(&v, "m_SpriteAtlas")
@@ -498,7 +538,10 @@ pub fn read_sprite(bundle: &LoadedBundle, r: ObjectRef) -> Result<SpriteInfo> {
         .and_then(|(a, atlas)| {
             let key = key.as_ref()?;
             let pairs = atlas.get("m_RenderDataMap")?.as_pairs()?;
-            let data = pairs.into_iter().find(|(k, _)| render_key(k) == *key).map(|(_, d)| d.clone())?;
+            let data = pairs
+                .into_iter()
+                .find(|(k, _)| render_key(k) == *key)
+                .map(|(_, d)| d.clone())?;
             Some((a.file, data))
         });
     let (file, data) = match &atlas_data {
@@ -508,20 +551,35 @@ pub fn read_sprite(bundle: &LoadedBundle, r: ObjectRef) -> Result<SpriteInfo> {
     let texture = opt_pptr(data, "texture").and_then(|t| bundle.resolve(file, t));
     let sprite_rect = v.get("m_Rect").and_then(rect).unwrap_or([0.0; 4]);
     Ok(SpriteInfo {
-        name: v.get("m_Name").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        name: v
+            .get("m_Name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
         texture,
         rect: sprite_rect,
-        texture_rect: data.get("textureRect").and_then(rect).unwrap_or(sprite_rect),
-        texture_rect_offset: data.get("textureRectOffset").and_then(vec2).unwrap_or([0.0; 2]),
+        texture_rect: data
+            .get("textureRect")
+            .and_then(rect)
+            .unwrap_or(sprite_rect),
+        texture_rect_offset: data
+            .get("textureRectOffset")
+            .and_then(vec2)
+            .unwrap_or([0.0; 2]),
         border: v
             .get("m_Border")
             .and_then(|b| floats(b, ["x", "y", "z", "w"]))
             .filter(|b| b.iter().all(|x| x.is_finite()))
             .unwrap_or([0.0; 4])
             .map(|x| x.max(0.0)),
-        pixels_per_unit: f32_of(&v, "m_PixelsToUnits").filter(|p| *p > 0.0).unwrap_or(100.0),
+        pixels_per_unit: f32_of(&v, "m_PixelsToUnits")
+            .filter(|p| *p > 0.0)
+            .unwrap_or(100.0),
         pivot: v.get("m_Pivot").and_then(vec2).unwrap_or([0.5; 2]),
-        packed: data.get("settingsRaw").and_then(Value::as_i64).is_some_and(|s| s & 1 != 0),
+        packed: data
+            .get("settingsRaw")
+            .and_then(Value::as_i64)
+            .is_some_and(|s| s & 1 != 0),
     })
 }
 
@@ -531,13 +589,19 @@ mod tests {
     use crate::value::Object;
 
     fn obj(fields: Vec<(&str, Value)>) -> Value {
-        Value::Object(Object { type_name: String::new(), fields: fields.into_iter().map(|(n, v)| (n.into(), v)).collect() })
+        Value::Object(Object {
+            type_name: String::new(),
+            fields: fields.into_iter().map(|(n, v)| (n.into(), v)).collect(),
+        })
     }
     fn fl(x: f32) -> Value {
         Value::Float(x)
     }
     fn pptr(path_id: i64) -> Value {
-        obj(vec![("m_FileID", Value::Int(0)), ("m_PathID", Value::Int(path_id))])
+        obj(vec![
+            ("m_FileID", Value::Int(0)),
+            ("m_PathID", Value::Int(path_id)),
+        ])
     }
 
     #[test]
@@ -546,7 +610,15 @@ mod tests {
             ("m_GameObject", pptr(5)),
             ("m_Enabled", Value::UInt(1)),
             ("m_Material", pptr(0)),
-            ("m_Color", obj(vec![("r", fl(1.0)), ("g", fl(0.5)), ("b", fl(0.25)), ("a", fl(0.75))])),
+            (
+                "m_Color",
+                obj(vec![
+                    ("r", fl(1.0)),
+                    ("g", fl(0.5)),
+                    ("b", fl(0.25)),
+                    ("a", fl(0.75)),
+                ]),
+            ),
             ("m_Sprite", pptr(9)),
             ("m_Type", Value::Int(3)),
             ("m_FillMethod", Value::Int(3)),
@@ -555,16 +627,41 @@ mod tests {
             ("m_FillClockwise", Value::Bool(false)),
         ]);
         let g = UiGraphic::from_value(&image).unwrap();
-        assert_eq!((g.enabled, g.material.is_null(), g.color), (true, true, [1.0, 0.5, 0.25, 0.75]));
-        let GraphicKind::Image(i) = g.kind else { panic!("an Image") };
-        assert_eq!((i.sprite.path_id, i.kind, i.fill_method), (9, ImageType::Filled, FillMethod::Radial180));
-        assert_eq!((i.fill_amount, i.fill_origin, i.fill_clockwise, i.fill_center), (1.0, 2, false, true));
+        assert_eq!(
+            (g.enabled, g.material.is_null(), g.color),
+            (true, true, [1.0, 0.5, 0.25, 0.75])
+        );
+        let GraphicKind::Image(i) = g.kind else {
+            panic!("an Image")
+        };
+        assert_eq!(
+            (i.sprite.path_id, i.kind, i.fill_method),
+            (9, ImageType::Filled, FillMethod::Radial180)
+        );
+        assert_eq!(
+            (
+                i.fill_amount,
+                i.fill_origin,
+                i.fill_clockwise,
+                i.fill_center
+            ),
+            (1.0, 2, false, true)
+        );
         assert_eq!(i.pixels_per_unit_multiplier, 1.0);
 
         let raw = obj(vec![("m_GameObject", pptr(5)), ("m_Texture", pptr(7))]);
         let g = UiGraphic::from_value(&raw).unwrap();
         assert_eq!(g.color, [1.0; 4]);
-        assert_eq!(g.kind, GraphicKind::RawImage { texture: PPtr { file_id: 0, path_id: 7 }, uv_rect: [0.0, 0.0, 1.0, 1.0] });
+        assert_eq!(
+            g.kind,
+            GraphicKind::RawImage {
+                texture: PPtr {
+                    file_id: 0,
+                    path_id: 7
+                },
+                uv_rect: [0.0, 0.0, 1.0, 1.0]
+            }
+        );
         assert!(UiGraphic::from_value(&obj(vec![("m_GameObject", pptr(5))])).is_err());
     }
 
@@ -583,9 +680,15 @@ mod tests {
             packed: true,
         };
         let pixels = |uv: [f32; 4]| uv.map(|x| (x * 1000.0).round());
-        assert_eq!(pixels(sprite.outer_uv([1000.0; 2])), [100.0, 200.0, 160.0, 260.0]);
+        assert_eq!(
+            pixels(sprite.outer_uv([1000.0; 2])),
+            [100.0, 200.0, 160.0, 260.0]
+        );
         // The borders are measured from the untrimmed rect, at (96, 196).
-        assert_eq!(pixels(sprite.inner_uv([1000.0; 2])), [112.0, 204.0, 144.0, 252.0]);
+        assert_eq!(
+            pixels(sprite.inner_uv([1000.0; 2])),
+            [112.0, 204.0, 144.0, 252.0]
+        );
         assert_eq!(sprite.padding(), [4.0, 4.0, 0.0, 0.0]);
         assert!(sprite.has_border());
     }

@@ -200,7 +200,9 @@ fn write_node(tree: &TypeTree, i: usize, v: &Value, out: &mut Vec<u8>, path: &st
             align |= nodes[array].aligns();
             let mut ac = tree.children(array);
             ac.next();
-            let pair = ac.next().ok_or_else(|| bad(format!("{path}: map without pair")))?;
+            let pair = ac
+                .next()
+                .ok_or_else(|| bad(format!("{path}: map without pair")))?;
             let mut pc = tree.children(pair);
             let (f, s) = match (pc.next(), pc.next()) {
                 (Some(f), Some(s)) => (f, s),
@@ -223,9 +225,9 @@ fn write_node(tree: &TypeTree, i: usize, v: &Value, out: &mut Vec<u8>, path: &st
             }
             Some(_) => {
                 for c in tree.children(i) {
-                    let fv = v.get(&nodes[c].name).ok_or_else(|| {
-                        bad(format!("{path}: missing field {}", nodes[c].name))
-                    })?;
+                    let fv = v
+                        .get(&nodes[c].name)
+                        .ok_or_else(|| bad(format!("{path}: missing field {}", nodes[c].name)))?;
                     write_node(tree, c, fv, out, &path)?;
                 }
             }
@@ -244,7 +246,13 @@ fn write_node(tree: &TypeTree, i: usize, v: &Value, out: &mut Vec<u8>, path: &st
     Ok(())
 }
 
-fn write_array(tree: &TypeTree, array: usize, v: &Value, out: &mut Vec<u8>, path: &str) -> Result<()> {
+fn write_array(
+    tree: &TypeTree,
+    array: usize,
+    v: &Value,
+    out: &mut Vec<u8>,
+    path: &str,
+) -> Result<()> {
     let elem = tree
         .children(array)
         .nth(1)
@@ -386,7 +394,10 @@ impl SerializedFileWriter {
         let mut off = 0u64;
         for o in &self.objects {
             if o.type_index >= self.types.len() {
-                return Err(bad(format!("object {} has type index out of range", o.path_id)));
+                return Err(bad(format!(
+                    "object {} has type index out of range",
+                    o.path_id
+                )));
             }
             offsets.push(off);
             off = (off + o.data.len() as u64 + 7) & !7;
@@ -515,7 +526,12 @@ impl BundleWriter {
         let mut stream = Vec::new();
         let mut dir = Vec::new();
         for n in &self.nodes {
-            dir.push((stream.len() as i64, n.data.len() as i64, n.flags, n.path.as_str()));
+            dir.push((
+                stream.len() as i64,
+                n.data.len() as i64,
+                n.flags,
+                n.path.as_str(),
+            ));
             stream.extend_from_slice(&n.data);
         }
         let chunk = match self.compression {
@@ -624,7 +640,10 @@ mod tests {
         assert_eq!(r.position(), bytes.len());
         assert_eq!(back.path("m_Name").unwrap().as_str(), Some("Cube"));
         assert_eq!(back.path("m_Pos.y").unwrap().as_f32(), Some(1.5));
-        assert_eq!(back.path("m_Bytes").unwrap().as_bytes(), Some(&[7u8, 8, 9][..]));
+        assert_eq!(
+            back.path("m_Bytes").unwrap().as_bytes(),
+            Some(&[7u8, 8, 9][..])
+        );
         assert_eq!(back.path("m_Ref.m_PathID").unwrap().as_i64(), Some(-3));
     }
 

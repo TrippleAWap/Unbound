@@ -32,7 +32,8 @@ impl PPtr {
             .and_then(Value::as_i64)
             .ok_or_else(|| Error::missing("PPtr", "m_PathID"))?;
         Ok(Self {
-            file_id: i32::try_from(file_id).map_err(|_| Error::malformed("m_FileID out of range"))?,
+            file_id: i32::try_from(file_id)
+                .map_err(|_| Error::malformed("m_FileID out of range"))?,
             path_id,
         })
     }
@@ -102,7 +103,11 @@ pub(crate) fn pptr_array(v: &Value, class: &'static str, name: &str) -> Result<V
 pub(crate) fn string_array(v: &Value, name: &str) -> Vec<String> {
     v.get(name)
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|s| s.as_str().map(str::to_owned))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -275,13 +280,17 @@ impl RendererBase {
     /// The baked lightmap set this renderer samples (index into `LightmapSettings::lightmaps`),
     /// or `None` for the two sentinels.
     pub fn baked_lightmap(&self) -> Option<usize> {
-        (self.lightmap_index < Self::LIGHTMAP_REALTIME_ONLY).then_some(usize::from(self.lightmap_index))
+        (self.lightmap_index < Self::LIGHTMAP_REALTIME_ONLY)
+            .then_some(usize::from(self.lightmap_index))
     }
 
     pub(crate) fn from_value(v: &Value, class: &'static str) -> Result<Self> {
         let sbi = v.get("m_StaticBatchInfo");
-        let small = |name: &str, default: u8| u8::try_from(opt_i64(v, name, default.into())).unwrap_or(default);
-        let index = |name: &str| u16::try_from(opt_i64(v, name, 0xFFFF)).unwrap_or(Self::LIGHTMAP_NONE);
+        let small = |name: &str, default: u8| {
+            u8::try_from(opt_i64(v, name, default.into())).unwrap_or(default)
+        };
+        let index =
+            |name: &str| u16::try_from(opt_i64(v, name, 0xFFFF)).unwrap_or(Self::LIGHTMAP_NONE);
         let legacy_probes = v.get("m_UseLightProbes").and_then(Value::as_bool);
         let light_probe_usage = match (v.get("m_LightProbeUsage"), legacy_probes) {
             (Some(_), _) | (None, None) => small("m_LightProbeUsage", 1),
@@ -330,7 +339,8 @@ impl MeshRenderer {
     pub fn from_value(v: &Value) -> Result<Self> {
         Ok(Self {
             base: RendererBase::from_value(v, "MeshRenderer")?,
-            additional_vertex_streams: opt_pptr(v, "m_AdditionalVertexStreams").filter(|p| !p.is_null()),
+            additional_vertex_streams: opt_pptr(v, "m_AdditionalVertexStreams")
+                .filter(|p| !p.is_null()),
         })
     }
 }
@@ -464,7 +474,10 @@ impl Material {
 
     /// Texture slot by property name (e.g. `"_MainTex"`).
     pub fn texture(&self, name: &str) -> Option<&TexEnv> {
-        self.textures.iter().find(|(n, _)| n == name).map(|(_, t)| t)
+        self.textures
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, t)| t)
     }
 
     /// Float property by name.
@@ -579,7 +592,9 @@ impl AssetBundleManifest {
             name: opt_string(v, "m_Name"),
             preload_table: pptr_array(v, C, "m_PreloadTable")?,
             container,
-            main_asset: v.get("m_MainAsset").and_then(|m| AssetInfo::from_value(m).ok()),
+            main_asset: v
+                .get("m_MainAsset")
+                .and_then(|m| AssetInfo::from_value(m).ok()),
             runtime_compatibility: opt_i64(v, "m_RuntimeCompatibility", 0) as u32,
             asset_bundle_name: opt_string(v, "m_AssetBundleName"),
             dependencies: string_array(v, "m_Dependencies"),
@@ -612,14 +627,21 @@ pub(crate) mod test_values {
     pub fn pptr(file_id: i32, path_id: i64) -> Value {
         obj(
             "PPtr",
-            vec![("m_FileID", Value::Int(file_id.into())), ("m_PathID", Value::Int(path_id))],
+            vec![
+                ("m_FileID", Value::Int(file_id.into())),
+                ("m_PathID", Value::Int(path_id)),
+            ],
         )
     }
 
     pub fn v3(x: f32, y: f32, z: f32) -> Value {
         obj(
             "Vector3f",
-            vec![("x", Value::Float(x)), ("y", Value::Float(y)), ("z", Value::Float(z))],
+            vec![
+                ("x", Value::Float(x)),
+                ("y", Value::Float(y)),
+                ("z", Value::Float(z)),
+            ],
         )
     }
 
@@ -652,11 +674,22 @@ mod tests {
         assert_eq!(g.name, "Cube");
         assert_eq!(g.layer, 5);
         assert!(!g.is_active);
-        assert_eq!(g.components, vec![PPtr { file_id: 0, path_id: 2 }]);
+        assert_eq!(
+            g.components,
+            vec![PPtr {
+                file_id: 0,
+                path_id: 2
+            }]
+        );
 
         let q = obj(
             "Quaternionf",
-            vec![("x", Value::Float(0.0)), ("y", Value::Float(0.0)), ("z", Value::Float(0.0)), ("w", Value::Float(1.0))],
+            vec![
+                ("x", Value::Float(0.0)),
+                ("y", Value::Float(0.0)),
+                ("z", Value::Float(0.0)),
+                ("w", Value::Float(1.0)),
+            ],
         );
         let t = obj(
             "Transform",
@@ -682,13 +715,30 @@ mod tests {
             "UnityTexEnv",
             vec![
                 ("m_Texture", pptr(0, 7)),
-                ("m_Scale", obj("Vector2f", vec![("x", Value::Float(2.0)), ("y", Value::Float(2.0))])),
-                ("m_Offset", obj("Vector2f", vec![("x", Value::Float(0.0)), ("y", Value::Float(0.5))])),
+                (
+                    "m_Scale",
+                    obj(
+                        "Vector2f",
+                        vec![("x", Value::Float(2.0)), ("y", Value::Float(2.0))],
+                    ),
+                ),
+                (
+                    "m_Offset",
+                    obj(
+                        "Vector2f",
+                        vec![("x", Value::Float(0.0)), ("y", Value::Float(0.5))],
+                    ),
+                ),
             ],
         );
         let color = obj(
             "ColorRGBA",
-            vec![("r", Value::Float(1.0)), ("g", Value::Float(0.5)), ("b", Value::Float(0.0)), ("a", Value::Float(1.0))],
+            vec![
+                ("r", Value::Float(1.0)),
+                ("g", Value::Float(0.5)),
+                ("b", Value::Float(0.0)),
+                ("a", Value::Float(1.0)),
+            ],
         );
         let m = obj(
             "Material",
@@ -703,15 +753,30 @@ mod tests {
                         "UnityPropertySheet",
                         vec![
                             ("m_TexEnvs", Value::Map(vec![(s("_MainTex"), texenv)])),
-                            ("m_Floats", Value::Map(vec![(s("_Cutoff"), Value::Float(0.5))])),
-                            ("m_Colors", Value::Array(vec![obj("pair", vec![("first", s("_Color")), ("second", color)])])),
+                            (
+                                "m_Floats",
+                                Value::Map(vec![(s("_Cutoff"), Value::Float(0.5))]),
+                            ),
+                            (
+                                "m_Colors",
+                                Value::Array(vec![obj(
+                                    "pair",
+                                    vec![("first", s("_Color")), ("second", color)],
+                                )]),
+                            ),
                         ],
                     ),
                 ),
             ],
         );
         let m = Material::from_value(&m).unwrap();
-        assert_eq!(m.shader, PPtr { file_id: 1, path_id: 46 });
+        assert_eq!(
+            m.shader,
+            PPtr {
+                file_id: 1,
+                path_id: 46
+            }
+        );
         assert!(m.has_keyword("_ALPHATEST_ON"));
         assert_eq!(m.texture("_MainTex").unwrap().texture.path_id, 7);
         assert_eq!(m.texture("_MainTex").unwrap().offset, [0.0, 0.5]);
@@ -724,14 +789,24 @@ mod tests {
     fn manifest_preload_bounds() {
         let ai = obj(
             "AssetInfo",
-            vec![("preloadIndex", Value::Int(1)), ("preloadSize", Value::Int(5)), ("asset", pptr(0, 3))],
+            vec![
+                ("preloadIndex", Value::Int(1)),
+                ("preloadSize", Value::Int(5)),
+                ("asset", pptr(0, 3)),
+            ],
         );
         let m = obj(
             "AssetBundle",
             vec![
                 ("m_Name", s("bundle")),
-                ("m_PreloadTable", Value::Array(vec![pptr(0, 1), pptr(0, 2), pptr(0, 3)])),
-                ("m_Container", Value::Map(vec![(s("assets/x.prefab"), ai.clone())])),
+                (
+                    "m_PreloadTable",
+                    Value::Array(vec![pptr(0, 1), pptr(0, 2), pptr(0, 3)]),
+                ),
+                (
+                    "m_Container",
+                    Value::Map(vec![(s("assets/x.prefab"), ai.clone())]),
+                ),
                 ("m_MainAsset", ai),
                 ("m_IsStreamedSceneAssetBundle", Value::Bool(false)),
             ],
@@ -740,7 +815,11 @@ mod tests {
         assert_eq!(m.container[0].0, "assets/x.prefab");
         // preloadSize past the end is clamped to empty rather than panicking.
         assert!(m.preload_for(&m.container[0].1).is_empty());
-        let ok = AssetInfo { preload_index: 1, preload_size: 2, asset: PPtr::default() };
+        let ok = AssetInfo {
+            preload_index: 1,
+            preload_size: 2,
+            asset: PPtr::default(),
+        };
         assert_eq!(m.preload_for(&ok).len(), 2);
     }
 }

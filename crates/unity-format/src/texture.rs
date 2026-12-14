@@ -111,7 +111,12 @@ impl TextureFormat {
     fn texel_bytes(self) -> Option<usize> {
         Some(match self {
             Self::ALPHA8 | Self::R8 => 1,
-            Self::ARGB4444 | Self::RGB565 | Self::R16 | Self::RGBA4444 | Self::RHALF | Self::RG16 => 2,
+            Self::ARGB4444
+            | Self::RGB565
+            | Self::R16
+            | Self::RGBA4444
+            | Self::RHALF
+            | Self::RG16 => 2,
             Self::RGB24 => 3,
             Self::RGBA32
             | Self::ARGB32
@@ -134,7 +139,11 @@ impl TextureFormat {
     /// so only level 0 can be decoded), for formats without a known layout, and on overflow.
     pub fn mip_bytes(self, w: u32, h: u32) -> Option<usize> {
         let (w, h) = (usize::try_from(w).ok()?, usize::try_from(h).ok()?);
-        let blocks = |dim: usize, bytes: usize| w.div_ceil(dim).checked_mul(h.div_ceil(dim))?.checked_mul(bytes);
+        let blocks = |dim: usize, bytes: usize| {
+            w.div_ceil(dim)
+                .checked_mul(h.div_ceil(dim))?
+                .checked_mul(bytes)
+        };
         if let Some(bytes) = self.block_bytes() {
             return blocks(4, bytes);
         }
@@ -313,7 +322,10 @@ impl Texture2D {
     // fails the consistency test for multi-image textures and falls back to the mip-chain sum.
     pub fn image_bytes(&self, data_len: usize) -> Option<usize> {
         let images = self.image_count.max(1) as usize;
-        let fits = |size: usize| size.checked_mul(images).is_some_and(|total| total <= data_len);
+        let fits = |size: usize| {
+            size.checked_mul(images)
+                .is_some_and(|total| total <= data_len)
+        };
         let chain = self.chain_bytes(self.mip_levels());
         let declared = self.complete_image_size as usize;
         if declared > 0 && fits(declared) && chain.is_none_or(|c| declared >= c) {
@@ -338,16 +350,22 @@ impl Texture2D {
         let fail = |msg: String| Error::TextureDecode(msg);
         let levels = self.mip_levels();
         if level >= levels {
-            return Err(fail(format!("mip level {level} out of range ({levels} levels)")));
+            return Err(fail(format!(
+                "mip level {level} out of range ({levels} levels)"
+            )));
         }
         let images = self.image_count.max(1);
         if image >= images {
-            return Err(fail(format!("image {image} out of range ({images} images)")));
+            return Err(fail(format!(
+                "image {image} out of range ({images} images)"
+            )));
         }
         let image_start = |image: u32| -> Result<(usize, usize)> {
-            let size = self
-                .image_bytes(data_len)
-                .ok_or_else(|| fail(format!("{data_len} bytes of pixel data do not hold {images} images")))?;
+            let size = self.image_bytes(data_len).ok_or_else(|| {
+                fail(format!(
+                    "{data_len} bytes of pixel data do not hold {images} images"
+                ))
+            })?;
             let start = size
                 .checked_mul(image as usize)
                 .ok_or_else(|| fail(format!("image {image} offset overflows")))?;
@@ -389,7 +407,12 @@ impl Texture2D {
 
     /// Decodes mip `level` of image 0 of `data` (the inline image data or the resolved stream
     /// bytes) to RGBA8; see [`decode_texture`].
-    pub fn decode_mip(&self, data: &[u8], level: u32, engine: Option<UnityVersion>) -> Result<RgbaImage> {
+    pub fn decode_mip(
+        &self,
+        data: &[u8],
+        level: u32,
+        engine: Option<UnityVersion>,
+    ) -> Result<RgbaImage> {
         let (w, h) = self.mip_dims(level);
         decode_texture(self.format, w, h, self.mip_data(data, 0, level)?, engine)
     }
@@ -447,22 +470,41 @@ impl Cubemap {
     }
 
     /// Decodes mip `level` of `face` (0..6 in `CubemapFace` order) to RGBA8.
-    pub fn decode_face(&self, data: &[u8], face: u32, level: u32, engine: Option<UnityVersion>) -> Result<RgbaImage> {
+    pub fn decode_face(
+        &self,
+        data: &[u8],
+        face: u32,
+        level: u32,
+        engine: Option<UnityVersion>,
+    ) -> Result<RgbaImage> {
         let (w, h) = self.texture.mip_dims(level);
-        decode_texture(self.texture.format, w, h, self.face_data(data, face, level)?, engine)
+        decode_texture(
+            self.texture.format,
+            w,
+            h,
+            self.face_data(data, face, level)?,
+            engine,
+        )
     }
 
     /// Decodes mip `level` of `face` (0..6 in `CubemapFace` order) to float RGBA.
     pub fn decode_face_hdr(&self, data: &[u8], face: u32, level: u32) -> Result<HdrImage> {
         let (w, h) = self.texture.mip_dims(level);
-        decode_texture_hdr(self.texture.format, w, h, self.face_data(data, face, level)?)
+        decode_texture_hdr(
+            self.texture.format,
+            w,
+            h,
+            self.face_data(data, face, level)?,
+        )
     }
 
     // SPEC-GAP: §6.8 crunched cubemaps are assumed to hold one crunched blob per face; a single
     // six-face blob fails to decode (the crunch decoder accepts one face only).
     fn face_data<'a>(&self, data: &'a [u8], face: u32, level: u32) -> Result<&'a [u8]> {
         if face >= Self::FACES {
-            return Err(Error::TextureDecode(format!("cubemap face {face} out of range")));
+            return Err(Error::TextureDecode(format!(
+                "cubemap face {face} out of range"
+            )));
         }
         self.texture.mip_data(data, face, level)
     }
@@ -489,13 +531,21 @@ fn run_decoder(
     match catch_unwind(AssertUnwindSafe(|| f(&mut px))) {
         Ok(Ok(())) => Ok(bgra_to_rgba(&px)),
         Ok(Err(e)) => Err(Error::TextureDecode(e.to_owned())),
-        Err(_) => Err(Error::TextureDecode("decoder panicked on malformed data".into())),
+        Err(_) => Err(Error::TextureDecode(
+            "decoder panicked on malformed data".into(),
+        )),
     }
 }
 
 /// Checks that `data` holds every block of mip 0 before the output image is allocated, so the
 /// declared dimensions alone cannot force a large allocation.
-fn check_block_data(data: &[u8], w: usize, h: usize, block_dim: usize, block_bytes: usize) -> Result<()> {
+fn check_block_data(
+    data: &[u8],
+    w: usize,
+    h: usize,
+    block_dim: usize,
+    block_bytes: usize,
+) -> Result<()> {
     let need = w.div_ceil(block_dim) * h.div_ceil(block_dim) * block_bytes;
     if data.len() < need {
         return Err(Error::TextureDecode(format!(
@@ -564,10 +614,16 @@ fn check_crunch(data: &[u8], w: usize, h: usize) -> Result<()> {
     };
     let grid = |w: usize, h: usize| (w.div_ceil(4), h.div_ceil(4));
     if grid(header.width, header.height) != grid(w, h) {
-        return fail(format!("crunch header is {}x{}, texture is {w}x{h}", header.width, header.height));
+        return fail(format!(
+            "crunch header is {}x{}, texture is {w}x{h}",
+            header.width, header.height
+        ));
     }
     if header.faces != 1 {
-        return fail(format!("crunched data holds {} faces, expected 1", header.faces));
+        return fail(format!(
+            "crunched data holds {} faces, expected 1",
+            header.faces
+        ));
     }
     let blocks = w.div_ceil(4) * h.div_ceil(4);
     if header.level0_len.saturating_mul(8) < blocks {
@@ -602,9 +658,19 @@ fn raw_len(data: &[u8], w: usize, h: usize, bpp: usize) -> Result<usize> {
     }
 }
 
-fn raw<const BPP: usize>(data: &[u8], w: usize, h: usize, f: impl Fn(&[u8]) -> [u8; 4]) -> Result<Vec<u8>> {
+fn raw<const BPP: usize>(
+    data: &[u8],
+    w: usize,
+    h: usize,
+    f: impl Fn(&[u8]) -> [u8; 4],
+) -> Result<Vec<u8>> {
     let need = raw_len(data, w, h, BPP)?;
-    Ok(data[..need].as_chunks::<BPP>().0.iter().flat_map(|p| f(p)).collect())
+    Ok(data[..need]
+        .as_chunks::<BPP>()
+        .0
+        .iter()
+        .flat_map(|p| f(p))
+        .collect())
 }
 
 /// Largest finite half-float.
@@ -626,7 +692,12 @@ fn raw_hdr<const BPP: usize>(
     f: impl Fn(&[u8]) -> [f32; 4],
 ) -> Result<Vec<[f32; 4]>> {
     let need = raw_len(data, w, h, BPP)?;
-    Ok(data[..need].as_chunks::<BPP>().0.iter().map(|p| f(p).map(sanitize)).collect())
+    Ok(data[..need]
+        .as_chunks::<BPP>()
+        .0
+        .iter()
+        .map(|p| f(p).map(sanitize))
+        .collect())
 }
 
 fn unorm(f: f32) -> u8 {
@@ -656,7 +727,8 @@ fn rgb9e5(v: u32) -> [f32; 3] {
 /// Decodes BC6H (unsigned) to half-float RGB texels after checking `data` holds every block.
 fn bc6h_texels(data: &[u8], w: usize, h: usize) -> Result<Vec<[u16; 3]>> {
     check_block_data(data, w, h, 4, 16)?;
-    bc6h::decode_image(data, w, h).ok_or_else(|| Error::TextureDecode(format!("BC6H data too short for {w}x{h}")))
+    bc6h::decode_image(data, w, h)
+        .ok_or_else(|| Error::TextureDecode(format!("BC6H data too short for {w}x{h}")))
 }
 
 /// 8-bit BC6H channel: the half value times 255, clamped and truncated (texture2ddecoder's rule,
@@ -717,12 +789,18 @@ pub fn decode_texture(
             .flat_map(|[r, g, b]| [bc6h_unorm(r), bc6h_unorm(g), bc6h_unorm(b), 255])
             .collect()
     } else if let Some(f) = block {
-        let block_bytes = format.block_bytes().ok_or(Error::UnsupportedTextureFormat(format.0))?;
+        let block_bytes = format
+            .block_bytes()
+            .ok_or(Error::UnsupportedTextureFormat(format.0))?;
         check_block_data(data, w, h, 4, block_bytes)?;
         let mut rgba = run_decoder(|px| f(data, w, h, px), w, h)?;
         match format {
-            TextureFormat::BC4 | TextureFormat::EAC_R | TextureFormat::EAC_R_SIGNED => gpu_channels(&mut rgba, 1),
-            TextureFormat::BC5 | TextureFormat::EAC_RG | TextureFormat::EAC_RG_SIGNED => gpu_channels(&mut rgba, 2),
+            TextureFormat::BC4 | TextureFormat::EAC_R | TextureFormat::EAC_R_SIGNED => {
+                gpu_channels(&mut rgba, 1)
+            }
+            TextureFormat::BC5 | TextureFormat::EAC_RG | TextureFormat::EAC_RG_SIGNED => {
+                gpu_channels(&mut rgba, 2)
+            }
             _ => {}
         }
         rgba
@@ -754,7 +832,12 @@ pub fn decode_texture(
                 let r = ((v >> 11) & 0x1F) as u8;
                 let g = ((v >> 5) & 0x3F) as u8;
                 let b = (v & 0x1F) as u8;
-                [(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2), 255]
+                [
+                    (r << 3) | (r >> 2),
+                    (g << 2) | (g >> 4),
+                    (b << 3) | (b >> 2),
+                    255,
+                ]
             })?,
             TextureFormat::ARGB4444 => raw::<2>(data, w, h, |p| {
                 let v = le16(p);
@@ -766,18 +849,25 @@ pub fn decode_texture(
                 let n = |s: u16| (((v >> s) & 0xF) as u8) * 17;
                 [n(12), n(8), n(4), n(0)]
             })?,
-            TextureFormat::RHALF => raw::<2>(data, w, h, |p| [unorm(f16_to_f32(le16(p))), 0, 0, 255])?,
+            TextureFormat::RHALF => {
+                raw::<2>(data, w, h, |p| [unorm(f16_to_f32(le16(p))), 0, 0, 255])?
+            }
             TextureFormat::RGHALF => raw::<4>(data, w, h, |p| {
-                [unorm(f16_to_f32(le16(p))), unorm(f16_to_f32(le16(&p[2..]))), 0, 255]
+                [
+                    unorm(f16_to_f32(le16(p))),
+                    unorm(f16_to_f32(le16(&p[2..]))),
+                    0,
+                    255,
+                ]
             })?,
             TextureFormat::RGBAHALF => raw::<8>(data, w, h, |p| {
                 let c = |i: usize| unorm(f16_to_f32(le16(&p[i * 2..])));
                 [c(0), c(1), c(2), c(3)]
             })?,
             TextureFormat::RFLOAT => raw::<4>(data, w, h, |p| [unorm(le_f32(p)), 0, 0, 255])?,
-            TextureFormat::RGFLOAT => {
-                raw::<8>(data, w, h, |p| [unorm(le_f32(p)), unorm(le_f32(&p[4..])), 0, 255])?
-            }
+            TextureFormat::RGFLOAT => raw::<8>(data, w, h, |p| {
+                [unorm(le_f32(p)), unorm(le_f32(&p[4..])), 0, 255]
+            })?,
             TextureFormat::RGBAFLOAT => raw::<16>(data, w, h, |p| {
                 let c = |i: usize| unorm(le_f32(&p[i * 4..]));
                 [c(0), c(1), c(2), c(3)]
@@ -808,26 +898,42 @@ pub fn decode_texture(
 /// (r, g, b, 1). Every other format goes through [`decode_texture`] and comes out as byte / 255 with
 /// no color-space conversion; that path has no engine version, so crunched data uses Unity's crunch
 /// fork. NaN and infinities become 0, and values are clamped to ±65504.
-pub fn decode_texture_hdr(format: TextureFormat, width: u32, height: u32, data: &[u8]) -> Result<HdrImage> {
+pub fn decode_texture_hdr(
+    format: TextureFormat,
+    width: u32,
+    height: u32,
+    data: &[u8],
+) -> Result<HdrImage> {
     let (w, h) = check_dims(width, height)?;
     let half = |p: &[u8], i: usize| f16_to_f32(le16(&p[i * 2..]));
     let float = |p: &[u8], i: usize| le_f32(&p[i * 4..]);
     let rgba = match format {
         TextureFormat::RHALF => raw_hdr::<2>(data, w, h, |p| [half(p, 0), 0.0, 0.0, 1.0])?,
         TextureFormat::RGHALF => raw_hdr::<4>(data, w, h, |p| [half(p, 0), half(p, 1), 0.0, 1.0])?,
-        TextureFormat::RGBAHALF => raw_hdr::<8>(data, w, h, |p| [half(p, 0), half(p, 1), half(p, 2), half(p, 3)])?,
+        TextureFormat::RGBAHALF => raw_hdr::<8>(data, w, h, |p| {
+            [half(p, 0), half(p, 1), half(p, 2), half(p, 3)]
+        })?,
         TextureFormat::RFLOAT => raw_hdr::<4>(data, w, h, |p| [float(p, 0), 0.0, 0.0, 1.0])?,
-        TextureFormat::RGFLOAT => raw_hdr::<8>(data, w, h, |p| [float(p, 0), float(p, 1), 0.0, 1.0])?,
-        TextureFormat::RGBAFLOAT => {
-            raw_hdr::<16>(data, w, h, |p| [float(p, 0), float(p, 1), float(p, 2), float(p, 3)])?
+        TextureFormat::RGFLOAT => {
+            raw_hdr::<8>(data, w, h, |p| [float(p, 0), float(p, 1), 0.0, 1.0])?
         }
+        TextureFormat::RGBAFLOAT => raw_hdr::<16>(data, w, h, |p| {
+            [float(p, 0), float(p, 1), float(p, 2), float(p, 3)]
+        })?,
         TextureFormat::RGB9E5_FLOAT => raw_hdr::<4>(data, w, h, |p| {
             let [r, g, b] = rgb9e5(le_u32(p));
             [r, g, b, 1.0]
         })?,
         TextureFormat::BC6H => bc6h_texels(data, w, h)?
             .into_iter()
-            .map(|[r, g, b]| [sanitize(f16_to_f32(r)), sanitize(f16_to_f32(g)), sanitize(f16_to_f32(b)), 1.0])
+            .map(|[r, g, b]| {
+                [
+                    sanitize(f16_to_f32(r)),
+                    sanitize(f16_to_f32(g)),
+                    sanitize(f16_to_f32(b)),
+                    1.0,
+                ]
+            })
             .collect(),
         _ => decode_texture(format, width, height, data, None)?
             .rgba
@@ -873,7 +979,10 @@ mod tests {
         }
         let b = v.to_bits();
         let exp = ((b >> 23) & 0xFF) as i32 - 127 + 15;
-        assert!((1..31).contains(&exp) && b & 0x1FFF == 0, "{v} is not exact in f16");
+        assert!(
+            (1..31).contains(&exp) && b & 0x1FFF == 0,
+            "{v} is not exact in f16"
+        );
         ((b >> 16) & 0x8000) as u16 | ((exp as u16) << 10) | ((b >> 13) & 0x3FF) as u16
     }
 
@@ -911,14 +1020,35 @@ mod tests {
 
     #[test]
     fn raw_formats() {
-        assert_eq!(dec(TextureFormat::RGBA32, 1, 1, &[1, 2, 3, 4]), [1, 2, 3, 4]);
-        assert_eq!(dec(TextureFormat::ARGB32, 1, 1, &[4, 1, 2, 3]), [1, 2, 3, 4]);
-        assert_eq!(dec(TextureFormat::BGRA32, 1, 1, &[3, 2, 1, 4]), [1, 2, 3, 4]);
-        assert_eq!(dec(TextureFormat::RGB24, 2, 1, &[1, 2, 3, 4, 5, 6]), [1, 2, 3, 255, 4, 5, 6, 255]);
+        assert_eq!(
+            dec(TextureFormat::RGBA32, 1, 1, &[1, 2, 3, 4]),
+            [1, 2, 3, 4]
+        );
+        assert_eq!(
+            dec(TextureFormat::ARGB32, 1, 1, &[4, 1, 2, 3]),
+            [1, 2, 3, 4]
+        );
+        assert_eq!(
+            dec(TextureFormat::BGRA32, 1, 1, &[3, 2, 1, 4]),
+            [1, 2, 3, 4]
+        );
+        assert_eq!(
+            dec(TextureFormat::RGB24, 2, 1, &[1, 2, 3, 4, 5, 6]),
+            [1, 2, 3, 255, 4, 5, 6, 255]
+        );
         assert_eq!(dec(TextureFormat::ALPHA8, 1, 1, &[9]), [255, 255, 255, 9]);
-        assert_eq!(dec(TextureFormat::RGB565, 1, 1, &0xF800u16.to_le_bytes()), [255, 0, 0, 255]);
-        assert_eq!(dec(TextureFormat::RGBA4444, 1, 1, &0xF00Fu16.to_le_bytes()), [255, 0, 0, 255]);
-        assert_eq!(dec(TextureFormat::RHALF, 1, 1, &0x3C00u16.to_le_bytes()), [255, 0, 0, 255]);
+        assert_eq!(
+            dec(TextureFormat::RGB565, 1, 1, &0xF800u16.to_le_bytes()),
+            [255, 0, 0, 255]
+        );
+        assert_eq!(
+            dec(TextureFormat::RGBA4444, 1, 1, &0xF00Fu16.to_le_bytes()),
+            [255, 0, 0, 255]
+        );
+        assert_eq!(
+            dec(TextureFormat::RHALF, 1, 1, &0x3C00u16.to_le_bytes()),
+            [255, 0, 0, 255]
+        );
         assert!(decode_texture(TextureFormat::RGBA32, 2, 2, &[0; 15], None).is_err());
         assert!(decode_texture(TextureFormat::RGBA32, 0, 2, &[], None).is_err());
         assert!(matches!(
@@ -947,7 +1077,9 @@ mod tests {
     #[test]
     fn dxt5_alpha_and_color() {
         // alpha0 = alpha1 = 128, alpha indices 0; color block solid blue (0x001F).
-        let block = [128, 128, 0, 0, 0, 0, 0, 0, 0x1F, 0x00, 0x1F, 0x00, 0, 0, 0, 0];
+        let block = [
+            128, 128, 0, 0, 0, 0, 0, 0, 0x1F, 0x00, 0x1F, 0x00, 0, 0, 0, 0,
+        ];
         let out = dec(TextureFormat::DXT5, 4, 4, &block);
         for px in out.chunks(4) {
             assert_eq!(px, [0, 0, 255, 128]);
@@ -1019,7 +1151,9 @@ mod tests {
         assert!(sym == 0 || (11..=138).contains(&sym));
         b.put(sym + 1, 14); // used symbols
         b.put(19, 5); // code-length code sizes sent, in most-probable order:
-        for code in [17, 18, 19, 20, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1] {
+        for code in [
+            17, 18, 19, 20, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1,
+        ] {
             // code 1 (code size 1), and code 18 (a long zero run) when `sym` > 0, each one bit.
             b.put(u32::from(code == 1 || (code == 18 && sym > 0)), 3);
         }
@@ -1090,14 +1224,24 @@ mod tests {
         assert!(img.chunks(4).all(|p| p == magenta));
         let t = tex(TextureFormat::DXT1_CRUNCHED, 8, 8, 4, &crn);
         assert_eq!(t.decode_mip(&crn, 0, None).unwrap().rgba, img);
-        assert!(t.decode_mip_hdr(&crn, 0).unwrap().rgba.iter().all(|p| *p == [1.0, 0.0, 1.0, 1.0]));
+        assert!(t
+            .decode_mip_hdr(&crn, 0)
+            .unwrap()
+            .rgba
+            .iter()
+            .all(|p| *p == [1.0, 0.0, 1.0, 1.0]));
         // Any size on the header's 2x2-block grid decodes.
         let img = dec(TextureFormat::DXT1_CRUNCHED, 7, 5, &crn);
         assert_eq!(img.len(), 7 * 5 * 4);
         assert!(img.chunks(4).all(|p| p == magenta));
         // 64x64 is 256 blocks: the full stream takes 72 bytes; the check asks for 32.
         for len in [72, 32] {
-            let img = dec(TextureFormat::DXT1_CRUNCHED, 64, 64, &crunch_dxt1(64, 64, len));
+            let img = dec(
+                TextureFormat::DXT1_CRUNCHED,
+                64,
+                64,
+                &crunch_dxt1(64, 64, len),
+            );
             assert!(img.chunks(4).all(|p| p == magenta), "{len} bytes");
         }
         // texture2ddecoder alone decodes a stream that is too short, repeating its last byte; the
@@ -1124,7 +1268,12 @@ mod tests {
             assert!(decode_texture_hdr(TextureFormat::DXT1_CRUNCHED, w, h, data).is_err());
         };
         // A declared size off the header's block grid fails before anything is allocated.
-        rejects(&crn, 16384, 16384, "crunch header is 8x8, texture is 16384x16384");
+        rejects(
+            &crn,
+            16384,
+            16384,
+            "crunch header is 8x8, texture is 16384x16384",
+        );
         rejects(&crn, 8, 4, "crunch header is 8x8");
         rejects(&crn, 9, 8, "crunch header is 8x8");
         let mut six = crn.clone();
@@ -1156,7 +1305,9 @@ mod tests {
     #[test]
     fn srgb_only_for_formats_with_an_srgb_variant() {
         let mut t = tex(TextureFormat::RGBA32, 4, 4, 1, &[]);
-        for f in [3, 4, 5, 10, 11, 12, 14, 25, 28, 29, 34, 45, 46, 47, 48, 59, 62, 63, 64, 65] {
+        for f in [
+            3, 4, 5, 10, 11, 12, 14, 25, 28, 29, 34, 45, 46, 47, 48, 59, 62, 63, 64, 65,
+        ] {
             t.format = TextureFormat(f);
             t.color_space = 1;
             assert!(t.is_srgb(), "{f}");
@@ -1164,7 +1315,10 @@ mod tests {
             assert!(!t.is_srgb(), "{f} with linear data");
         }
         t.color_space = 1;
-        let without = [1, 2, 7, 9, 13, 15, 16, 17, 18, 19, 20, 22, 24, 26, 27, 41, 42, 43, 44, 66, 71, 72, 73, 74, 75, 82];
+        let without = [
+            1, 2, 7, 9, 13, 15, 16, 17, 18, 19, 20, 22, 24, 26, 27, 41, 42, 43, 44, 66, 71, 72, 73,
+            74, 75, 82,
+        ];
         for f in without {
             t.format = TextureFormat(f);
             assert!(!t.is_srgb(), "{f}");
@@ -1203,8 +1357,12 @@ mod tests {
         assert!(out.chunks(4).all(|p| p[1] == 0 && p[2] == 0 && p[3] == 255));
         assert_eq!(&out[4 * 4..4 * 4 + 4], &[10, 0, 0, 255]);
         // EAC R11 / RG11 follow the same rule.
-        assert!(dec(TextureFormat::EAC_R, 4, 4, &[0x80; 8]).chunks(4).all(|p| p[1..] == [0, 0, 255]));
-        assert!(dec(TextureFormat::EAC_RG, 4, 4, &[0x80; 16]).chunks(4).all(|p| p[2..] == [0, 255]));
+        assert!(dec(TextureFormat::EAC_R, 4, 4, &[0x80; 8])
+            .chunks(4)
+            .all(|p| p[1..] == [0, 0, 255]));
+        assert!(dec(TextureFormat::EAC_RG, 4, 4, &[0x80; 16])
+            .chunks(4)
+            .all(|p| p[2..] == [0, 255]));
     }
 
     #[test]
@@ -1220,7 +1378,9 @@ mod tests {
     #[test]
     fn hdr_half_and_float_formats_are_exact() {
         let tiny = f32::from_bits(0x3380_0000); // 2^-24, the smallest half subnormal
-        let data = halves(&[0x3C00, 0x4000, 0xC000, 0x7BFF, 0x7C00, 0x7E00, 0x0001, 0xFC00]);
+        let data = halves(&[
+            0x3C00, 0x4000, 0xC000, 0x7BFF, 0x7C00, 0x7E00, 0x0001, 0xFC00,
+        ]);
         assert_eq!(
             hdr(TextureFormat::RHALF, 4, 2, &data),
             [1.0, 2.0, -2.0, 65504.0, 0.0, 0.0, tiny, 0.0].map(|r| [r, 0.0, 0.0, 1.0])
@@ -1230,17 +1390,39 @@ mod tests {
             [[1365.0 / 4096.0, 100.0, 0.0, 1.0]]
         );
         assert_eq!(
-            hdr(TextureFormat::RGBAHALF, 1, 1, &halves(&[0x3800, 0xB800, 0x5640, 0x3C00])),
+            hdr(
+                TextureFormat::RGBAHALF,
+                1,
+                1,
+                &halves(&[0x3800, 0xB800, 0x5640, 0x3C00])
+            ),
             [[0.5, -0.5, 100.0, 1.0]]
         );
-        let data = floats(&[1.5, 1e9, -1e9, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.1, -0.0]);
+        let data = floats(&[
+            1.5,
+            1e9,
+            -1e9,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.1,
+            -0.0,
+        ]);
         assert_eq!(
             hdr(TextureFormat::RFLOAT, 8, 1, &data),
             [1.5, 65504.0, -65504.0, 0.0, 0.0, 0.0, 0.1, -0.0].map(|r| [r, 0.0, 0.0, 1.0])
         );
-        assert_eq!(hdr(TextureFormat::RGFLOAT, 1, 1, &floats(&[0.1, 7.25])), [[0.1, 7.25, 0.0, 1.0]]);
         assert_eq!(
-            hdr(TextureFormat::RGBAFLOAT, 1, 1, &floats(&[0.1, 7.25, -3.0, 2.0])),
+            hdr(TextureFormat::RGFLOAT, 1, 1, &floats(&[0.1, 7.25])),
+            [[0.1, 7.25, 0.0, 1.0]]
+        );
+        assert_eq!(
+            hdr(
+                TextureFormat::RGBAFLOAT,
+                1,
+                1,
+                &floats(&[0.1, 7.25, -3.0, 2.0])
+            ),
             [[0.1, 7.25, -3.0, 2.0]]
         );
         // Truncated data and bad sizes are errors.
@@ -1294,7 +1476,11 @@ mod tests {
         assert_eq!((img.width, img.height, img.rgba.len()), (6, 5, 30));
         for y in 0..5 {
             for x in 0..6 {
-                assert_eq!(img.rgba[y * 6 + x], expect[(y / 4) * 2 + x / 4], "texel {x},{y}");
+                assert_eq!(
+                    img.rgba[y * 6 + x],
+                    expect[(y / 4) * 2 + x / 4],
+                    "texel {x},{y}"
+                );
             }
         }
         let bytes = dec(TextureFormat::BC6H, 6, 5, &data);
@@ -1304,7 +1490,9 @@ mod tests {
         // Reserved modes are black but opaque, like the GPU's alpha for an RGB format.
         let mut reserved = [0u8; 16];
         reserved[0] = 0x13;
-        assert!(dec(TextureFormat::BC6H, 4, 4, &reserved).chunks(4).all(|p| p == [0, 0, 0, 255]));
+        assert!(dec(TextureFormat::BC6H, 4, 4, &reserved)
+            .chunks(4)
+            .all(|p| p == [0, 0, 0, 255]));
         assert!(decode_texture_hdr(TextureFormat::BC6H, 8, 8, &data[..63]).is_err());
         assert!(decode_texture(TextureFormat::BC6H, 16384, 16384, &data, None).is_err());
     }
@@ -1318,12 +1506,31 @@ mod tests {
         assert_eq!(TextureFormat::RGBAFLOAT.mip_bytes(1, 1), Some(16));
         assert_eq!(TextureFormat::RGB9E5_FLOAT.mip_bytes(2, 1), Some(8));
         assert_eq!(TextureFormat::RGB48.mip_bytes(1, 1), Some(6));
-        for (fmt, block) in [(f(10), 8), (f(11), 16), (f(12), 16), (f(24), 16), (f(25), 16), (f(26), 8), (f(27), 16)] {
+        for (fmt, block) in [
+            (f(10), 8),
+            (f(11), 16),
+            (f(12), 16),
+            (f(24), 16),
+            (f(25), 16),
+            (f(26), 8),
+            (f(27), 16),
+        ] {
             assert_eq!(fmt.mip_bytes(4, 4), Some(block), "{fmt:?}");
             assert_eq!(fmt.mip_bytes(1, 1), Some(block), "{fmt:?} below one block");
-            assert_eq!(fmt.mip_bytes(5, 9), Some(6 * block), "{fmt:?} partial blocks");
+            assert_eq!(
+                fmt.mip_bytes(5, 9),
+                Some(6 * block),
+                "{fmt:?} partial blocks"
+            );
         }
-        for (fmt, block) in [(f(34), 8), (f(45), 8), (f(46), 8), (f(47), 16), (f(41), 8), (f(43), 16)] {
+        for (fmt, block) in [
+            (f(34), 8),
+            (f(45), 8),
+            (f(46), 8),
+            (f(47), 16),
+            (f(41), 8),
+            (f(43), 16),
+        ] {
             assert_eq!(fmt.mip_bytes(8, 4), Some(2 * block), "{fmt:?}");
         }
         assert_eq!(f(50).mip_bytes(7, 7), Some(64)); // ASTC 6x6: 2x2 blocks
@@ -1352,7 +1559,10 @@ mod tests {
             assert_eq!(f.rgba.len(), range.len() / 4);
             assert_eq!(f.rgba[0][0], f32::from(data[range.start]) / 255.0);
         }
-        assert_eq!(t.decode_mip0(&data, None).unwrap(), t.decode_mip(&data, 0, None).unwrap());
+        assert_eq!(
+            t.decode_mip0(&data, None).unwrap(),
+            t.decode_mip(&data, 0, None).unwrap()
+        );
         // Out-of-range levels and images, and truncated data, are errors.
         assert_eq!(t.mip_range(0, 3, data.len()), None);
         assert_eq!(t.mip_range(1, 0, data.len()), None);
@@ -1360,7 +1570,10 @@ mod tests {
         assert!(t.decode_mip(&data, u32::MAX, None).is_err());
         assert!(t.decode_mip(&data[..83], 2, None).is_err());
         assert!(t.decode_mip_hdr(&data[..83], 2).is_err());
-        assert_eq!(t.decode_mip(&data[..83], 1, None).unwrap().rgba, data[64..80]);
+        assert_eq!(
+            t.decode_mip(&data[..83], 1, None).unwrap().rgba,
+            data[64..80]
+        );
         assert!(t.decode_mip(&[], 0, None).is_err());
     }
 
@@ -1394,7 +1607,10 @@ mod tests {
 
     #[test]
     fn rgbahalf_mip_chain_decodes_exact_floats() {
-        let level0: Vec<u16> = [1.0, 2.0, 3.0, 4.0].iter().flat_map(|&v| [v, -v, 0.5, 1.0].map(half_bits)).collect();
+        let level0: Vec<u16> = [1.0, 2.0, 3.0, 4.0]
+            .iter()
+            .flat_map(|&v| [v, -v, 0.5, 1.0].map(half_bits))
+            .collect();
         let level1 = [100.0, 0.25, -8.0, 0.5].map(half_bits);
         let mut data = halves(&level0);
         data.extend(halves(&level1));
@@ -1405,8 +1621,14 @@ mod tests {
         assert_eq!((l0.width, l0.height), (2, 2));
         assert_eq!(l0.rgba, [1.0f32, 2.0, 3.0, 4.0].map(|v| [v, -v, 0.5, 1.0]));
         let l1 = t.decode_mip_hdr(&data, 1).unwrap();
-        assert_eq!((l1.width, l1.height, l1.rgba.as_slice()), (1, 1, &[[100.0, 0.25, -8.0, 0.5]][..]));
-        assert_eq!(t.decode_mip(&data, 1, None).unwrap().rgba, [255, 64, 0, 128]);
+        assert_eq!(
+            (l1.width, l1.height, l1.rgba.as_slice()),
+            (1, 1, &[[100.0, 0.25, -8.0, 0.5]][..])
+        );
+        assert_eq!(
+            t.decode_mip(&data, 1, None).unwrap().rgba,
+            [255, 64, 0, 128]
+        );
         assert!(t.decode_mip_hdr(&data, 2).is_err());
         assert!(t.decode_mip_hdr(&data[..39], 1).is_err());
     }
@@ -1460,7 +1682,9 @@ mod tests {
         assert_eq!(t.mip_dims(4), (16, 1));
         assert_eq!(t.mip_dims(8), (1, 1));
         assert_eq!(t.mip_dims(40), (1, 1));
-        let chain: usize = (0..9usize).map(|l| (256usize >> l).max(1) * (16usize >> l).max(1) * 4).sum();
+        let chain: usize = (0..9usize)
+            .map(|l| (256usize >> l).max(1) * (16usize >> l).max(1) * 4)
+            .sum();
         assert_eq!(t.chain_bytes(9), Some(chain));
         t.color_space = 0;
         assert!(!t.is_srgb() && !t.is_hdr());
@@ -1478,10 +1702,19 @@ mod tests {
             seed ^= seed << 17;
             seed
         };
-        let formats = [1, 3, 4, 10, 12, 15, 17, 20, 22, 24, 25, 26, 27, 34, 41, 43, 47, 48, 53, 59, 62, 74, 30, 999];
+        let formats = [
+            1, 3, 4, 10, 12, 15, 17, 20, 22, 24, 25, 26, 27, 34, 41, 43, 47, 48, 53, 59, 62, 74,
+            30, 999,
+        ];
         for _ in 0..3000 {
             let format = TextureFormat(formats[next() as usize % formats.len()]);
-            let mut t = tex(format, (next() % 300) as u32, (next() % 300) as u32, next() as u32 % 40, &[]);
+            let mut t = tex(
+                format,
+                (next() % 300) as u32,
+                (next() % 300) as u32,
+                next() as u32 % 40,
+                &[],
+            );
             t.image_count = next() as u32 % 9;
             t.complete_image_size = next() as u32 % 400;
             let len = next() as usize % 301;
@@ -1537,7 +1770,11 @@ mod tests {
                     "m_StreamData",
                     obj(
                         "StreamingInfo",
-                        vec![("offset", Value::UInt(stream.0)), ("size", Value::UInt(stream.1)), ("path", s(stream.2))],
+                        vec![
+                            ("offset", Value::UInt(stream.0)),
+                            ("size", Value::UInt(stream.1)),
+                            ("path", s(stream.2)),
+                        ],
                     ),
                 ),
                 ("m_SourceTextures", Value::Array(vec![pptr(0, 7)])),
@@ -1552,10 +1789,16 @@ mod tests {
                 let img = cube.decode_face_hdr(data, face, level).unwrap();
                 let dims = (2 >> level, 2 >> level);
                 assert_eq!((img.width, img.height), dims);
-                assert!(img.rgba.iter().all(|t| *t == face_color(face, level)), "face {face} level {level}");
+                assert!(
+                    img.rgba.iter().all(|t| *t == face_color(face, level)),
+                    "face {face} level {level}"
+                );
                 let bytes = cube.decode_face(data, face, level, None).unwrap();
                 let expect = face_color(face, level).map(unorm);
-                assert!(bytes.rgba.chunks(4).all(|p| p == expect), "face {face} level {level} (8-bit)");
+                assert!(
+                    bytes.rgba.chunks(4).all(|p| p == expect),
+                    "face {face} level {level} (8-bit)"
+                );
             }
         }
         assert!(cube.decode_face(data, 6, 0, None).is_err());
@@ -1565,7 +1808,10 @@ mod tests {
         let short = &data[..data.len() - 1];
         assert!(cube.decode_face_hdr(short, 5, 1).is_err());
         assert!(cube.decode_face_hdr(short, 1, 0).is_err());
-        assert_eq!(cube.decode_face_hdr(short, 0, 1).unwrap().rgba, [face_color(0, 1)]);
+        assert_eq!(
+            cube.decode_face_hdr(short, 0, 1).unwrap().rgba,
+            [face_color(0, 1)]
+        );
     }
 
     #[test]
@@ -1578,14 +1824,23 @@ mod tests {
         assert_eq!(cube.texture.dimension, 4);
         assert_eq!(cube.texture.image_data, data);
         assert_eq!(cube.texture.stream_data, None);
-        assert_eq!(cube.source_textures, vec![PPtr { file_id: 0, path_id: 7 }]);
+        assert_eq!(
+            cube.source_textures,
+            vec![PPtr {
+                file_id: 0,
+                path_id: 7
+            }]
+        );
         assert!(cube.texture.is_hdr() && !cube.texture.is_srgb());
         assert_eq!(cube.texture.image_bytes(data.len()), Some(40));
         assert_eq!(cube.texture.mip_range(3, 1, data.len()), Some(152..160));
         check_cube_faces(&cube, &data);
         // Texture2D accepts the class-89 value; it sees all six images too.
         let t = Texture2D::from_value(&v).unwrap();
-        assert_eq!((t.width, t.image_count, t.format), (2, 6, TextureFormat::RGBAHALF));
+        assert_eq!(
+            (t.width, t.image_count, t.format),
+            (2, 6, TextureFormat::RGBAHALF)
+        );
         assert_eq!(t, cube.texture);
     }
 
@@ -1597,13 +1852,22 @@ mod tests {
                 ("m_Width", Value::Int(4)),
                 ("m_Height", Value::Int(4)),
                 ("m_TextureFormat", Value::Int(4)),
-                ("m_SourceTextures", Value::Array(vec![pptr(0, 3), s("junk")])),
+                (
+                    "m_SourceTextures",
+                    Value::Array(vec![pptr(0, 3), s("junk")]),
+                ),
             ],
         );
         let cube = Cubemap::from_value(&v).unwrap();
         assert_eq!((cube.texture.image_count, cube.texture.dimension), (6, 4));
         assert_eq!(cube.mip_count(), 1);
-        assert_eq!(cube.source_textures, vec![PPtr { file_id: 0, path_id: 3 }]);
+        assert_eq!(
+            cube.source_textures,
+            vec![PPtr {
+                file_id: 0,
+                path_id: 3
+            }]
+        );
         let data: Vec<u8> = (0..6 * 64).map(|i| (i / 64) as u8).collect();
         for face in 0..6 {
             let img = cube.decode_face(&data, face, 0, None).unwrap();
@@ -1656,13 +1920,25 @@ mod tests {
         let inline = write_object(&tree, &cubemap_value(pixels.clone(), (0, 0, "")));
         let streamed = write_object(
             &tree,
-            &cubemap_value(Vec::new(), (16, pixels.len() as u64, "archive:/CAB-cube/CAB-cube.resS")),
+            &cubemap_value(
+                Vec::new(),
+                (16, pixels.len() as u64, "archive:/CAB-cube/CAB-cube.resS"),
+            ),
         );
-        let specs = [TypeSpec { class_id: 89, tree: &tree }];
+        let specs = [TypeSpec {
+            class_id: 89,
+            tree: &tree,
+        }];
         let cab = build_file(&specs, &[(1, 0, inline), (2, 0, streamed)], &[]);
         let mut ress = vec![0xEEu8; 16];
         ress.extend_from_slice(&pixels);
-        let bytes = build_bundle(&[("CAB-cube", 4, &cab), ("CAB-cube.resS", 0, &ress)], Comp::Lz4, 256, false, false);
+        let bytes = build_bundle(
+            &[("CAB-cube", 4, &cab), ("CAB-cube.resS", 0, &ress)],
+            Comp::Lz4,
+            256,
+            false,
+            false,
+        );
         let b = LoadedBundle::from_bytes(bytes, &LoadOptions::default()).unwrap();
         for path_id in [1, 2] {
             let r = ObjectRef { file: 0, path_id };
@@ -1672,8 +1948,19 @@ mod tests {
             assert_eq!(data, pixels.as_slice(), "object {path_id}");
             check_cube_faces(&cube, data);
             // The Texture2D accessor stays strict about the class.
-            assert!(matches!(b.texture2d(r), Err(Error::WrongClass { expected: 28, actual: 89 })));
+            assert!(matches!(
+                b.texture2d(r),
+                Err(Error::WrongClass {
+                    expected: 28,
+                    actual: 89
+                })
+            ));
         }
-        assert!(b.cubemap(ObjectRef { file: 0, path_id: 3 }).is_err());
+        assert!(b
+            .cubemap(ObjectRef {
+                file: 0,
+                path_id: 3
+            })
+            .is_err());
     }
 }

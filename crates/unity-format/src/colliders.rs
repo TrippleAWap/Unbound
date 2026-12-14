@@ -101,8 +101,12 @@ impl ColliderInfo {
 }
 
 /// The collider ClassIDs read by [`read_colliders`].
-pub const COLLIDER_CLASSES: [i32; 4] =
-    [class_id::BOX_COLLIDER, class_id::SPHERE_COLLIDER, class_id::CAPSULE_COLLIDER, class_id::MESH_COLLIDER];
+pub const COLLIDER_CLASSES: [i32; 4] = [
+    class_id::BOX_COLLIDER,
+    class_id::SPHERE_COLLIDER,
+    class_id::CAPSULE_COLLIDER,
+    class_id::MESH_COLLIDER,
+];
 
 fn v3(v: Option<&Value>) -> Option<[f32; 3]> {
     let v = v?;
@@ -116,32 +120,58 @@ fn f32_of(v: &Value, k: &str) -> Option<f32> {
 
 fn bits(v: &Value, k: &str) -> u32 {
     let Some(m) = v.get(k) else { return 0 };
-    m.get("m_Bits").or(Some(m)).and_then(Value::as_u64).map_or(0, |b| b as u32)
+    m.get("m_Bits")
+        .or(Some(m))
+        .and_then(Value::as_u64)
+        .map_or(0, |b| b as u32)
 }
 
 fn is_default_resources(bundle: &LoadedBundle, from: usize, p: PPtr) -> bool {
-    let Some(idx) = p.file_id.checked_sub(1).and_then(|i| usize::try_from(i).ok()) else { return false };
-    let Some(ext) = bundle.files().get(from).and_then(|f| f.file.externals.get(idx)) else { return false };
+    let Some(idx) = p
+        .file_id
+        .checked_sub(1)
+        .and_then(|i| usize::try_from(i).ok())
+    else {
+        return false;
+    };
+    let Some(ext) = bundle
+        .files()
+        .get(from)
+        .and_then(|f| f.file.externals.get(idx))
+    else {
+        return false;
+    };
     let name = ext.path.rsplit(['/', '\\']).next().unwrap_or(&ext.path);
     name.eq_ignore_ascii_case("unity default resources")
 }
 
 /// Decodes one collider's shape from its value. `None` when the class is not a collider or a
 /// required field is missing.
-pub fn collider_shape(bundle: &LoadedBundle, object: ObjectRef, class: i32, v: &Value) -> Option<ColliderShape> {
+pub fn collider_shape(
+    bundle: &LoadedBundle,
+    object: ObjectRef,
+    class: i32,
+    v: &Value,
+) -> Option<ColliderShape> {
     let zero = [0.0; 3];
     Some(match class {
-        class_id::BOX_COLLIDER => {
-            ColliderShape::Box { center: v3(v.get("m_Center")).unwrap_or(zero), size: v3(v.get("m_Size"))? }
-        }
-        class_id::SPHERE_COLLIDER => {
-            ColliderShape::Sphere { center: v3(v.get("m_Center")).unwrap_or(zero), radius: f32_of(v, "m_Radius")? }
-        }
+        class_id::BOX_COLLIDER => ColliderShape::Box {
+            center: v3(v.get("m_Center")).unwrap_or(zero),
+            size: v3(v.get("m_Size"))?,
+        },
+        class_id::SPHERE_COLLIDER => ColliderShape::Sphere {
+            center: v3(v.get("m_Center")).unwrap_or(zero),
+            radius: f32_of(v, "m_Radius")?,
+        },
         class_id::CAPSULE_COLLIDER => ColliderShape::Capsule {
             center: v3(v.get("m_Center")).unwrap_or(zero),
             radius: f32_of(v, "m_Radius")?,
             height: f32_of(v, "m_Height")?,
-            direction: v.get("m_Direction").and_then(Value::as_i64).unwrap_or(1).clamp(0, 2) as u8,
+            direction: v
+                .get("m_Direction")
+                .and_then(Value::as_i64)
+                .unwrap_or(1)
+                .clamp(0, 2) as u8,
         },
         class_id::MESH_COLLIDER => {
             let p = PPtr::from_value(v.get("m_Mesh")?).ok()?;
@@ -154,7 +184,10 @@ pub fn collider_shape(bundle: &LoadedBundle, object: ObjectRef, class: i32, v: &
             } else {
                 ColliderMesh::Missing
             };
-            ColliderShape::Mesh { mesh, convex: v.get("m_Convex").and_then(Value::as_bool).unwrap_or(false) }
+            ColliderShape::Mesh {
+                mesh,
+                convex: v.get("m_Convex").and_then(Value::as_bool).unwrap_or(false),
+            }
         }
         _ => return None,
     })
@@ -205,7 +238,10 @@ pub fn read_colliders(bundle: &LoadedBundle, scene: &Scene) -> Vec<ColliderInfo>
                 node,
                 shape,
                 enabled: v.get("m_Enabled").and_then(Value::as_bool).unwrap_or(true),
-                is_trigger: v.get("m_IsTrigger").and_then(Value::as_bool).unwrap_or(false),
+                is_trigger: v
+                    .get("m_IsTrigger")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 layer: scene.nodes[node].layer,
                 active_in_hierarchy: active[node],
                 exclude_layers: bits(&v, "m_ExcludeLayers"),

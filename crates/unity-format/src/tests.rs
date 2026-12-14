@@ -85,7 +85,9 @@ fn trees() -> Vec<(i32, TypeTree)> {
         .pptr(1, "m_Father");
 
     let mut mf = B::default();
-    mf.n(0, "MeshFilter", "Base", -1, 0).pptr(1, "m_GameObject").pptr(1, "m_Mesh");
+    mf.n(0, "MeshFilter", "Base", -1, 0)
+        .pptr(1, "m_GameObject")
+        .pptr(1, "m_Mesh");
 
     let mut mr = B::default();
     mr.n(0, "MeshRenderer", "Base", -1, 0)
@@ -188,13 +190,21 @@ fn u(x: u64) -> Value {
 }
 
 fn quat_identity() -> Value {
-    obj("Quaternionf", vec![("x", f(0.0)), ("y", f(0.0)), ("z", f(0.0)), ("w", f(1.0))])
+    obj(
+        "Quaternionf",
+        vec![("x", f(0.0)), ("y", f(0.0)), ("z", f(0.0)), ("w", f(1.0))],
+    )
 }
 
 fn chan(stream: u64, offset: u64, format: u64, dim: u64) -> Value {
     obj(
         "ChannelInfo",
-        vec![("stream", u(stream)), ("offset", u(offset)), ("format", u(format)), ("dimension", u(dim))],
+        vec![
+            ("stream", u(stream)),
+            ("offset", u(offset)),
+            ("format", u(format)),
+            ("dimension", u(dim)),
+        ],
     )
 }
 
@@ -207,7 +217,10 @@ fn build_test_bundle() -> Vec<u8> {
     let go_root = obj(
         "GameObject",
         vec![
-            ("m_Component", Value::Array(vec![comp(11), comp(12), comp(13)])),
+            (
+                "m_Component",
+                Value::Array(vec![comp(11), comp(12), comp(13)]),
+            ),
             ("m_Layer", u(0)),
             ("m_Name", s("Root")),
             ("m_Tag", u(0)),
@@ -246,7 +259,10 @@ fn build_test_bundle() -> Vec<u8> {
             ("m_Father", pptr(0, 11)),
         ],
     );
-    let mf = obj("MeshFilter", vec![("m_GameObject", pptr(0, 10)), ("m_Mesh", pptr(0, 30))]);
+    let mf = obj(
+        "MeshFilter",
+        vec![("m_GameObject", pptr(0, 10)), ("m_Mesh", pptr(0, 30))],
+    );
     let mr = obj(
         "MeshRenderer",
         vec![
@@ -324,8 +340,14 @@ fn build_test_bundle() -> Vec<u8> {
                                     "UnityTexEnv",
                                     vec![
                                         ("m_Texture", pptr(0, 50)),
-                                        ("m_Scale", obj("Vector2f", vec![("x", f(1.0)), ("y", f(1.0))])),
-                                        ("m_Offset", obj("Vector2f", vec![("x", f(0.0)), ("y", f(0.0))])),
+                                        (
+                                            "m_Scale",
+                                            obj("Vector2f", vec![("x", f(1.0)), ("y", f(1.0))]),
+                                        ),
+                                        (
+                                            "m_Offset",
+                                            obj("Vector2f", vec![("x", f(0.0)), ("y", f(0.0))]),
+                                        ),
                                     ],
                                 ),
                             )]),
@@ -335,7 +357,15 @@ fn build_test_bundle() -> Vec<u8> {
                             "m_Colors",
                             Value::Map(vec![(
                                 s("_Color"),
-                                obj("ColorRGBA", vec![("r", f(1.0)), ("g", f(1.0)), ("b", f(1.0)), ("a", f(1.0))]),
+                                obj(
+                                    "ColorRGBA",
+                                    vec![
+                                        ("r", f(1.0)),
+                                        ("g", f(1.0)),
+                                        ("b", f(1.0)),
+                                        ("a", f(1.0)),
+                                    ],
+                                ),
                             )]),
                         ),
                     ],
@@ -356,14 +386,24 @@ fn build_test_bundle() -> Vec<u8> {
     );
     let asset_info = obj(
         "AssetInfo",
-        vec![("preloadIndex", Value::Int(0)), ("preloadSize", Value::Int(2)), ("asset", pptr(0, 10))],
+        vec![
+            ("preloadIndex", Value::Int(0)),
+            ("preloadSize", Value::Int(2)),
+            ("asset", pptr(0, 10)),
+        ],
     );
     let ab = obj(
         "AssetBundle",
         vec![
             ("m_Name", s("avatar")),
-            ("m_PreloadTable", Value::Array(vec![pptr(0, 30), pptr(0, 40)])),
-            ("m_Container", Value::Map(vec![(s("assets/avatar.prefab"), asset_info.clone())])),
+            (
+                "m_PreloadTable",
+                Value::Array(vec![pptr(0, 30), pptr(0, 40)]),
+            ),
+            (
+                "m_Container",
+                Value::Map(vec![(s("assets/avatar.prefab"), asset_info.clone())]),
+            ),
             ("m_MainAsset", asset_info),
             ("m_IsStreamedSceneAssetBundle", Value::Bool(false)),
         ],
@@ -419,23 +459,47 @@ fn end_to_end_synthetic_bundle() {
     let main = manifest.main_asset.unwrap();
     assert_eq!(manifest.preload_for(&main).len(), 2);
 
-    let mesh_ref = b.resolve(0, PPtr { file_id: 0, path_id: 30 }).unwrap();
+    let mesh_ref = b
+        .resolve(
+            0,
+            PPtr {
+                file_id: 0,
+                path_id: 30,
+            },
+        )
+        .unwrap();
     let mesh = b.mesh(mesh_ref).unwrap();
     assert_eq!(mesh.name, "Tri");
-    assert_eq!(mesh.positions, vec![[0.0, 1.0, 2.0], [3.0, 4.0, 5.0], [6.0, 7.0, 8.0]]);
+    assert_eq!(
+        mesh.positions,
+        vec![[0.0, 1.0, 2.0], [3.0, 4.0, 5.0], [6.0, 7.0, 8.0]]
+    );
     assert_eq!(mesh.submesh_triangles(0, false).unwrap(), vec![[0, 1, 2]]);
 
-    let mat_ref = b.resolve(0, PPtr { file_id: 0, path_id: 40 }).unwrap();
+    let mat_ref = b
+        .resolve(
+            0,
+            PPtr {
+                file_id: 0,
+                path_id: 40,
+            },
+        )
+        .unwrap();
     let mat = b.material(mat_ref).unwrap();
     assert_eq!(mat.float("_Cutoff"), Some(0.5));
     // Shader lives in Unity built-in resources: unresolved -> substitute a default.
     assert!(b.resolve(0, mat.shader).is_none());
-    let tex_ref = b.resolve(0, mat.texture("_MainTex").unwrap().texture).unwrap();
+    let tex_ref = b
+        .resolve(0, mat.texture("_MainTex").unwrap().texture)
+        .unwrap();
     let img = b.texture_rgba(tex_ref).unwrap();
     assert_eq!((img.width, img.height), (2, 2));
     assert_eq!(img.rgba, (0..16).collect::<Vec<u8>>());
 
-    assert!(matches!(b.material(mesh_ref), Err(Error::WrongClass { .. })));
+    assert!(matches!(
+        b.material(mesh_ref),
+        Err(Error::WrongClass { .. })
+    ));
 
     let scene = Scene::build(&b).unwrap();
     assert_eq!(scene.nodes.len(), 2);
@@ -472,7 +536,10 @@ fn corrupted_bundles_never_panic() {
             let _ = Scene::build(&l);
             for f in 0..l.files().len() {
                 for o in &l.files()[f].file.objects {
-                    let r = ObjectRef { file: f, path_id: o.path_id };
+                    let r = ObjectRef {
+                        file: f,
+                        path_id: o.path_id,
+                    };
                     let _ = l.read_value(r);
                     let _ = l.mesh(r);
                     let _ = l.texture_rgba(r);
@@ -489,7 +556,25 @@ fn corrupted_bundles_never_panic() {
 fn resolve_rejects_out_of_range_file_ids() {
     let b = LoadedBundle::from_bytes(build_test_bundle(), &LoadOptions::default()).unwrap();
     for file_id in [i32::MIN, -1, 2, i32::MAX] {
-        assert_eq!(b.resolve(0, PPtr { file_id, path_id: 30 }), None, "file id {file_id}");
+        assert_eq!(
+            b.resolve(
+                0,
+                PPtr {
+                    file_id,
+                    path_id: 30
+                }
+            ),
+            None,
+            "file id {file_id}"
+        );
     }
-    assert!(b.resolve(7, PPtr { file_id: 1, path_id: 30 }).is_none());
+    assert!(b
+        .resolve(
+            7,
+            PPtr {
+                file_id: 1,
+                path_id: 30
+            }
+        )
+        .is_none());
 }

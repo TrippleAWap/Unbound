@@ -52,25 +52,25 @@ pub mod write;
 mod tests;
 
 pub use bundle::{ArchiveFlagRule, BundleHeader, DirectoryNode, UnityFsBundle};
+pub use classes::{
+    AssetBundleManifest, GameObject, Material, MeshFilter, MeshRenderer, PPtr, SkinnedMeshRenderer,
+    StreamingInfo, Transform,
+};
 pub use colliders::{read_colliders, ColliderInfo, ColliderMesh, ColliderShape};
 pub use descriptor::{
-    find_avatar_view_position, find_scene_descriptor, LayerCollisionMatrix, SceneDescriptor, SpawnOrder, SpawnPoint,
-    LAYER_PLAYER_LOCAL,
-};
-pub use classes::{
-    AssetBundleManifest, GameObject, Material, MeshFilter, MeshRenderer, PPtr,
-    SkinnedMeshRenderer, StreamingInfo, Transform,
+    find_avatar_view_position, find_scene_descriptor, LayerCollisionMatrix, SceneDescriptor,
+    SpawnOrder, SpawnPoint, LAYER_PLAYER_LOCAL,
 };
 pub use error::{Error, Result};
 pub use lighting::{
-    Light, LightProbes, LightmapData, LightmapSettings, ProbeOcclusion, ReflectionProbe, RenderSettings, ShL2, Skybox,
-    Tetrahedron,
+    Light, LightProbes, LightmapData, LightmapSettings, ProbeOcclusion, ReflectionProbe,
+    RenderSettings, ShL2, Skybox, Tetrahedron,
 };
 pub use loader::{LoadedBundle, ObjectRef};
 pub use mesh::Mesh;
 pub use particles::{
-    read_particle_systems, AnimationCurve, Gradient, MinMaxCurve, MinMaxGradient, ParticleSystem, ParticleSystemInfo,
-    ParticleSystemRenderer,
+    read_particle_systems, AnimationCurve, Gradient, MinMaxCurve, MinMaxGradient, ParticleSystem,
+    ParticleSystemInfo, ParticleSystemRenderer,
 };
 pub use scene::{NodeRenderer, Scene, SceneNode};
 pub use serialized::{class_id, ObjectInfo, SerializedFile};

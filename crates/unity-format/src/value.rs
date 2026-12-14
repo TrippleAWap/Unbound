@@ -225,10 +225,16 @@ fn read_node(
             }
             let mut ac = tree.children(array);
             let _size = ac.next();
-            let pair = ac.next().ok_or_else(|| Error::malformed("map without pair node"))?;
+            let pair = ac
+                .next()
+                .ok_or_else(|| Error::malformed("map without pair node"))?;
             let mut pc = tree.children(pair);
-            let first = pc.next().ok_or_else(|| Error::malformed("map pair without first"))?;
-            let second = pc.next().ok_or_else(|| Error::malformed("map pair without second"))?;
+            let first = pc
+                .next()
+                .ok_or_else(|| Error::malformed("map pair without first"))?;
+            let second = pc
+                .next()
+                .ok_or_else(|| Error::malformed("map pair without second"))?;
             let min = min_size(tree, first, 0) + min_size(tree, second, 0);
             let n = r.count(min)?;
             check_len(n, limits)?;
@@ -284,7 +290,9 @@ fn read_node(
 
 fn check_len(n: usize, limits: &ReadLimits) -> Result<()> {
     if n > limits.max_array_len {
-        return Err(Error::limit(format!("array of {n} elements exceeds max_array_len")));
+        return Err(Error::limit(format!(
+            "array of {n} elements exceeds max_array_len"
+        )));
     }
     Ok(())
 }
@@ -322,7 +330,9 @@ fn read_array(
     let nodes = tree.nodes();
     let mut ac = tree.children(array);
     let _size = ac.next();
-    let elem = ac.next().ok_or_else(|| Error::malformed("Array without data node"))?;
+    let elem = ac
+        .next()
+        .ok_or_else(|| Error::malformed("Array without data node"))?;
     let elem_node = &nodes[elem];
     let elem_has_children = tree.children(elem).next().is_some();
     if is_byte_type(&elem_node.type_name) && !elem_has_children {
@@ -398,7 +408,9 @@ pub(crate) mod test_write {
                 let pair = ac.next().unwrap();
                 let mut pc = tree.children(pair);
                 let (f, s) = (pc.next().unwrap(), pc.next().unwrap());
-                let Value::Map(m) = v else { panic!("expected map") };
+                let Value::Map(m) = v else {
+                    panic!("expected map")
+                };
                 out.extend_from_slice(&(m.len() as i32).to_le_bytes());
                 for (k, val) in m {
                     write_node(tree, f, k, out);
@@ -501,7 +513,10 @@ mod tests {
                 ("m_Name".into(), Value::String("abcde".into())),
                 ("m_Flag".into(), Value::Bool(true)),
                 ("m_Bytes".into(), Value::Bytes(vec![1, 2, 3])),
-                ("m_Floats".into(), Value::Array(vec![Value::Float(1.5), Value::Float(-2.0)])),
+                (
+                    "m_Floats".into(),
+                    Value::Array(vec![Value::Float(1.5), Value::Float(-2.0)]),
+                ),
                 (
                     "m_Map".into(),
                     Value::Map(vec![(Value::String("k".into()), Value::Int(-7))]),
@@ -524,7 +539,10 @@ mod tests {
         // Truncations must error, never panic.
         for cut in 0..bytes.len() {
             let mut r = Reader::new(&bytes[..cut], Endian::Little);
-            assert!(read_object(&t, &mut r, &ReadLimits::default()).is_err(), "cut {cut}");
+            assert!(
+                read_object(&t, &mut r, &ReadLimits::default()).is_err(),
+                "cut {cut}"
+            );
         }
     }
 
@@ -544,9 +562,18 @@ mod tests {
 
     #[test]
     fn unknown_leaf_uses_byte_size() {
-        let t = tree(&[(0, "Thing", "Base", -1, 0), (1, "<common:9999>", "x", 3, 0), (1, "UInt8", "y", 1, 0)]);
+        let t = tree(&[
+            (0, "Thing", "Base", -1, 0),
+            (1, "<common:9999>", "x", 3, 0),
+            (1, "UInt8", "y", 1, 0),
+        ]);
         let data = [1, 2, 3, 4];
-        let v = read_object(&t, &mut Reader::new(&data, Endian::Little), &ReadLimits::default()).unwrap();
+        let v = read_object(
+            &t,
+            &mut Reader::new(&data, Endian::Little),
+            &ReadLimits::default(),
+        )
+        .unwrap();
         assert_eq!(v.get("y"), Some(&Value::UInt(4)));
     }
 }

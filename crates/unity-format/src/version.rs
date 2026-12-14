@@ -67,10 +67,16 @@ mod tests {
 
     #[test]
     fn parse_versions() {
-        assert_eq!(UnityVersion::parse("2022.3.22f1"), Some(UnityVersion::new(2022, 3, 22)));
+        assert_eq!(
+            UnityVersion::parse("2022.3.22f1"),
+            Some(UnityVersion::new(2022, 3, 22))
+        );
         assert_eq!(UnityVersion::parse("5.x.x"), None);
         assert_eq!(UnityVersion::parse("0.0.0"), None);
-        assert_eq!(UnityVersion::parse("2019.4"), Some(UnityVersion::new(2019, 4, 0)));
+        assert_eq!(
+            UnityVersion::parse("2019.4"),
+            Some(UnityVersion::new(2019, 4, 0))
+        );
     }
 
     #[test]

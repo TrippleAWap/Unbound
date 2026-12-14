@@ -90,7 +90,11 @@ impl Scene {
     /// Builds the hierarchy. Objects that fail to decode are logged and skipped.
     pub fn build(bundle: &LoadedBundle) -> Result<Self> {
         let mut scene = Scene::default();
-        let asset_files: Vec<bool> = bundle.files().iter().map(|f| is_shared_assets_file(&f.name)).collect();
+        let asset_files: Vec<bool> = bundle
+            .files()
+            .iter()
+            .map(|f| is_shared_assets_file(&f.name))
+            .collect();
         let mut transforms: Vec<(ObjectRef, Transform)> = Vec::new();
         for cid in [class_id::TRANSFORM, class_id::RECT_TRANSFORM] {
             for r in bundle.objects_of_class(cid) {
@@ -174,8 +178,12 @@ impl Scene {
 
         // Components.
         for i in 0..scene.nodes.len() {
-            let Some(g) = scene.nodes[i].game_object else { continue };
-            let Ok(go) = bundle.game_object(g) else { continue };
+            let Some(g) = scene.nodes[i].game_object else {
+                continue;
+            };
+            let Ok(go) = bundle.game_object(g) else {
+                continue;
+            };
             scene.attach_components(bundle, i, g.file, &go);
         }
         Ok(scene)
@@ -200,7 +208,9 @@ impl Scene {
 
     fn attach_components(&mut self, bundle: &LoadedBundle, i: usize, file: usize, go: &GameObject) {
         for c in &go.components {
-            let Some(cr) = bundle.resolve(file, *c) else { continue };
+            let Some(cr) = bundle.resolve(file, *c) else {
+                continue;
+            };
             match bundle.class_id(cr) {
                 Some(class_id::MESH_FILTER) => match bundle.mesh_filter(cr) {
                     Ok(mf) => self.nodes[i].mesh = bundle.resolve(cr.file, mf.mesh),
@@ -344,7 +354,9 @@ mod asset_tests {
     #[test]
     fn shared_assets_files_hold_prefab_assets() {
         assert!(is_shared_assets_file("BuildPlayer-Main.sharedAssets"));
-        assert!(is_shared_assets_file("archive:/CAB-0123/BuildPlayer-Main.sharedassets"));
+        assert!(is_shared_assets_file(
+            "archive:/CAB-0123/BuildPlayer-Main.sharedassets"
+        ));
         assert!(!is_shared_assets_file("BuildPlayer-Main"));
         assert!(!is_shared_assets_file("CAB-0123abcd"));
         assert!(!is_shared_assets_file("BuildPlayer-Main.resS"));
@@ -352,7 +364,11 @@ mod asset_tests {
 
     #[test]
     fn synthetic_world_nodes_belong_to_the_scene() {
-        let b = LoadedBundle::from_bytes(crate::synthetic::world_bundle(), &crate::LoadOptions::default()).unwrap();
+        let b = LoadedBundle::from_bytes(
+            crate::synthetic::world_bundle(),
+            &crate::LoadOptions::default(),
+        )
+        .unwrap();
         let s = Scene::build(&b).unwrap();
         assert!(!s.nodes.is_empty() && s.nodes.iter().all(|n| !n.asset));
     }

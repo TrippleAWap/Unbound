@@ -24,7 +24,9 @@
 
 use std::collections::HashMap;
 
-use crate::classes::{floats, opt_bool, opt_i64, opt_pptr, req_pptr, vec2, vec3, PPtr, RendererBase};
+use crate::classes::{
+    floats, opt_bool, opt_i64, opt_pptr, req_pptr, vec2, vec3, PPtr, RendererBase,
+};
 use crate::colliders::active_in_hierarchy;
 use crate::error::Result;
 use crate::loader::{LoadedBundle, ObjectRef};
@@ -41,11 +43,17 @@ pub const CLASS_PARTICLE_SYSTEM_RENDERER: i32 = 199;
 // ---------------------------------------------------------------------------------------------
 
 fn f32_or(v: &Value, name: &str, default: f32) -> f32 {
-    v.get(name).and_then(Value::as_f32).filter(|x| x.is_finite()).unwrap_or(default)
+    v.get(name)
+        .and_then(Value::as_f32)
+        .filter(|x| x.is_finite())
+        .unwrap_or(default)
 }
 
 fn vec3_or(v: &Value, name: &str, default: [f32; 3]) -> [f32; 3] {
-    v.get(name).and_then(vec3).filter(|a| a.iter().all(|x| x.is_finite())).unwrap_or(default)
+    v.get(name)
+        .and_then(vec3)
+        .filter(|a| a.iter().all(|x| x.is_finite()))
+        .unwrap_or(default)
 }
 
 fn u32_or(v: &Value, name: &str, default: u32, max: u32) -> u32 {
@@ -53,18 +61,23 @@ fn u32_or(v: &Value, name: &str, default: u32, max: u32) -> u32 {
 }
 
 fn curve_or(v: &Value, name: &str, default: &MinMaxCurve) -> MinMaxCurve {
-    v.get(name).map_or_else(|| default.clone(), MinMaxCurve::from_value)
+    v.get(name)
+        .map_or_else(|| default.clone(), MinMaxCurve::from_value)
 }
 
 fn gradient_or(v: &Value, name: &str, default: &MinMaxGradient) -> MinMaxGradient {
-    v.get(name).map_or_else(|| default.clone(), MinMaxGradient::from_value)
+    v.get(name)
+        .map_or_else(|| default.clone(), MinMaxGradient::from_value)
 }
 
 /// A float that Unity 2017.1+ wraps in a `MultiModeParameter { value, mode, spread, speed }`
 /// (shape `radius` and `arc`); older files store the plain float.
 fn param_or(v: &Value, name: &str, default: f32) -> f32 {
     v.get(name)
-        .and_then(|p| p.as_f32().or_else(|| p.get("value").and_then(Value::as_f32)))
+        .and_then(|p| {
+            p.as_f32()
+                .or_else(|| p.get("value").and_then(Value::as_f32))
+        })
         .filter(|x| x.is_finite())
         .unwrap_or(default)
 }
@@ -164,14 +177,21 @@ pub struct AnimationCurve {
 impl AnimationCurve {
     /// A curve with one key: `value` everywhere.
     pub fn constant(value: f32) -> Self {
-        Self { keys: vec![Keyframe::new(0.0, value, 0.0, 0.0)], pre_infinity: 2, post_infinity: 2 }
+        Self {
+            keys: vec![Keyframe::new(0.0, value, 0.0, 0.0)],
+            pre_infinity: 2,
+            post_infinity: 2,
+        }
     }
 
     /// A straight line from `(t0, v0)` to `(t1, v1)`, clamped outside.
     pub fn linear(t0: f32, v0: f32, t1: f32, v1: f32) -> Self {
         let slope = if t1 != t0 { (v1 - v0) / (t1 - t0) } else { 0.0 };
         Self {
-            keys: vec![Keyframe::new(t0, v0, slope, slope), Keyframe::new(t1, v1, slope, slope)],
+            keys: vec![
+                Keyframe::new(t0, v0, slope, slope),
+                Keyframe::new(t1, v1, slope, slope),
+            ],
             pre_infinity: 2,
             post_infinity: 2,
         }
@@ -203,7 +223,9 @@ impl AnimationCurve {
     /// so values match Unity's to about `1e-6` of the segment rather than bit for bit. Weights of
     /// exactly 1/3 reduce to the Hermite form.
     pub fn evaluate(&self, t: f32) -> f32 {
-        let (Some(first), Some(last)) = (self.keys.first(), self.keys.last()) else { return 0.0 };
+        let (Some(first), Some(last)) = (self.keys.first(), self.keys.last()) else {
+            return 0.0;
+        };
         if t.is_nan() || t <= first.time {
             return first.value;
         }
@@ -231,8 +253,16 @@ fn segment(a: &Keyframe, b: &Keyframe, t: f32) -> f32 {
         return a.value;
     }
     let s = ((t - a.time) / dt).clamp(0.0, 1.0);
-    let w0 = if a.weighted_mode & WEIGHTED_OUT != 0 { a.out_weight } else { DEFAULT_TANGENT_WEIGHT };
-    let w1 = if b.weighted_mode & WEIGHTED_IN != 0 { b.in_weight } else { DEFAULT_TANGENT_WEIGHT };
+    let w0 = if a.weighted_mode & WEIGHTED_OUT != 0 {
+        a.out_weight
+    } else {
+        DEFAULT_TANGENT_WEIGHT
+    };
+    let w1 = if b.weighted_mode & WEIGHTED_IN != 0 {
+        b.in_weight
+    } else {
+        DEFAULT_TANGENT_WEIGHT
+    };
     let unweighted = |w: f32| !w.is_finite() || (w - DEFAULT_TANGENT_WEIGHT).abs() < 1e-6;
     if unweighted(w0) && unweighted(w1) {
         let (s2, s3) = (s * s, s * s * s);
@@ -242,8 +272,16 @@ fn segment(a: &Keyframe, b: &Keyframe, t: f32) -> f32 {
         let h11 = s3 - s2;
         return h00 * a.value + h10 * dt * m0 + h01 * b.value + h11 * dt * m1;
     }
-    let w0 = if w0.is_finite() { w0.clamp(0.0, 1.0) } else { DEFAULT_TANGENT_WEIGHT };
-    let w1 = if w1.is_finite() { w1.clamp(0.0, 1.0) } else { DEFAULT_TANGENT_WEIGHT };
+    let w0 = if w0.is_finite() {
+        w0.clamp(0.0, 1.0)
+    } else {
+        DEFAULT_TANGENT_WEIGHT
+    };
+    let w1 = if w1.is_finite() {
+        w1.clamp(0.0, 1.0)
+    } else {
+        DEFAULT_TANGENT_WEIGHT
+    };
     // Time control points 0, w0, 1 - w1, 1: monotone in u for weights in 0..=1, so bisection
     // finds the parameter whose time is `s`.
     let (mut lo, mut hi) = (0.0f32, 1.0f32);
@@ -256,7 +294,13 @@ fn segment(a: &Keyframe, b: &Keyframe, t: f32) -> f32 {
         }
     }
     let u = 0.5 * (lo + hi);
-    bezier(a.value, a.value + w0 * dt * m0, b.value - w1 * dt * m1, b.value, u)
+    bezier(
+        a.value,
+        a.value + w0 * dt * m0,
+        b.value - w1 * dt * m1,
+        b.value,
+        u,
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -308,12 +352,22 @@ pub struct MinMaxCurve {
 impl MinMaxCurve {
     /// A constant.
     pub fn constant(value: f32) -> Self {
-        Self { mode: MinMaxCurveMode::Constant, scalar: value, min_scalar: value, ..Self::default() }
+        Self {
+            mode: MinMaxCurveMode::Constant,
+            scalar: value,
+            min_scalar: value,
+            ..Self::default()
+        }
     }
 
     /// Random between two constants.
     pub fn two_constants(min: f32, max: f32) -> Self {
-        Self { mode: MinMaxCurveMode::TwoConstants, scalar: max, min_scalar: min, ..Self::default() }
+        Self {
+            mode: MinMaxCurveMode::TwoConstants,
+            scalar: max,
+            min_scalar: min,
+            ..Self::default()
+        }
     }
 
     /// `multiplier * curve(t)`.
@@ -334,9 +388,19 @@ impl MinMaxCurve {
             return Self::constant(if x.is_finite() { x } else { 0.0 });
         }
         let scalar = f32_or(v, "scalar", 0.0);
-        let max_curve = v.get("maxCurve").map(AnimationCurve::from_value).unwrap_or_default();
-        let min_curve = v.get("minCurve").map(AnimationCurve::from_value).unwrap_or_default();
-        let min_scalar = match v.get("minScalar").and_then(Value::as_f32).filter(|x| x.is_finite()) {
+        let max_curve = v
+            .get("maxCurve")
+            .map(AnimationCurve::from_value)
+            .unwrap_or_default();
+        let min_curve = v
+            .get("minCurve")
+            .map(AnimationCurve::from_value)
+            .unwrap_or_default();
+        let min_scalar = match v
+            .get("minScalar")
+            .and_then(Value::as_f32)
+            .filter(|x| x.is_finite())
+        {
             Some(m) => m,
             // SPEC-GAP: files before Unity 5.3 have no `minScalar`; the lower constant of
             // TwoConstants is taken as the first key of `minCurve` times `scalar` (unconfirmed).
@@ -355,7 +419,11 @@ impl MinMaxCurve {
     /// this property is `rand` (`0..=1`, clamped): constant `scalar`; `scalar * maxCurve(t)`;
     /// `lerp(minCurve(t), maxCurve(t), rand) * scalar`; `lerp(minScalar, scalar, rand)`.
     pub fn evaluate(&self, t: f32, rand: f32) -> f32 {
-        let rand = if rand.is_nan() { 0.0 } else { rand.clamp(0.0, 1.0) };
+        let rand = if rand.is_nan() {
+            0.0
+        } else {
+            rand.clamp(0.0, 1.0)
+        };
         match self.mode {
             MinMaxCurveMode::Constant => self.scalar,
             MinMaxCurveMode::Curve => self.scalar * self.max_curve.evaluate(t),
@@ -439,10 +507,25 @@ impl Gradient {
     pub fn solid(color: [f32; 4]) -> Self {
         let rgb = [color[0], color[1], color[2]];
         Self {
-            color_keys: vec![GradientColorKey { time: 0.0, color: rgb }, GradientColorKey { time: 1.0, color: rgb }],
+            color_keys: vec![
+                GradientColorKey {
+                    time: 0.0,
+                    color: rgb,
+                },
+                GradientColorKey {
+                    time: 1.0,
+                    color: rgb,
+                },
+            ],
             alpha_keys: vec![
-                GradientAlphaKey { time: 0.0, alpha: color[3] },
-                GradientAlphaKey { time: 1.0, alpha: color[3] },
+                GradientAlphaKey {
+                    time: 0.0,
+                    alpha: color[3],
+                },
+                GradientAlphaKey {
+                    time: 1.0,
+                    alpha: color[3],
+                },
             ],
             mode: GradientMode::Blend,
         }
@@ -458,15 +541,25 @@ impl Gradient {
         let mut color_keys: Vec<GradientColorKey> = (0..count("m_NumColorKeys"))
             .map(|i| {
                 let c = key(i);
-                GradientColorKey { time: time(format!("ctime{i}")), color: [c[0], c[1], c[2]] }
+                GradientColorKey {
+                    time: time(format!("ctime{i}")),
+                    color: [c[0], c[1], c[2]],
+                }
             })
             .collect();
         let mut alpha_keys: Vec<GradientAlphaKey> = (0..count("m_NumAlphaKeys"))
-            .map(|i| GradientAlphaKey { time: time(format!("atime{i}")), alpha: key(i)[3] })
+            .map(|i| GradientAlphaKey {
+                time: time(format!("atime{i}")),
+                alpha: key(i)[3],
+            })
             .collect();
         color_keys.sort_by(|a, b| a.time.total_cmp(&b.time));
         alpha_keys.sort_by(|a, b| a.time.total_cmp(&b.time));
-        Self { color_keys, alpha_keys, mode: GradientMode::from_unity(opt_i64(v, "m_Mode", 0)) }
+        Self {
+            color_keys,
+            alpha_keys,
+            mode: GradientMode::from_unity(opt_i64(v, "m_Mode", 0)),
+        }
     }
 
     /// RGBA at time `t` (`0..=1`; clamped to the first / last key outside the keys). Color and
@@ -480,10 +573,24 @@ impl Gradient {
             self.mode,
             |k| k.time,
             |k| k.color,
-            |a, b, f| [lerp(a[0], b[0], f), lerp(a[1], b[1], f), lerp(a[2], b[2], f)],
+            |a, b, f| {
+                [
+                    lerp(a[0], b[0], f),
+                    lerp(a[1], b[1], f),
+                    lerp(a[2], b[2], f),
+                ]
+            },
         )
         .unwrap_or([1.0; 3]);
-        let a = sample(&self.alpha_keys, t, self.mode, |k| k.time, |k| k.alpha, lerp).unwrap_or(1.0);
+        let a = sample(
+            &self.alpha_keys,
+            t,
+            self.mode,
+            |k| k.time,
+            |k| k.alpha,
+            lerp,
+        )
+        .unwrap_or(1.0);
         [rgb[0], rgb[1], rgb[2], a]
     }
 }
@@ -509,7 +616,11 @@ fn sample<K, V: Copy>(
     let i = keys.partition_point(|k| time(k) <= t);
     let (a, b) = (keys.get(i.wrapping_sub(1))?, keys.get(i)?);
     let span = time(b) - time(a);
-    let f = if span > 0.0 { (t - time(a)) / span } else { 0.0 };
+    let f = if span > 0.0 {
+        (t - time(a)) / span
+    } else {
+        0.0
+    };
     Some(mix(value(a), value(b), f))
 }
 
@@ -579,7 +690,12 @@ impl MinMaxGradient {
 
     /// A gradient over normalized time.
     pub fn gradient(g: Gradient) -> Self {
-        Self { mode: MinMaxGradientMode::Gradient, min_gradient: g.clone(), max_gradient: g, ..Self::default() }
+        Self {
+            mode: MinMaxGradientMode::Gradient,
+            min_gradient: g.clone(),
+            max_gradient: g,
+            ..Self::default()
+        }
     }
 
     /// Reads a `MinMaxGradient`. A bare color (no `minMaxState`) reads as a constant color.
@@ -591,20 +707,32 @@ impl MinMaxGradient {
             mode: MinMaxGradientMode::from_unity(opt_i64(v, "minMaxState", 0)),
             min_color: color_or(v.get("minColor"), [1.0; 4]),
             max_color: color_or(v.get("maxColor"), [1.0; 4]),
-            max_gradient: v.get("maxGradient").map(Gradient::from_value).unwrap_or_default(),
-            min_gradient: v.get("minGradient").map(Gradient::from_value).unwrap_or_default(),
+            max_gradient: v
+                .get("maxGradient")
+                .map(Gradient::from_value)
+                .unwrap_or_default(),
+            min_gradient: v
+                .get("minGradient")
+                .map(Gradient::from_value)
+                .unwrap_or_default(),
         }
     }
 
     /// RGBA (as authored) at normalized time `t` with the random draw `rand` (`0..=1`).
     pub fn evaluate(&self, t: f32, rand: f32) -> [f32; 4] {
-        let rand = if rand.is_nan() { 0.0 } else { rand.clamp(0.0, 1.0) };
+        let rand = if rand.is_nan() {
+            0.0
+        } else {
+            rand.clamp(0.0, 1.0)
+        };
         let mix = |a: [f32; 4], b: [f32; 4]| std::array::from_fn(|i| lerp(a[i], b[i], rand));
         match self.mode {
             MinMaxGradientMode::Color => self.max_color,
             MinMaxGradientMode::Gradient => self.max_gradient.evaluate(t),
             MinMaxGradientMode::TwoColors => mix(self.min_color, self.max_color),
-            MinMaxGradientMode::TwoGradients => mix(self.min_gradient.evaluate(t), self.max_gradient.evaluate(t)),
+            MinMaxGradientMode::TwoGradients => {
+                mix(self.min_gradient.evaluate(t), self.max_gradient.evaluate(t))
+            }
             MinMaxGradientMode::RandomColor => self.max_gradient.evaluate(rand),
         }
     }
@@ -973,7 +1101,11 @@ impl InitialModule {
             start_rotation_y: curve_or(v, "startRotationY", &d.start_rotation_y),
             start_rotation: curve_or(v, "startRotation", &d.start_rotation),
             rotation_3d: opt_bool(v, "rotation3D", d.rotation_3d),
-            randomize_rotation_direction: f32_or(v, "randomizeRotationDirection", d.randomize_rotation_direction),
+            randomize_rotation_direction: f32_or(
+                v,
+                "randomizeRotationDirection",
+                d.randomize_rotation_direction,
+            ),
             gravity_modifier: curve_or(v, "gravityModifier", &d.gravity_modifier),
             max_num_particles: opt_i64(v, "maxNumParticles", d.max_num_particles),
         }
@@ -1050,11 +1182,15 @@ impl ShapeModule {
     pub fn from_value(v: &Value) -> Self {
         let d = Self::default();
         let shape_type = ShapeType::from_unity(opt_i64(v, "type", 4));
-        let scale = match v.get("m_Scale").and_then(vec3).filter(|s| s.iter().all(|x| x.is_finite())) {
+        let scale = match v
+            .get("m_Scale")
+            .and_then(vec3)
+            .filter(|s| s.iter().all(|x| x.is_finite()))
+        {
             Some(s) => s,
-            None if shape_type.is_box() => {
-                floats(v, ["boxX", "boxY", "boxZ"]).filter(|s| s.iter().all(|x| x.is_finite())).unwrap_or(d.scale)
-            }
+            None if shape_type.is_box() => floats(v, ["boxX", "boxY", "boxZ"])
+                .filter(|s| s.iter().all(|x| x.is_finite()))
+                .unwrap_or(d.scale),
             None => d.scale,
         };
         Self {
@@ -1078,7 +1214,11 @@ impl ShapeModule {
                     .filter(|x| x.is_finite())
                     .unwrap_or(d.random_direction_amount),
             ),
-            spherical_direction_amount: f32_or(v, "sphericalDirectionAmount", d.spherical_direction_amount),
+            spherical_direction_amount: f32_or(
+                v,
+                "sphericalDirectionAmount",
+                d.spherical_direction_amount,
+            ),
             random_position_amount: f32_or(v, "randomPositionAmount", d.random_position_amount),
             align_to_direction: opt_bool(v, "alignToDirection", d.align_to_direction),
             mesh: opt_pptr(v, "m_Mesh").unwrap_or_default(),
@@ -1105,7 +1245,13 @@ pub struct Burst {
 
 impl Default for Burst {
     fn default() -> Self {
-        Self { time: 0.0, count: MinMaxCurve::constant(30.0), cycle_count: 1, repeat_interval: 0.01, probability: 1.0 }
+        Self {
+            time: 0.0,
+            count: MinMaxCurve::constant(30.0),
+            cycle_count: 1,
+            repeat_interval: 0.01,
+            probability: 1.0,
+        }
     }
 }
 
@@ -1159,31 +1305,50 @@ impl EmissionModule {
     pub fn from_value(v: &Value) -> Self {
         let d = Self::default();
         let zero = MinMaxCurve::constant(0.0);
-        let (rate_over_time, rate_over_distance) =
-            match (v.get("rateOverTime"), v.get("rateOverDistance"), v.get("rate")) {
-                (None, None, Some(rate)) if opt_i64(v, "m_Type", 0) == 1 => (zero, MinMaxCurve::from_value(rate)),
-                (None, None, Some(rate)) => (MinMaxCurve::from_value(rate), zero),
-                _ => (
-                    curve_or(v, "rateOverTime", &d.rate_over_time),
-                    curve_or(v, "rateOverDistance", &d.rate_over_distance),
-                ),
-            };
-        let declared = v.get("m_BurstCount").and_then(Value::as_i64).map(|c| usize::try_from(c).unwrap_or(0));
+        let (rate_over_time, rate_over_distance) = match (
+            v.get("rateOverTime"),
+            v.get("rateOverDistance"),
+            v.get("rate"),
+        ) {
+            (None, None, Some(rate)) if opt_i64(v, "m_Type", 0) == 1 => {
+                (zero, MinMaxCurve::from_value(rate))
+            }
+            (None, None, Some(rate)) => (MinMaxCurve::from_value(rate), zero),
+            _ => (
+                curve_or(v, "rateOverTime", &d.rate_over_time),
+                curve_or(v, "rateOverDistance", &d.rate_over_distance),
+            ),
+        };
+        let declared = v
+            .get("m_BurstCount")
+            .and_then(Value::as_i64)
+            .map(|c| usize::try_from(c).unwrap_or(0));
         let bursts = match v.get("m_Bursts").and_then(Value::as_array) {
-            Some(a) => a[..declared.map_or(a.len(), |c| c.min(a.len()))].iter().map(Burst::from_value).collect(),
+            Some(a) => a[..declared.map_or(a.len(), |c| c.min(a.len()))]
+                .iter()
+                .map(Burst::from_value)
+                .collect(),
             // Unity 5.x: four fixed slots `time<i>`, `cnt<i>` (and `cntmax<i>` from 5.3).
             None => (0..declared.unwrap_or(0).min(4))
                 .map(|i| {
                     let min = opt_i64(v, &format!("cnt{i}"), 0) as f32;
                     Burst {
                         time: f32_or(v, &format!("time{i}"), 0.0),
-                        count: MinMaxCurve::two_constants(min, opt_i64(v, &format!("cntmax{i}"), min as i64) as f32),
+                        count: MinMaxCurve::two_constants(
+                            min,
+                            opt_i64(v, &format!("cntmax{i}"), min as i64) as f32,
+                        ),
                         ..Burst::default()
                     }
                 })
                 .collect(),
         };
-        Self { enabled: opt_bool(v, "enabled", d.enabled), rate_over_time, rate_over_distance, bursts }
+        Self {
+            enabled: opt_bool(v, "enabled", d.enabled),
+            rate_over_time,
+            rate_over_distance,
+            bursts,
+        }
     }
 }
 
@@ -1379,7 +1544,11 @@ impl ClampVelocityModule {
             in_world_space: opt_bool(v, "inWorldSpace", d.in_world_space),
             dampen: f32_or(v, "dampen", d.dampen),
             drag: curve_or(v, "drag", &d.drag),
-            multiply_drag_by_particle_size: opt_bool(v, "multiplyDragByParticleSize", d.multiply_drag_by_particle_size),
+            multiply_drag_by_particle_size: opt_bool(
+                v,
+                "multiplyDragByParticleSize",
+                d.multiply_drag_by_particle_size,
+            ),
             multiply_drag_by_particle_velocity: opt_bool(
                 v,
                 "multiplyDragByParticleVelocity",
@@ -1407,7 +1576,13 @@ pub struct SizeModule {
 impl Default for SizeModule {
     fn default() -> Self {
         let ramp = MinMaxCurve::curve(1.0, AnimationCurve::linear(0.0, 0.0, 1.0, 1.0));
-        Self { enabled: false, curve: ramp.clone(), y: ramp.clone(), z: ramp, separate_axes: false }
+        Self {
+            enabled: false,
+            curve: ramp.clone(),
+            y: ramp.clone(),
+            z: ramp,
+            separate_axes: false,
+        }
     }
 }
 
@@ -1477,7 +1652,10 @@ pub struct ColorModule {
 
 impl Default for ColorModule {
     fn default() -> Self {
-        Self { enabled: false, gradient: MinMaxGradient::gradient(Gradient::default()) }
+        Self {
+            enabled: false,
+            gradient: MinMaxGradient::gradient(Gradient::default()),
+        }
     }
 }
 
@@ -1485,7 +1663,10 @@ impl ColorModule {
     /// Reads the module.
     pub fn from_value(v: &Value) -> Self {
         let d = Self::default();
-        Self { enabled: opt_bool(v, "enabled", d.enabled), gradient: gradient_or(v, "gradient", &d.gradient) }
+        Self {
+            enabled: opt_bool(v, "enabled", d.enabled),
+            gradient: gradient_or(v, "gradient", &d.gradient),
+        }
     }
 }
 
@@ -1502,15 +1683,24 @@ pub struct BySpeed<M> {
 
 impl<M: Default> Default for BySpeed<M> {
     fn default() -> Self {
-        Self { module: M::default(), range: [0.0, 1.0] }
+        Self {
+            module: M::default(),
+            range: [0.0, 1.0],
+        }
     }
 }
 
 impl<M: Default> BySpeed<M> {
     /// Reads the module, its curves with `read`.
     pub fn from_value(v: &Value, read: impl Fn(&Value) -> M) -> Self {
-        let range = v.get("range").and_then(vec2).filter(|r| r.iter().all(|x| x.is_finite()));
-        Self { module: read(v), range: range.unwrap_or([0.0, 1.0]) }
+        let range = v
+            .get("range")
+            .and_then(vec2)
+            .filter(|r| r.iter().all(|x| x.is_finite()));
+        Self {
+            module: read(v),
+            range: range.unwrap_or([0.0, 1.0]),
+        }
     }
 }
 
@@ -1589,7 +1779,11 @@ impl UvModule {
         };
         Self {
             enabled: opt_bool(v, "enabled", d.enabled),
-            mode: if opt_i64(v, "mode", 0) == 1 { SheetMode::Sprites } else { SheetMode::Grid },
+            mode: if opt_i64(v, "mode", 0) == 1 {
+                SheetMode::Sprites
+            } else {
+                SheetMode::Grid
+            },
             time_mode: match opt_i64(v, "timeMode", 0) {
                 1 => SheetTimeMode::Speed,
                 2 => SheetTimeMode::Fps,
@@ -1781,10 +1975,17 @@ impl TrailModule {
     pub fn from_value(v: &Value) -> Self {
         let d = Self::default();
         let flag = |name: &str, default: bool| opt_bool(v, name, default);
-        let texture_scale = v.get("textureScale").and_then(vec2).filter(|s| s.iter().all(|x| x.is_finite()));
+        let texture_scale = v
+            .get("textureScale")
+            .and_then(vec2)
+            .filter(|s| s.iter().all(|x| x.is_finite()));
         Self {
             enabled: flag("enabled", d.enabled),
-            mode: if opt_i64(v, "mode", 0) == 1 { TrailMode::Ribbon } else { TrailMode::PerParticle },
+            mode: if opt_i64(v, "mode", 0) == 1 {
+                TrailMode::Ribbon
+            } else {
+                TrailMode::PerParticle
+            },
             ratio: f32_or(v, "ratio", d.ratio).clamp(0.0, 1.0),
             lifetime: curve_or(v, "lifetime", &d.lifetime),
             min_vertex_distance: f32_or(v, "minVertexDistance", d.min_vertex_distance).max(0.0),
@@ -1898,11 +2099,19 @@ impl SubModule {
             ]
             .into_iter()
             .filter_map(|(name, kind)| {
-                Some(SubEmitter { emitter: emitter(v, name)?, kind, properties: 0, probability: 1.0 })
+                Some(SubEmitter {
+                    emitter: emitter(v, name)?,
+                    kind,
+                    properties: 0,
+                    probability: 1.0,
+                })
             })
             .collect(),
         };
-        Self { enabled: opt_bool(v, "enabled", false), sub_emitters }
+        Self {
+            enabled: opt_bool(v, "enabled", false),
+            sub_emitters,
+        }
     }
 }
 
@@ -2081,7 +2290,9 @@ impl ParticleSystem {
                     SimulationSpace::World
                 }
             }
-            Some(x) => x.as_i64().map_or(d.simulation_space, SimulationSpace::from_unity),
+            Some(x) => x
+                .as_i64()
+                .map_or(d.simulation_space, SimulationSpace::from_unity),
             None => d.simulation_space,
         };
         Ok(Self {
@@ -2102,17 +2313,25 @@ impl ParticleSystem {
             shape: module(v, "ShapeModule", ShapeModule::from_value),
             emission: module(v, "EmissionModule", EmissionModule::from_value),
             velocity: module(v, "VelocityModule", VelocityModule::from_value),
-            inherit_velocity: module(v, "InheritVelocityModule", InheritVelocityModule::from_value),
+            inherit_velocity: module(
+                v,
+                "InheritVelocityModule",
+                InheritVelocityModule::from_value,
+            ),
             force: module(v, "ForceModule", ForceModule::from_value),
             clamp_velocity: module(v, "ClampVelocityModule", ClampVelocityModule::from_value),
             size: module(v, "SizeModule", SizeModule::from_value),
             rotation: module(v, "RotationModule", RotationModule::from_value),
             color: module(v, "ColorModule", ColorModule::from_value),
-            size_by_speed: module(v, "SizeBySpeedModule", |m| BySpeed::from_value(m, SizeModule::from_value)),
+            size_by_speed: module(v, "SizeBySpeedModule", |m| {
+                BySpeed::from_value(m, SizeModule::from_value)
+            }),
             rotation_by_speed: module(v, "RotationBySpeedModule", |m| {
                 BySpeed::from_value(m, RotationModule::from_value)
             }),
-            color_by_speed: module(v, "ColorBySpeedModule", |m| BySpeed::from_value(m, ColorModule::from_value)),
+            color_by_speed: module(v, "ColorBySpeedModule", |m| {
+                BySpeed::from_value(m, ColorModule::from_value)
+            }),
             uv: module(v, "UVModule", UvModule::from_value),
             trails: module(v, "TrailModule", TrailModule::from_value),
             noise: module(v, "NoiseModule", NoiseModule::from_value),
@@ -2164,7 +2383,10 @@ impl Default for ParticleSystemRenderer {
     fn default() -> Self {
         let null = Value::Object(Object {
             type_name: "PPtr<GameObject>".into(),
-            fields: vec![("m_FileID".into(), Value::Int(0)), ("m_PathID".into(), Value::Int(0))],
+            fields: vec![
+                ("m_FileID".into(), Value::Int(0)),
+                ("m_PathID".into(), Value::Int(0)),
+            ],
         });
         let v = Value::Object(Object {
             type_name: "ParticleSystemRenderer".into(),
@@ -2195,7 +2417,11 @@ impl ParticleSystemRenderer {
             velocity_scale: f32_or(v, "m_VelocityScale", 0.0),
             camera_velocity_scale: f32_or(v, "m_CameraVelocityScale", 0.0),
             sorting_fudge: f32_or(v, "m_SortingFudge", 0.0),
-            render_alignment: ParticleRenderAlignment::from_unity(opt_i64(v, "m_RenderAlignment", 0)),
+            render_alignment: ParticleRenderAlignment::from_unity(opt_i64(
+                v,
+                "m_RenderAlignment",
+                0,
+            )),
             pivot: vec3_or(v, "m_Pivot", [0.0; 3]),
             flip: vec3_or(v, "m_Flip", [0.0; 3]),
             mesh: opt_pptr(v, "m_Mesh").unwrap_or_default(),
@@ -2232,7 +2458,9 @@ pub struct ParticleSystemInfo {
 }
 
 fn node_of(bundle: &LoadedBundle, scene: &Scene, file: usize, go: PPtr) -> Option<usize> {
-    bundle.resolve(file, go).and_then(|g| scene.node_for_game_object(g))
+    bundle
+        .resolve(file, go)
+        .and_then(|g| scene.node_for_game_object(g))
 }
 
 /// Every `ParticleSystem` whose GameObject is in `scene`, in object order. Systems and renderers
@@ -2335,11 +2563,25 @@ mod tests {
     }
 
     fn constant(x: f32) -> Value {
-        mmc(0, x, x, curve(vec![key(0.0, x, 0.0, 0.0)]), curve(vec![key(0.0, x, 0.0, 0.0)]))
+        mmc(
+            0,
+            x,
+            x,
+            curve(vec![key(0.0, x, 0.0, 0.0)]),
+            curve(vec![key(0.0, x, 0.0, 0.0)]),
+        )
     }
 
     fn rgba(c: [f32; 4]) -> Value {
-        obj("ColorRGBA", vec![("r", f(c[0])), ("g", f(c[1])), ("b", f(c[2])), ("a", f(c[3]))])
+        obj(
+            "ColorRGBA",
+            vec![
+                ("r", f(c[0])),
+                ("g", f(c[1])),
+                ("b", f(c[2])),
+                ("a", f(c[3])),
+            ],
+        )
     }
 
     /// `colors` / `alphas` as `(time, value)`; unused slots are zero like Unity writes them.
@@ -2352,16 +2594,25 @@ mod tests {
         }
         for i in 0..8 {
             let t = colors.get(i).map_or(0.0, |c| c.0);
-            fields.push((format!("ctime{i}"), Value::UInt((t * 65535.0).round() as u64)));
+            fields.push((
+                format!("ctime{i}"),
+                Value::UInt((t * 65535.0).round() as u64),
+            ));
         }
         for i in 0..8 {
             let t = alphas.get(i).map_or(0.0, |a| a.0);
-            fields.push((format!("atime{i}"), Value::UInt((t * 65535.0).round() as u64)));
+            fields.push((
+                format!("atime{i}"),
+                Value::UInt((t * 65535.0).round() as u64),
+            ));
         }
         fields.push(("m_Mode".into(), int(mode)));
         fields.push(("m_NumColorKeys".into(), Value::UInt(colors.len() as u64)));
         fields.push(("m_NumAlphaKeys".into(), Value::UInt(alphas.len() as u64)));
-        Value::Object(Object { type_name: "Gradient".into(), fields })
+        Value::Object(Object {
+            type_name: "Gradient".into(),
+            fields,
+        })
     }
 
     fn close(a: f32, b: f32) -> bool {
@@ -2371,7 +2622,10 @@ mod tests {
     #[test]
     fn curve_hermite_clamp_and_steps() {
         // Slopes of 1 at both ends of a 0..1 ramp: the Hermite is the straight line.
-        let line = AnimationCurve::from_value(&curve(vec![key(0.0, 0.0, 1.0, 1.0), key(1.0, 1.0, 1.0, 1.0)]));
+        let line = AnimationCurve::from_value(&curve(vec![
+            key(0.0, 0.0, 1.0, 1.0),
+            key(1.0, 1.0, 1.0, 1.0),
+        ]));
         for t in [0.1, 0.25, 0.5, 0.9] {
             assert!(close(line.evaluate(t), t), "{t}");
         }
@@ -2381,12 +2635,21 @@ mod tests {
         assert_eq!(line.evaluate(f32::NAN), 0.0);
 
         // Flat tangents: smoothstep 3s^2 - 2s^3, over a 2-second segment scaled by the values.
-        let ease = AnimationCurve::from_value(&curve(vec![key(0.0, 1.0, 0.0, 0.0), key(2.0, 3.0, 0.0, 0.0)]));
+        let ease = AnimationCurve::from_value(&curve(vec![
+            key(0.0, 1.0, 0.0, 0.0),
+            key(2.0, 3.0, 0.0, 0.0),
+        ]));
         let s: f32 = 0.25;
-        assert!(close(ease.evaluate(0.5), 1.0 + 2.0 * (3.0 * s * s - 2.0 * s * s * s)));
+        assert!(close(
+            ease.evaluate(0.5),
+            1.0 + 2.0 * (3.0 * s * s - 2.0 * s * s * s)
+        ));
         // Tangents are scaled by the segment length: slope 2 over 2 s from 0 overshoots nothing
         // at the ends but adds h10 * dt * m0 inside.
-        let sloped = AnimationCurve::from_value(&curve(vec![key(0.0, 0.0, 0.0, 2.0), key(2.0, 0.0, 0.0, 0.0)]));
+        let sloped = AnimationCurve::from_value(&curve(vec![
+            key(0.0, 0.0, 0.0, 2.0),
+            key(2.0, 0.0, 0.0, 0.0),
+        ]));
         let h10 = s * s * s - 2.0 * s * s + s;
         assert!(close(sloped.evaluate(0.5), h10 * 2.0 * 2.0));
 
@@ -2407,9 +2670,20 @@ mod tests {
         assert_eq!(messy.keys.len(), 2);
         assert!(close(messy.evaluate(0.5), 0.5));
         // Empty and single-key curves.
-        assert_eq!(AnimationCurve::from_value(&curve(vec![])).evaluate(0.5), 0.0);
-        assert_eq!(AnimationCurve::from_value(&curve(vec![key(0.3, 7.0, 0.0, 0.0)])).evaluate(0.9), 7.0);
-        assert_eq!(AnimationCurve::from_value(&obj("AnimationCurve", vec![])).keys.len(), 0);
+        assert_eq!(
+            AnimationCurve::from_value(&curve(vec![])).evaluate(0.5),
+            0.0
+        );
+        assert_eq!(
+            AnimationCurve::from_value(&curve(vec![key(0.3, 7.0, 0.0, 0.0)])).evaluate(0.9),
+            7.0
+        );
+        assert_eq!(
+            AnimationCurve::from_value(&obj("AnimationCurve", vec![]))
+                .keys
+                .len(),
+            0
+        );
     }
 
     #[test]
@@ -2421,10 +2695,17 @@ mod tests {
             let mut b = Keyframe::new(1.0, 1.0, 3.0, 0.0);
             b.weighted_mode = WEIGHTED_IN;
             b.in_weight = w_in;
-            AnimationCurve { keys: vec![a, b], pre_infinity: 2, post_infinity: 2 }
+            AnimationCurve {
+                keys: vec![a, b],
+                pre_infinity: 2,
+                post_infinity: 2,
+            }
         };
         let hermite = AnimationCurve {
-            keys: vec![Keyframe::new(0.0, 0.0, 0.0, 3.0), Keyframe::new(1.0, 1.0, 3.0, 0.0)],
+            keys: vec![
+                Keyframe::new(0.0, 0.0, 0.0, 3.0),
+                Keyframe::new(1.0, 1.0, 3.0, 0.0),
+            ],
             pre_infinity: 2,
             post_infinity: 2,
         };
@@ -2441,7 +2722,10 @@ mod tests {
         assert_eq!(heavy.evaluate(0.0), 0.0);
         assert_eq!(heavy.evaluate(1.0), 1.0);
         assert!(heavy.evaluate(0.5).is_finite());
-        assert!((heavy.evaluate(0.5) - 0.5).abs() < 1e-3, "symmetric weights keep the midpoint");
+        assert!(
+            (heavy.evaluate(0.5) - 0.5).abs() < 1e-3,
+            "symmetric weights keep the midpoint"
+        );
         assert!(heavy.evaluate(0.2) > hermite.evaluate(0.2));
         // Weights outside 0..=1 are clamped instead of producing a non-monotone time.
         assert!(weighted(5.0, -2.0).evaluate(0.4).is_finite());
@@ -2473,19 +2757,31 @@ mod tests {
         // Before Unity 5.3: no minScalar; the lower constant is minCurve's first key * scalar.
         let old = obj(
             "MinMaxCurve",
-            vec![("scalar", f(4.0)), ("maxCurve", flat(1.0)), ("minCurve", flat(0.25)), ("minMaxState", int(3))],
+            vec![
+                ("scalar", f(4.0)),
+                ("maxCurve", flat(1.0)),
+                ("minCurve", flat(0.25)),
+                ("minMaxState", int(3)),
+            ],
         );
         let c = MinMaxCurve::from_value(&old);
         assert_eq!(c.min_scalar, 1.0);
         assert!(close(c.evaluate(0.0, 0.0), 1.0));
         // A bare float (e.g. gravityModifier before 2018.1) is a constant.
         assert_eq!(MinMaxCurve::from_value(&f(0.5)), MinMaxCurve::constant(0.5));
-        assert_eq!(MinMaxCurve::from_value(&f(f32::NAN)), MinMaxCurve::constant(0.0));
+        assert_eq!(
+            MinMaxCurve::from_value(&f(f32::NAN)),
+            MinMaxCurve::constant(0.0)
+        );
     }
 
     #[test]
     fn gradient_blend_fixed_and_alpha() {
-        let red_to_blue = gradient(&[(0.0, [1.0, 0.0, 0.0]), (1.0, [0.0, 0.0, 1.0])], &[(0.0, 1.0), (0.5, 0.0)], 0);
+        let red_to_blue = gradient(
+            &[(0.0, [1.0, 0.0, 0.0]), (1.0, [0.0, 0.0, 1.0])],
+            &[(0.0, 1.0), (0.5, 0.0)],
+            0,
+        );
         let g = Gradient::from_value(&red_to_blue);
         assert_eq!(g.color_keys.len(), 2);
         let c = g.evaluate(0.5);
@@ -2495,8 +2791,15 @@ mod tests {
         assert_eq!(g.evaluate(-1.0), [1.0, 0.0, 0.0, 1.0]);
 
         // Fixed: the first key whose time is greater than t.
-        let fixed =
-            gradient(&[(0.25, [1.0, 0.0, 0.0]), (0.75, [0.0, 1.0, 0.0]), (1.0, [0.0, 0.0, 1.0])], &[(1.0, 1.0)], 1);
+        let fixed = gradient(
+            &[
+                (0.25, [1.0, 0.0, 0.0]),
+                (0.75, [0.0, 1.0, 0.0]),
+                (1.0, [0.0, 0.0, 1.0]),
+            ],
+            &[(1.0, 1.0)],
+            1,
+        );
         let g = Gradient::from_value(&fixed);
         assert_eq!(g.mode, GradientMode::Fixed);
         assert_eq!(g.evaluate(0.1), [1.0, 0.0, 0.0, 1.0]);
@@ -2521,16 +2824,26 @@ mod tests {
         let old = obj(
             "Gradient",
             vec![
-                ("key0", obj("ColorRGBA", vec![("rgba", Value::UInt(0xFF00_00FF))])),
+                (
+                    "key0",
+                    obj("ColorRGBA", vec![("rgba", Value::UInt(0xFF00_00FF))]),
+                ),
                 ("ctime0", Value::UInt(0)),
                 ("atime0", Value::UInt(0)),
                 ("m_NumColorKeys", Value::UInt(1)),
                 ("m_NumAlphaKeys", Value::UInt(1)),
             ],
         );
-        assert_eq!(Gradient::from_value(&old).evaluate(0.3), [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(
+            Gradient::from_value(&old).evaluate(0.3),
+            [1.0, 0.0, 0.0, 1.0]
+        );
         // No keys: opaque white.
-        let empty = Gradient { color_keys: vec![], alpha_keys: vec![], mode: GradientMode::Blend };
+        let empty = Gradient {
+            color_keys: vec![],
+            alpha_keys: vec![],
+            mode: GradientMode::Blend,
+        };
         assert_eq!(empty.evaluate(0.5), [1.0; 4]);
     }
 
@@ -2543,8 +2856,18 @@ mod tests {
                     ("minMaxState", Value::UInt(mode)),
                     ("minColor", rgba([0.0, 0.0, 0.0, 0.0])),
                     ("maxColor", rgba([1.0, 1.0, 1.0, 1.0])),
-                    ("maxGradient", gradient(&[(0.0, [1.0, 0.0, 0.0]), (1.0, [0.0, 1.0, 0.0])], &[(0.0, 1.0)], 0)),
-                    ("minGradient", gradient(&[(0.0, [0.0, 0.0, 1.0])], &[(0.0, 0.0)], 0)),
+                    (
+                        "maxGradient",
+                        gradient(
+                            &[(0.0, [1.0, 0.0, 0.0]), (1.0, [0.0, 1.0, 0.0])],
+                            &[(0.0, 1.0)],
+                            0,
+                        ),
+                    ),
+                    (
+                        "minGradient",
+                        gradient(&[(0.0, [0.0, 0.0, 1.0])], &[(0.0, 0.0)], 0),
+                    ),
                 ],
             )
         };
@@ -2553,11 +2876,17 @@ mod tests {
         assert_eq!(eval(1, 1.0, 0.3), [0.0, 1.0, 0.0, 1.0]);
         assert_eq!(eval(2, 0.0, 0.25), [0.25; 4]);
         let two = eval(3, 0.0, 0.5);
-        assert!(close(two[0], 0.5) && close(two[2], 0.5) && close(two[3], 0.5), "{two:?}");
+        assert!(
+            close(two[0], 0.5) && close(two[2], 0.5) && close(two[3], 0.5),
+            "{two:?}"
+        );
         // RandomColor samples the max gradient at the random draw.
         assert_eq!(eval(4, 0.0, 1.0), [0.0, 1.0, 0.0, 1.0]);
         // A bare color reads as a constant.
-        assert_eq!(MinMaxGradient::from_value(&rgba([0.5, 0.5, 0.5, 1.0])).evaluate(0.0, 0.0), [0.5, 0.5, 0.5, 1.0]);
+        assert_eq!(
+            MinMaxGradient::from_value(&rgba([0.5, 0.5, 0.5, 1.0])).evaluate(0.0, 0.0),
+            [0.5, 0.5, 0.5, 1.0]
+        );
     }
 
     fn sample_system() -> Value {
@@ -2581,7 +2910,10 @@ mod tests {
                 ("looping", Value::Bool(false)),
                 ("prewarm", Value::Bool(true)),
                 ("playOnAwake", Value::Bool(false)),
-                ("startDelay", mmc(3, 0.5, 0.25, curve(vec![]), curve(vec![]))),
+                (
+                    "startDelay",
+                    mmc(3, 0.5, 0.25, curve(vec![]), curve(vec![])),
+                ),
                 ("moveWithTransform", int(1)),
                 ("moveWithCustomTransform", pptr(0, 0)),
                 ("scalingMode", int(0)),
@@ -2603,8 +2935,14 @@ mod tests {
                                         ("minMaxState", Value::UInt(0)),
                                         ("minColor", rgba([1.0; 4])),
                                         ("maxColor", rgba([1.0, 0.5, 0.25, 0.8])),
-                                        ("maxGradient", gradient(&[(0.0, [1.0; 3])], &[(0.0, 1.0)], 0)),
-                                        ("minGradient", gradient(&[(0.0, [1.0; 3])], &[(0.0, 1.0)], 0)),
+                                        (
+                                            "maxGradient",
+                                            gradient(&[(0.0, [1.0; 3])], &[(0.0, 1.0)], 0),
+                                        ),
+                                        (
+                                            "minGradient",
+                                            gradient(&[(0.0, [1.0; 3])], &[(0.0, 1.0)], 0),
+                                        ),
                                     ],
                                 ),
                             ),
@@ -2703,8 +3041,14 @@ mod tests {
                         ],
                     ),
                 ),
-                ("LightsModule", module("LightsModule", vec![("enabled", Value::Bool(true))])),
-                ("CollisionModule", module("CollisionModule", vec![("enabled", Value::Bool(false))])),
+                (
+                    "LightsModule",
+                    module("LightsModule", vec![("enabled", Value::Bool(true))]),
+                ),
+                (
+                    "CollisionModule",
+                    module("CollisionModule", vec![("enabled", Value::Bool(false))]),
+                ),
                 (
                     "SizeBySpeedModule",
                     module(
@@ -2722,7 +3066,10 @@ mod tests {
                         "ColorBySpeedModule",
                         vec![
                             ("enabled", Value::Bool(true)),
-                            ("range", obj("Vector2f", vec![("x", f(f32::NAN)), ("y", f(2.0))])),
+                            (
+                                "range",
+                                obj("Vector2f", vec![("x", f(f32::NAN)), ("y", f(2.0))]),
+                            ),
                         ],
                     ),
                 ),
@@ -2735,12 +3082,20 @@ mod tests {
                             (
                                 "subEmitters",
                                 Value::Array(vec![
-                                    sub_emitter(7, 2, vec![("properties", int(3)), ("emitProbability", f(0.5))]),
+                                    sub_emitter(
+                                        7,
+                                        2,
+                                        vec![("properties", int(3)), ("emitProbability", f(0.5))],
+                                    ),
                                     // A null emitter and an unknown type are left out.
                                     sub_emitter(0, 0, vec![]),
                                     sub_emitter(8, 9, vec![]),
                                     // Out-of-range values are clamped.
-                                    sub_emitter(9, 0, vec![("properties", int(99)), ("emitProbability", f(2.0))]),
+                                    sub_emitter(
+                                        9,
+                                        0,
+                                        vec![("properties", int(99)), ("emitProbability", f(2.0))],
+                                    ),
                                 ]),
                             ),
                         ],
@@ -2759,7 +3114,13 @@ mod tests {
     #[test]
     fn particle_system_fields_and_defaults() {
         let ps = ParticleSystem::from_value(&sample_system()).unwrap();
-        assert_eq!(ps.game_object, PPtr { file_id: 0, path_id: 5 });
+        assert_eq!(
+            ps.game_object,
+            PPtr {
+                file_id: 0,
+                path_id: 5
+            }
+        );
         assert_eq!(ps.duration, 2.0);
         assert_eq!(ps.simulation_speed, 1.5);
         assert!(!ps.looping && ps.prewarm && !ps.play_on_awake);
@@ -2795,7 +3156,10 @@ mod tests {
         assert_eq!(em.rate_over_distance.evaluate(0.0, 0.0), 1.0);
         assert_eq!(em.bursts.len(), 1, "m_BurstCount limits the bursts");
         let b = &em.bursts[0];
-        assert_eq!((b.time, b.cycle_count, b.repeat_interval, b.probability), (0.5, 3, 0.25, 0.5));
+        assert_eq!(
+            (b.time, b.cycle_count, b.repeat_interval, b.probability),
+            (0.5, 3, 0.25, 0.5)
+        );
         assert_eq!(b.count.evaluate(0.0, 0.0), 12.0);
 
         let uv = &ps.uv;
@@ -2804,10 +3168,15 @@ mod tests {
         assert_eq!(uv.animation_type, SheetAnimationType::SingleRow);
         assert_eq!((uv.row_mode, uv.row_index), (SheetRowMode::Custom, 2));
         assert_eq!((uv.cycles, uv.flip_u), (2.0, 0.5));
-        assert!(close(uv.frame_over_time.evaluate(1.0, 0.0), 0.9999), "default frame curve");
+        assert!(
+            close(uv.frame_over_time.evaluate(1.0, 0.0), 0.9999),
+            "default frame curve"
+        );
 
         // Absent modules are disabled with Unity's defaults.
-        assert!(!ps.velocity.enabled && !ps.force.enabled && !ps.noise.enabled && !ps.color.enabled);
+        assert!(
+            !ps.velocity.enabled && !ps.force.enabled && !ps.noise.enabled && !ps.color.enabled
+        );
         assert_eq!(ps.velocity.speed_modifier.evaluate(0.0, 0.0), 1.0);
         assert_eq!(ps.noise.frequency, 0.5);
         assert!(ps.other.lights && !ps.other.collision && ps.other.any());
@@ -2815,10 +3184,27 @@ mod tests {
         // Trails: out-of-range values are clamped; the rest are Unity's defaults.
         let t = &ps.trails;
         assert!(t.enabled && t.mode == TrailMode::Ribbon && !t.die_with_particles);
-        assert_eq!((t.ratio, t.min_vertex_distance, t.ribbon_count), (1.0, 0.0, 1));
-        assert_eq!((t.lifetime.evaluate(0.0, 0.0), t.width_over_trail.evaluate(1.0, 0.0)), (0.5, 0.25));
-        assert_eq!((t.texture_mode, t.texture_scale), (TrailTextureMode::RepeatPerSegment, [1.0; 2]));
-        assert!(t.size_affects_width && !t.size_affects_lifetime && t.inherit_particle_color && !t.world_space);
+        assert_eq!(
+            (t.ratio, t.min_vertex_distance, t.ribbon_count),
+            (1.0, 0.0, 1)
+        );
+        assert_eq!(
+            (
+                t.lifetime.evaluate(0.0, 0.0),
+                t.width_over_trail.evaluate(1.0, 0.0)
+            ),
+            (0.5, 0.25)
+        );
+        assert_eq!(
+            (t.texture_mode, t.texture_scale),
+            (TrailTextureMode::RepeatPerSegment, [1.0; 2])
+        );
+        assert!(
+            t.size_affects_width
+                && !t.size_affects_lifetime
+                && t.inherit_particle_color
+                && !t.world_space
+        );
         assert_eq!(t.color_over_trail.evaluate(0.5, 0.0), [1.0; 4]);
 
         // The by-speed modules: their over-lifetime module's fields and a speed range; a range
@@ -2828,19 +3214,40 @@ mod tests {
         assert_eq!(by_size.module.curve.evaluate(0.5, 0.0), 2.0);
         assert_eq!(by_size.module.y, SizeModule::default().y);
         assert!(ps.color_by_speed.module.enabled && ps.color_by_speed.range == [0.0, 1.0]);
-        assert_eq!(ps.color_by_speed.module.gradient, ColorModule::default().gradient);
+        assert_eq!(
+            ps.color_by_speed.module.gradient,
+            ColorModule::default().gradient
+        );
         assert_eq!(ps.rotation_by_speed, BySpeed::default());
 
         let sub = &ps.sub_emitters;
         assert!(sub.enabled);
-        let at = |path_id| PPtr { file_id: 0, path_id };
-        let death = SubEmitter { emitter: at(7), kind: SubEmitterType::Death, properties: 3, probability: 0.5 };
-        let birth = SubEmitter { emitter: at(9), kind: SubEmitterType::Birth, properties: 31, probability: 1.0 };
+        let at = |path_id| PPtr {
+            file_id: 0,
+            path_id,
+        };
+        let death = SubEmitter {
+            emitter: at(7),
+            kind: SubEmitterType::Death,
+            properties: 3,
+            probability: 0.5,
+        };
+        let birth = SubEmitter {
+            emitter: at(9),
+            kind: SubEmitterType::Birth,
+            properties: 31,
+            probability: 1.0,
+        };
         assert_eq!(sub.sub_emitters, [death, birth]);
-        assert!(close(ps.rotation_by_speed.module.curve.evaluate(0.0, 0.0), std::f32::consts::FRAC_PI_4));
+        assert!(close(
+            ps.rotation_by_speed.module.curve.evaluate(0.0, 0.0),
+            std::f32::consts::FRAC_PI_4
+        ));
 
         // Only m_GameObject is required.
-        let bare = ParticleSystem::from_value(&obj("ParticleSystem", vec![("m_GameObject", pptr(0, 1))])).unwrap();
+        let bare =
+            ParticleSystem::from_value(&obj("ParticleSystem", vec![("m_GameObject", pptr(0, 1))]))
+                .unwrap();
         assert_eq!(bare.initial, InitialModule::default());
         assert_eq!(bare.shape.shape_type, ShapeType::Cone);
         assert_eq!(bare.emission.rate_over_time.evaluate(0.0, 0.0), 10.0);
@@ -2858,7 +3265,10 @@ mod tests {
                 ("m_GameObject", pptr(0, 1)),
                 ("moveWithTransform", Value::Bool(false)),
                 ("startDelay", f(1.5)),
-                ("InitialModule", obj("InitialModule", vec![("gravityModifier", f(2.0))])),
+                (
+                    "InitialModule",
+                    obj("InitialModule", vec![("gravityModifier", f(2.0))]),
+                ),
                 (
                     "ShapeModule",
                     obj(
@@ -2889,7 +3299,10 @@ mod tests {
                         ],
                     ),
                 ),
-                ("UVModule", obj("UVModule", vec![("randomRow", Value::Bool(false))])),
+                (
+                    "UVModule",
+                    obj("UVModule", vec![("randomRow", Value::Bool(false))]),
+                ),
                 (
                     "SubModule",
                     obj(
@@ -2906,32 +3319,73 @@ mod tests {
             ],
         );
         let ps = ParticleSystem::from_value(&v).unwrap();
-        assert_eq!(ps.simulation_space, SimulationSpace::World, "bool false = world");
+        assert_eq!(
+            ps.simulation_space,
+            SimulationSpace::World,
+            "bool false = world"
+        );
         assert_eq!(ps.start_delay, MinMaxCurve::constant(1.5));
         assert_eq!(ps.initial.gravity_modifier, MinMaxCurve::constant(2.0));
         assert_eq!(ps.shape.shape_type, ShapeType::Box);
         assert_eq!(ps.shape.radius, 0.5);
         assert_eq!(ps.shape.scale, [1.0, 2.0, 3.0], "boxX/Y/Z size the box");
-        assert_eq!(ps.shape.random_direction_amount, 1.0, "bool randomDirection (Unity < 5.5)");
-        let shape = |fields: Vec<(&str, Value)>| ShapeModule::from_value(&obj("ShapeModule", fields));
-        assert_eq!(shape(vec![("randomDirection", Value::Bool(false))]).random_direction_amount, 0.0);
-        let both = shape(vec![("randomDirectionAmount", f(0.25)), ("randomDirection", Value::Bool(true))]);
+        assert_eq!(
+            ps.shape.random_direction_amount, 1.0,
+            "bool randomDirection (Unity < 5.5)"
+        );
+        let shape =
+            |fields: Vec<(&str, Value)>| ShapeModule::from_value(&obj("ShapeModule", fields));
+        assert_eq!(
+            shape(vec![("randomDirection", Value::Bool(false))]).random_direction_amount,
+            0.0
+        );
+        let both = shape(vec![
+            ("randomDirectionAmount", f(0.25)),
+            ("randomDirection", Value::Bool(true)),
+        ]);
         assert_eq!(both.random_direction_amount, 0.25, "the 5.5+ amount wins");
         assert_eq!(ps.emission.rate_over_time.evaluate(0.0, 0.0), 0.0);
         assert_eq!(ps.emission.rate_over_distance.evaluate(0.0, 0.0), 4.0);
         let b = &ps.emission.bursts;
         assert_eq!(b.len(), 2);
-        assert_eq!((b[0].count.evaluate(0.0, 0.0), b[0].count.evaluate(0.0, 1.0)), (5.0, 9.0));
+        assert_eq!(
+            (b[0].count.evaluate(0.0, 0.0), b[0].count.evaluate(0.0, 1.0)),
+            (5.0, 9.0)
+        );
         assert_eq!((b[1].time, b[1].count.evaluate(0.0, 1.0)), (1.0, 3.0));
         assert_eq!(ps.uv.row_mode, SheetRowMode::Custom);
         // Unity < 2017.1: a field per sub-emitter slot; null slots are left out.
-        let kinds: Vec<(i64, SubEmitterType)> =
-            ps.sub_emitters.sub_emitters.iter().map(|e| (e.emitter.path_id, e.kind)).collect();
-        assert_eq!(kinds, [(3, SubEmitterType::Birth), (4, SubEmitterType::Collision), (5, SubEmitterType::Death)]);
-        assert!(ps.sub_emitters.sub_emitters.iter().all(|e| e.properties == 0 && e.probability == 1.0));
+        let kinds: Vec<(i64, SubEmitterType)> = ps
+            .sub_emitters
+            .sub_emitters
+            .iter()
+            .map(|e| (e.emitter.path_id, e.kind))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (3, SubEmitterType::Birth),
+                (4, SubEmitterType::Collision),
+                (5, SubEmitterType::Death)
+            ]
+        );
+        assert!(ps
+            .sub_emitters
+            .sub_emitters
+            .iter()
+            .all(|e| e.properties == 0 && e.probability == 1.0));
 
-        let local = obj("ParticleSystem", vec![("m_GameObject", pptr(0, 1)), ("moveWithTransform", Value::Bool(true))]);
-        assert_eq!(ParticleSystem::from_value(&local).unwrap().simulation_space, SimulationSpace::Local);
+        let local = obj(
+            "ParticleSystem",
+            vec![
+                ("m_GameObject", pptr(0, 1)),
+                ("moveWithTransform", Value::Bool(true)),
+            ],
+        );
+        assert_eq!(
+            ParticleSystem::from_value(&local).unwrap().simulation_space,
+            SimulationSpace::Local
+        );
     }
 
     #[test]
@@ -2967,10 +3421,15 @@ mod tests {
         assert_eq!(r.pivot, [0.0, 0.5, 0.0]);
         assert_eq!(r.flip, [0.5, 0.0, 0.0]);
         assert_eq!(r.mesh.path_id, 9);
-        assert_eq!(r.meshes.iter().map(|m| m.path_id).collect::<Vec<_>>(), vec![9, 10]);
+        assert_eq!(
+            r.meshes.iter().map(|m| m.path_id).collect::<Vec<_>>(),
+            vec![9, 10]
+        );
         assert!(r.apply_active_color_space);
 
-        let bare = ParticleSystemRenderer::from_value(&obj("R", vec![("m_GameObject", pptr(0, 1))])).unwrap();
+        let bare =
+            ParticleSystemRenderer::from_value(&obj("R", vec![("m_GameObject", pptr(0, 1))]))
+                .unwrap();
         assert_eq!(bare.render_mode, ParticleRenderMode::Billboard);
         assert_eq!(bare.max_particle_size, 0.5);
         assert_eq!(bare.length_scale, 2.0);
@@ -2978,7 +3437,10 @@ mod tests {
         assert!(ParticleSystemRenderer::from_value(&obj("R", vec![])).is_err());
         let d = ParticleSystemRenderer::default();
         assert!(d.base.game_object.is_null() && d.base.enabled && d.apply_active_color_space);
-        assert_eq!(ParticleRenderMode::from_unity(99), ParticleRenderMode::Billboard);
+        assert_eq!(
+            ParticleRenderMode::from_unity(99),
+            ParticleRenderMode::Billboard
+        );
         // Every sort mode through Unity 2022.3.49's reversed ones.
         let modes: Vec<_> = (0..=7).map(ParticleSortMode::from_unity).collect();
         assert_eq!(
@@ -3018,13 +3480,9 @@ mod tests {
             self
         }
         fn pptr(&mut self, l: u8, name: &str) -> &mut Self {
-            self.n(l, "PPtr<Object>", name, 12, 0).n(l + 1, "int", "m_FileID", 4, 0).n(
-                l + 1,
-                "SInt64",
-                "m_PathID",
-                8,
-                0,
-            )
+            self.n(l, "PPtr<Object>", name, 12, 0)
+                .n(l + 1, "int", "m_FileID", 4, 0)
+                .n(l + 1, "SInt64", "m_PathID", 8, 0)
         }
         fn string(&mut self, l: u8, name: &str) -> &mut Self {
             self.n(l, "string", name, -1, ALIGN_BYTES)
@@ -3040,7 +3498,9 @@ mod tests {
             self
         }
         fn vector(&mut self, l: u8, name: &str) -> &mut Self {
-            self.n(l, "vector", name, -1, 0).n(l + 1, "Array", "Array", -1, ALIGN_BYTES).n(l + 2, "int", "size", 4, 0)
+            self.n(l, "vector", name, -1, 0)
+                .n(l + 1, "Array", "Array", -1, ALIGN_BYTES)
+                .n(l + 2, "int", "size", 4, 0)
         }
         fn anim_curve(&mut self, l: u8, name: &str) -> &mut Self {
             self.n(l, "AnimationCurve", name, -1, 0)
@@ -3126,7 +3586,12 @@ mod tests {
             .floats(1, "Vector3f", "m_Pivot", &["x", "y", "z"])
             .pptr(1, "m_Mesh")
             .n(1, "bool", "m_ApplyActiveColorSpace", 1, ALIGN_BYTES);
-        vec![(1, go.tree()), (4, tr.tree()), (198, ps.tree()), (199, psr.tree())]
+        vec![
+            (1, go.tree()),
+            (4, tr.tree()),
+            (198, ps.tree()),
+            (199, psr.tree()),
+        ]
     }
 
     fn particle_bundle() -> Vec<u8> {
@@ -3138,7 +3603,10 @@ mod tests {
             obj(
                 "GameObject",
                 vec![
-                    ("m_Component", Value::Array(comps.into_iter().map(comp).collect())),
+                    (
+                        "m_Component",
+                        Value::Array(comps.into_iter().map(comp).collect()),
+                    ),
                     ("m_Layer", Value::UInt(0)),
                     ("m_Name", s(name)),
                     ("m_Tag", Value::UInt(0)),
@@ -3146,7 +3614,10 @@ mod tests {
                 ],
             )
         };
-        let quat = obj("Quaternionf", vec![("x", f(0.0)), ("y", f(0.0)), ("z", f(0.0)), ("w", f(1.0))]);
+        let quat = obj(
+            "Quaternionf",
+            vec![("x", f(0.0)), ("y", f(0.0)), ("z", f(0.0)), ("w", f(1.0))],
+        );
         let tr = |go_id: i64, pos: Value, children: Vec<i64>, father: i64| {
             obj(
                 "Transform",
@@ -3155,7 +3626,10 @@ mod tests {
                     ("m_LocalRotation", quat.clone()),
                     ("m_LocalPosition", pos),
                     ("m_LocalScale", v3(1.0, 1.0, 1.0)),
-                    ("m_Children", Value::Array(children.into_iter().map(|c| pptr(0, c)).collect())),
+                    (
+                        "m_Children",
+                        Value::Array(children.into_iter().map(|c| pptr(0, c)).collect()),
+                    ),
                     ("m_Father", pptr(0, father)),
                 ],
             )
@@ -3223,7 +3697,13 @@ mod tests {
                 ("m_ApplyActiveColorSpace", Value::Bool(true)),
             ],
         );
-        let specs: Vec<TypeSpec<'_>> = t.iter().map(|(c, tr)| TypeSpec { class_id: *c, tree: tr }).collect();
+        let specs: Vec<TypeSpec<'_>> = t
+            .iter()
+            .map(|(c, tr)| TypeSpec {
+                class_id: *c,
+                tree: tr,
+            })
+            .collect();
         // "Fire" (root, active, system + renderer) and its inactive child "Sparks" (system only).
         let objects = vec![
             (10, idx(1), w(1, &go("Fire", vec![11, 12, 13], true))),
@@ -3242,7 +3722,10 @@ mod tests {
     fn loader_reads_systems_and_pairs_renderers() {
         let bundle = LoadedBundle::from_bytes(particle_bundle(), &LoadOptions::default()).unwrap();
         let scene = Scene::build(&bundle).unwrap();
-        let ps_ref = ObjectRef { file: 0, path_id: 12 };
+        let ps_ref = ObjectRef {
+            file: 0,
+            path_id: 12,
+        };
         let ps = bundle.particle_system(ps_ref).unwrap();
         assert_eq!(ps.duration, 3.0);
         assert_eq!(ps.simulation_space, SimulationSpace::World);
@@ -3251,14 +3734,25 @@ mod tests {
         assert_eq!(ps.emission.rate_over_time.evaluate(0.0, 0.0), 7.0);
         assert_eq!(ps.emission.bursts.len(), 1);
         assert_eq!(ps.emission.bursts[0].count.evaluate(0.0, 0.0), 25.0);
-        let r = bundle.particle_system_renderer(ObjectRef { file: 0, path_id: 13 }).unwrap();
+        let r = bundle
+            .particle_system_renderer(ObjectRef {
+                file: 0,
+                path_id: 13,
+            })
+            .unwrap();
         assert_eq!(r.render_mode, ParticleRenderMode::Stretch);
         assert_eq!(r.render_alignment, ParticleRenderAlignment::World);
         assert_eq!(r.max_particle_size, 0.75);
         assert_eq!(r.pivot, [0.0, 0.25, 0.0]);
         assert!(r.apply_active_color_space);
         // Class checks.
-        assert!(matches!(bundle.particle_system(ObjectRef { file: 0, path_id: 13 }), Err(Error::WrongClass { .. })));
+        assert!(matches!(
+            bundle.particle_system(ObjectRef {
+                file: 0,
+                path_id: 13
+            }),
+            Err(Error::WrongClass { .. })
+        ));
         assert!(bundle.particle_system_renderer(ps_ref).is_err());
 
         let found = read_particle_systems(&bundle, &scene);

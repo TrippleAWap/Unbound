@@ -168,7 +168,9 @@ impl<'a> Reader<'a> {
         let at = self.pos;
         let n = self.i32()?;
         if n < 0 {
-            return Err(Error::malformed(format!("negative count {n} at offset {at}")));
+            return Err(Error::malformed(format!(
+                "negative count {n} at offset {at}"
+            )));
         }
         let n = n as usize;
         if n.saturating_mul(min_elem_size) > self.remaining() {

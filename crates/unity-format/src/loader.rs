@@ -6,9 +6,13 @@ use crate::classes::{
     SkinnedMeshRenderer, StreamingInfo, Transform,
 };
 use crate::error::{Error, Result};
-use crate::lighting::{Light, LightProbes, LightmapSettings, ReflectionProbe, RenderSettings, Skybox};
+use crate::lighting::{
+    Light, LightProbes, LightmapSettings, ReflectionProbe, RenderSettings, Skybox,
+};
 use crate::mesh::Mesh;
-use crate::particles::{ParticleSystem, ParticleSystemRenderer, CLASS_PARTICLE_SYSTEM, CLASS_PARTICLE_SYSTEM_RENDERER};
+use crate::particles::{
+    ParticleSystem, ParticleSystemRenderer, CLASS_PARTICLE_SYSTEM, CLASS_PARTICLE_SYSTEM_RENDERER,
+};
 use crate::serialized::{basename, class_id, is_serialized_file, ObjectInfo, SerializedFile};
 use crate::texture::{Cubemap, RgbaImage, Texture2D};
 use crate::value::{ReadLimits, Value};
@@ -112,7 +116,9 @@ impl LoadedBundle {
 
     /// Raw resource nodes (`.resS`, `.resource`, ...).
     pub fn resources(&self) -> impl Iterator<Item = (&str, &[u8])> {
-        self.resources.iter().map(|(n, d)| (n.as_str(), d.as_slice()))
+        self.resources
+            .iter()
+            .map(|(n, d)| (n.as_str(), d.as_slice()))
     }
 
     /// Finds a resource node by path, matching the basename case-insensitively and trying the
@@ -149,7 +155,9 @@ impl LoadedBundle {
         let end = start
             .checked_add(s.size as usize)
             .filter(|&e| e <= data.len())
-            .ok_or_else(|| Error::malformed(format!("stream range outside resource {:?}", s.path)))?;
+            .ok_or_else(|| {
+                Error::malformed(format!("stream range outside resource {:?}", s.path))
+            })?;
         Ok(&data[start..end])
     }
 
@@ -345,7 +353,9 @@ impl LoadedBundle {
 
     /// Reads LightProbes (class 258, or Unity 4's class 197).
     pub fn light_probes(&self, r: ObjectRef) -> Result<LightProbes> {
-        LightProbes::from_value(&self.typed(r, &[class_id::LIGHT_PROBES, class_id::LIGHT_PROBES_LEGACY])?)
+        LightProbes::from_value(
+            &self.typed(r, &[class_id::LIGHT_PROBES, class_id::LIGHT_PROBES_LEGACY])?,
+        )
     }
 
     /// Reads a Light (class 108).
@@ -375,6 +385,8 @@ impl LoadedBundle {
 
     /// Reads a LineRenderer (class 120).
     pub fn line_renderer(&self, r: ObjectRef) -> Result<crate::lines::LineRenderer> {
-        crate::lines::LineRenderer::from_value(&self.typed(r, &[crate::lines::CLASS_LINE_RENDERER])?)
+        crate::lines::LineRenderer::from_value(
+            &self.typed(r, &[crate::lines::CLASS_LINE_RENDERER])?,
+        )
     }
 }

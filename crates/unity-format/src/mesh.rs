@@ -276,9 +276,17 @@ impl Mesh {
 
     /// Decodes a Mesh value. `external_vertex_data` supplies the bytes referenced by
     /// `m_StreamData` when the vertex data is streamed.
-    pub fn from_value(v: &Value, endian: Endian, external_vertex_data: Option<&[u8]>) -> Result<Self> {
+    pub fn from_value(
+        v: &Value,
+        endian: Endian,
+        external_vertex_data: Option<&[u8]>,
+    ) -> Result<Self> {
         let mut m = Mesh {
-            name: v.get("m_Name").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            name: v
+                .get("m_Name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
             uvs: empty_uvs(),
             ..Default::default()
         };
@@ -298,8 +306,7 @@ impl Mesh {
         if let Some(s) = v.get("m_Shapes") {
             m.blend_shapes = parse_blend_shapes(s);
         }
-        if v
-            .get("m_VariableBoneCountWeights")
+        if v.get("m_VariableBoneCountWeights")
             .and_then(|w| w.get("m_Data"))
             .and_then(Value::as_array)
             .is_some_and(|a| !a.is_empty())
@@ -314,12 +321,18 @@ impl Mesh {
             IndexFormat::UInt16
         };
         let compression = opt_i64(v, "m_MeshCompression", 0);
-        let ib = v.get("m_IndexBuffer").and_then(Value::as_bytes).unwrap_or(&[]);
+        let ib = v
+            .get("m_IndexBuffer")
+            .and_then(Value::as_bytes)
+            .unwrap_or(&[]);
         m.index_format = Some(index_format);
         m.indices = decode_index_buffer(ib, index_format, endian);
 
         if let Some(vd) = v.get("m_VertexData") {
-            let inline = vd.get("m_DataSize").and_then(Value::as_bytes).unwrap_or(&[]);
+            let inline = vd
+                .get("m_DataSize")
+                .and_then(Value::as_bytes)
+                .unwrap_or(&[]);
             let data = if inline.is_empty() {
                 external_vertex_data.unwrap_or(&[])
             } else {
@@ -334,7 +347,9 @@ impl Mesh {
             .and_then(|p| p.get("m_NumItems"))
             .and_then(Value::as_u64)
             .is_some_and(|n| n > 0);
-        if let Some(cm) = cm.filter(|_| compression != 0 || (m.positions.is_empty() && has_compressed)) {
+        if let Some(cm) =
+            cm.filter(|_| compression != 0 || (m.positions.is_empty() && has_compressed))
+        {
             decompress_compressed_mesh(cm, index_format, &mut m)?;
         }
         Ok(m)
@@ -390,7 +405,9 @@ impl Mesh {
                 }
             }
             other => {
-                return Err(Error::malformed(format!("submesh {i} topology {other:?} has no triangles")))
+                return Err(Error::malformed(format!(
+                    "submesh {i} topology {other:?} has no triangles"
+                )))
             }
         }
         Ok(out)
@@ -411,7 +428,9 @@ fn parse_submesh(v: &Value) -> Result<SubMesh> {
 }
 
 fn matrix(v: &Value) -> Result<[f32; 16]> {
-    let o = v.as_object().ok_or_else(|| Error::missing(C, "m_BindPose"))?;
+    let o = v
+        .as_object()
+        .ok_or_else(|| Error::missing(C, "m_BindPose"))?;
     if o.fields.len() != 16 {
         return Err(Error::missing(C, "m_BindPose[16]"));
     }
@@ -424,7 +443,12 @@ fn matrix(v: &Value) -> Result<[f32; 16]> {
 
 fn u32_array(v: Option<&Value>) -> Vec<u32> {
     v.and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_u64).map(|x| x as u32).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_u64)
+                .map(|x| x as u32)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -452,13 +476,20 @@ fn parse_blend_shapes(s: &Value) -> BlendShapeData {
         channels: arr("channels")
             .iter()
             .map(|e| BlendShapeChannel {
-                name: e.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                name: e
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
                 name_hash: opt_i64(e, "nameHash", 0) as u32,
                 frame_index: opt_i64(e, "frameIndex", 0) as i32,
                 frame_count: opt_i64(e, "frameCount", 0) as i32,
             })
             .collect(),
-        full_weights: arr("fullWeights").iter().filter_map(Value::as_f32).collect(),
+        full_weights: arr("fullWeights")
+            .iter()
+            .filter_map(Value::as_f32)
+            .collect(),
     }
 }
 
@@ -549,12 +580,19 @@ pub fn decode_channel(
 
 /// `(offset, stride)` per stream: streams packed back to back, each 16-aligned (spec §6.7.1).
 pub fn stream_layout(channels: &[ChannelInfo], vertex_count: usize) -> Result<Vec<(usize, usize)>> {
-    let stream_count = channels.iter().map(|c| c.stream as usize + 1).max().unwrap_or(0);
+    let stream_count = channels
+        .iter()
+        .map(|c| c.stream as usize + 1)
+        .max()
+        .unwrap_or(0);
     let mut out = Vec::with_capacity(stream_count);
     let mut offset = 0usize;
     for s in 0..stream_count {
         let mut stride = 0usize;
-        for c in channels.iter().filter(|c| c.stream as usize == s && c.dimension > 0) {
+        for c in channels
+            .iter()
+            .filter(|c| c.stream as usize == s && c.dimension > 0)
+        {
             let size = vertex_format_size(c.format)
                 .ok_or_else(|| Error::malformed(format!("unknown vertex format {}", c.format)))?;
             stride += size * c.dimension as usize;
@@ -610,22 +648,43 @@ fn decode_vertex_data(vd: &Value, data: &[u8], endian: Endian, m: &mut Mesh) -> 
     if let Some((dim, d)) = get(channel::TANGENT)? {
         m.tangents = (0..vertex_count)
             .map(|v| {
-                let w = if dim >= 4 { d[v * dim as usize + 3] } else { 1.0 };
-                [pad(dim, &d, v, 0), pad(dim, &d, v, 1), pad(dim, &d, v, 2), w]
+                let w = if dim >= 4 {
+                    d[v * dim as usize + 3]
+                } else {
+                    1.0
+                };
+                [
+                    pad(dim, &d, v, 0),
+                    pad(dim, &d, v, 1),
+                    pad(dim, &d, v, 2),
+                    w,
+                ]
             })
             .collect();
     }
     if let Some((dim, d)) = get(channel::COLOR)? {
         m.colors = (0..vertex_count)
             .map(|v| {
-                let a = if dim >= 4 { d[v * dim as usize + 3] } else { 1.0 };
-                [pad(dim, &d, v, 0), pad(dim, &d, v, 1), pad(dim, &d, v, 2), a]
+                let a = if dim >= 4 {
+                    d[v * dim as usize + 3]
+                } else {
+                    1.0
+                };
+                [
+                    pad(dim, &d, v, 0),
+                    pad(dim, &d, v, 1),
+                    pad(dim, &d, v, 2),
+                    a,
+                ]
             })
             .collect();
     }
     for (uv, slot) in m.uvs.iter_mut().enumerate() {
         if let Some((dim, d)) = get(channel::TEXCOORD0 + uv)? {
-            *slot = UvChannel { dimension: dim, data: d };
+            *slot = UvChannel {
+                dimension: dim,
+                data: d,
+            };
         }
     }
     let weights = get(channel::BLEND_WEIGHT)?;
@@ -686,7 +745,9 @@ impl<'a> PackedBits<'a> {
         };
         let bit_size = opt_i64(v, "m_BitSize", 0);
         if !(0..=32).contains(&bit_size) {
-            return Err(Error::malformed(format!("packed vector bit size {bit_size}")));
+            return Err(Error::malformed(format!(
+                "packed vector bit size {bit_size}"
+            )));
         }
         Ok(Self {
             num_items: opt_i64(v, "m_NumItems", 0) as usize,
@@ -720,7 +781,12 @@ impl<'a> PackedBits<'a> {
             let mut value: u64 = 0;
             let mut got = 0usize;
             while got < bits {
-                let byte = u64::from(*self.data.get(idx).ok_or_else(|| Error::malformed("packed data"))?);
+                let byte = u64::from(
+                    *self
+                        .data
+                        .get(idx)
+                        .ok_or_else(|| Error::malformed("packed data"))?,
+                );
                 value |= (byte >> bit_pos) << got;
                 let n = (bits - got).min(8 - bit_pos);
                 bit_pos += n;
@@ -757,7 +823,9 @@ const MAX_ZERO_BIT_ITEMS: usize = 1 << 24;
 
 fn check_zero_bit_count(count: usize) -> Result<()> {
     if count > MAX_ZERO_BIT_ITEMS {
-        return Err(Error::limit(format!("{count} zero-bit packed vector items")));
+        return Err(Error::limit(format!(
+            "{count} zero-bit packed vector items"
+        )));
     }
     Ok(())
 }
@@ -847,7 +915,11 @@ fn decompress_compressed_mesh(cm: &Value, index_format: IndexFormat, m: &mut Mes
                 if s.get(2 * i) == Some(&0) {
                     v[2] = -v[2];
                 }
-                let w = if s.get(2 * i + 1).is_some_and(|&x| x > 0) { 1.0 } else { -1.0 };
+                let w = if s.get(2 * i + 1).is_some_and(|&x| x > 0) {
+                    1.0
+                } else {
+                    -1.0
+                };
                 [v[0], v[1], v[2], w]
             })
             .collect();
@@ -857,7 +929,10 @@ fn decompress_compressed_mesh(cm: &Value, index_format: IndexFormat, m: &mut Mes
     if colors.num_items > 0 {
         let n = colors.num_items / 4;
         let f = colors.unpack_floats(0, n * 4)?;
-        m.colors = f.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
+        m.colors = f
+            .chunks_exact(4)
+            .map(|c| [c[0], c[1], c[2], c[3]])
+            .collect();
     }
 
     let weights = PackedBits::from_value(cm.get("m_Weights"))?;
@@ -868,7 +943,9 @@ fn decompress_compressed_mesh(cm: &Value, index_format: IndexFormat, m: &mut Mes
         let mut skin = vec![BoneWeights4::default(); vc];
         let (mut vpos, mut bpos, mut j, mut sum) = (0usize, 0usize, 0usize, 0u32);
         let next_bone = |bpos: &mut usize| -> Result<u32> {
-            let v = *b.get(*bpos).ok_or_else(|| Error::malformed("compressed bone indices too short"))?;
+            let v = *b
+                .get(*bpos)
+                .ok_or_else(|| Error::malformed("compressed bone indices too short"))?;
             *bpos += 1;
             Ok(v)
         };
@@ -939,7 +1016,16 @@ mod tests {
                 ("baseVertex", Value::UInt(0)),
                 ("firstVertex", Value::UInt(0)),
                 ("vertexCount", Value::UInt(3)),
-                ("localAABB", obj("AABB", vec![("m_Center", v3(0.0, 0.0, 0.0)), ("m_Extent", v3(1.0, 1.0, 1.0))])),
+                (
+                    "localAABB",
+                    obj(
+                        "AABB",
+                        vec![
+                            ("m_Center", v3(0.0, 0.0, 0.0)),
+                            ("m_Extent", v3(1.0, 1.0, 1.0)),
+                        ],
+                    ),
+                ),
             ],
         )
     }
@@ -983,7 +1069,10 @@ mod tests {
             "Mesh",
             vec![
                 ("m_Name", Value::String("Tri".into())),
-                ("m_SubMeshes", Value::Array(vec![submesh(0, 3, 0), submesh(6, 3, 0)])),
+                (
+                    "m_SubMeshes",
+                    Value::Array(vec![submesh(0, 3, 0), submesh(6, 3, 0)]),
+                ),
                 ("m_MeshCompression", Value::UInt(0)),
                 ("m_IndexFormat", Value::Int(0)),
                 ("m_IndexBuffer", Value::Bytes(ib)),
@@ -1037,7 +1126,12 @@ mod tests {
     #[test]
     fn streamed_vertex_data_used_when_inline_empty() {
         let full = mesh_value();
-        let data = full.path("m_VertexData.m_DataSize").unwrap().as_bytes().unwrap().to_vec();
+        let data = full
+            .path("m_VertexData.m_DataSize")
+            .unwrap()
+            .as_bytes()
+            .unwrap()
+            .to_vec();
         let mut v = full.clone();
         if let Value::Object(o) = &mut v {
             for (n, f) in &mut o.fields {
@@ -1055,8 +1149,18 @@ mod tests {
     #[test]
     fn stream_layout_align16() {
         let chans = [
-            ChannelInfo { stream: 0, offset: 0, format: 0, dimension: 3 },
-            ChannelInfo { stream: 1, offset: 0, format: 2, dimension: 4 },
+            ChannelInfo {
+                stream: 0,
+                offset: 0,
+                format: 0,
+                dimension: 3,
+            },
+            ChannelInfo {
+                stream: 1,
+                offset: 0,
+                format: 2,
+                dimension: 4,
+            },
         ];
         assert_eq!(stream_layout(&chans, 3).unwrap(), vec![(0, 12), (48, 4)]);
         assert_eq!(stream_layout(&chans, 5).unwrap(), vec![(0, 12), (64, 4)]);
@@ -1065,8 +1169,14 @@ mod tests {
     #[test]
     fn normalisation_rules_6_7_2() {
         assert_eq!(read_component(3, &[0x80], Endian::Little), -1.0);
-        assert_eq!(read_component(5, &0x8000u16.to_le_bytes(), Endian::Little), -1.0);
-        assert_eq!(read_component(4, &0xFFFFu16.to_le_bytes(), Endian::Little), 1.0);
+        assert_eq!(
+            read_component(5, &0x8000u16.to_le_bytes(), Endian::Little),
+            -1.0
+        );
+        assert_eq!(
+            read_component(4, &0xFFFFu16.to_le_bytes(), Endian::Little),
+            1.0
+        );
         assert_eq!(read_component(2, &[255], Endian::Little), 1.0);
         assert_eq!(f16_to_f32(0xC000), -2.0);
         assert_eq!(f16_to_f32(0x3800), 0.5);
@@ -1081,7 +1191,13 @@ mod tests {
             bits |= v << (3 * i);
         }
         let data = bits.to_le_bytes()[..2].to_vec();
-        let p = PackedBits { num_items: 4, range: 7.0, start: 1.0, data: &data, bit_size: 3 };
+        let p = PackedBits {
+            num_items: 4,
+            range: 7.0,
+            start: 1.0,
+            data: &data,
+            bit_size: 3,
+        };
         assert_eq!(p.unpack_ints(0, 4).unwrap(), vals);
         assert_eq!(p.unpack_ints(2, 2).unwrap(), [7, 1]);
         assert_eq!(p.unpack_floats(0, 2).unwrap(), [6.0, 3.0]);
@@ -1091,9 +1207,21 @@ mod tests {
     #[test]
     fn zero_bit_packed_vector_count_is_capped() {
         // bitSize 0 needs no data bytes, so a huge item count must not drive the allocation.
-        let p = PackedBits { num_items: usize::MAX, range: 0.0, start: 2.5, data: &[], bit_size: 0 };
-        assert!(matches!(p.unpack_ints(0, 1 << 40), Err(Error::LimitExceeded(_))));
-        assert!(matches!(p.unpack_floats(0, 1 << 40), Err(Error::LimitExceeded(_))));
+        let p = PackedBits {
+            num_items: usize::MAX,
+            range: 0.0,
+            start: 2.5,
+            data: &[],
+            bit_size: 0,
+        };
+        assert!(matches!(
+            p.unpack_ints(0, 1 << 40),
+            Err(Error::LimitExceeded(_))
+        ));
+        assert!(matches!(
+            p.unpack_floats(0, 1 << 40),
+            Err(Error::LimitExceeded(_))
+        ));
         assert_eq!(p.unpack_floats(0, 3).unwrap(), [2.5, 2.5, 2.5]);
     }
 
@@ -1128,12 +1256,24 @@ mod tests {
         // Tangent channel with dimension 5 (UInt8) in its own stream: w is component 3 of each
         // vertex, addressed with the channel's dimension rather than a fixed 4.
         let mut v = mesh_value();
-        let Value::Object(o) = &mut v else { unreachable!() };
-        let vd = o.fields.iter_mut().find(|(n, _)| n == "m_VertexData").unwrap();
-        let Value::Object(vd) = &mut vd.1 else { unreachable!() };
-        let Value::Array(chans) = &mut vd.fields[1].1 else { unreachable!() };
+        let Value::Object(o) = &mut v else {
+            unreachable!()
+        };
+        let vd = o
+            .fields
+            .iter_mut()
+            .find(|(n, _)| n == "m_VertexData")
+            .unwrap();
+        let Value::Object(vd) = &mut vd.1 else {
+            unreachable!()
+        };
+        let Value::Array(chans) = &mut vd.fields[1].1 else {
+            unreachable!()
+        };
         chans[2] = chan(2, 0, 6, 5);
-        let Value::Bytes(data) = &mut vd.fields[2].1 else { unreachable!() };
+        let Value::Bytes(data) = &mut vd.fields[2].1 else {
+            unreachable!()
+        };
         // stream 1 ends at 64 + 3 * 22 = 130 -> stream 2 starts at 144.
         data.resize(144, 0);
         for vtx in 0..3u8 {
@@ -1151,14 +1291,23 @@ mod tests {
         let cm = obj(
             "CompressedMesh",
             vec![
-                ("m_Vertices", packed(6, 255.0, 0.0, pack(&[0, 1, 2, 10, 20, 30], 8), 8)),
-                ("m_Weights", packed(2, 0.0, 0.0, pack(&[30, u32::MAX], 32), 32)),
+                (
+                    "m_Vertices",
+                    packed(6, 255.0, 0.0, pack(&[0, 1, 2, 10, 20, 30], 8), 8),
+                ),
+                (
+                    "m_Weights",
+                    packed(2, 0.0, 0.0, pack(&[30, u32::MAX], 32), 32),
+                ),
                 ("m_BoneIndices", packed(2, 0.0, 0.0, pack(&[1, 2], 4), 4)),
             ],
         );
         let v = obj(
             "Mesh",
-            vec![("m_MeshCompression", Value::UInt(1)), ("m_CompressedMesh", cm)],
+            vec![
+                ("m_MeshCompression", Value::UInt(1)),
+                ("m_CompressedMesh", cm),
+            ],
         );
         let m = Mesh::from_value(&v, Endian::Little, None).unwrap();
         assert_eq!(m.bone_weights.len(), 2);

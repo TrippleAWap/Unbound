@@ -142,7 +142,10 @@ impl UnityFsBundle {
             });
         }
         if version > 9 {
-            tracing::warn!(version, "bundle archive version newer than known; parsing as v9");
+            tracing::warn!(
+                version,
+                "bundle archive version newer than known; parsing as v9"
+            );
         }
         let unity_version = r.cstring()?;
         let unity_revision = r.cstring()?;
@@ -166,7 +169,8 @@ impl UnityFsBundle {
         let engine = UnityVersion::parse(&header.unity_revision);
 
         // §2.1: v>=7 aligns to 16; UPy also aligns for 2019.4.15+ even when the header says v6.
-        let upy_2019 = engine.is_some_and(|v| v.major == 2019 && v >= UnityVersion::new(2019, 4, 15));
+        let upy_2019 =
+            engine.is_some_and(|v| v.major == 2019 && v >= UnityVersion::new(2019, 4, 15));
         if version >= 7 || upy_2019 {
             r.align(16)?;
         }
@@ -195,7 +199,9 @@ impl UnityFsBundle {
         let csize = compressed_blocks_info_size as usize;
         let usize_ = uncompressed_blocks_info_size as usize;
         if usize_ as u64 > opts.max_decompressed_size {
-            return Err(Error::limit("blocks info larger than max_decompressed_size"));
+            return Err(Error::limit(
+                "blocks info larger than max_decompressed_size",
+            ));
         }
         let info_compressed = if flags & archive_flags::BLOCKS_INFO_AT_END != 0 {
             let start = data
@@ -293,7 +299,8 @@ impl UnityFsBundle {
 
     fn decompress_block(&self, b: &BlockSpan) -> Result<Vec<u8>> {
         let src = &self.data[b.file_offset..b.file_offset + b.block.compressed_size as usize];
-        let kind = CompressionType::from_flags(u32::from(b.block.flags & block_flags::COMPRESSION_MASK))?;
+        let kind =
+            CompressionType::from_flags(u32::from(b.block.flags & block_flags::COMPRESSION_MASK))?;
         decompress(kind, src, b.block.uncompressed_size as usize)
     }
 
@@ -494,7 +501,9 @@ mod tests {
     use super::*;
 
     fn payload(n: usize, seed: u8) -> Vec<u8> {
-        (0..n).map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed) % 7).collect()
+        (0..n)
+            .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed) % 7)
+            .collect()
     }
 
     #[test]
@@ -516,7 +525,10 @@ mod tests {
         assert_eq!(r.u32().unwrap(), 0x99);
         let flags = r.u32().unwrap();
         assert_eq!(flags, 0x243);
-        assert_eq!(CompressionType::from_flags(flags).unwrap(), CompressionType::Lz4Hc);
+        assert_eq!(
+            CompressionType::from_flags(flags).unwrap(),
+            CompressionType::Lz4Hc
+        );
         assert_ne!(flags & archive_flags::BLOCKS_AND_DIRECTORY_COMBINED, 0);
         assert_ne!(flags & archive_flags::BLOCK_INFO_NEED_PADDING_AT_START, 0);
         assert_eq!(r.position(), 0x32);
@@ -534,7 +546,13 @@ mod tests {
     fn lz4_roundtrip_multi_block() {
         let a = payload(300_000, 1);
         let b = payload(1234, 9);
-        let bytes = build(&[("CAB-a", 4, &a), ("CAB-a.resS", 0, &b)], Comp::Lz4, 0x20000, false, false);
+        let bytes = build(
+            &[("CAB-a", 4, &a), ("CAB-a.resS", 0, &b)],
+            Comp::Lz4,
+            0x20000,
+            false,
+            false,
+        );
         let bundle = UnityFsBundle::parse(bytes, &LoadOptions::default()).unwrap();
         assert_eq!(bundle.header().version, 8);
         assert_eq!(bundle.header().unity_revision, "2022.3.22f1");
@@ -571,7 +589,10 @@ mod tests {
             archive_flag_rule: ArchiveFlagRule::Old,
             ..LoadOptions::default()
         };
-        assert!(matches!(UnityFsBundle::parse(bytes, &opts), Err(Error::Encrypted(_))));
+        assert!(matches!(
+            UnityFsBundle::parse(bytes, &opts),
+            Err(Error::Encrypted(_))
+        ));
     }
 
     #[test]
@@ -590,7 +611,13 @@ mod tests {
         // would multiply memory use in `read_all_nodes`.
         let a = payload(100, 1);
         let b = payload(100, 2);
-        let mut bytes = build(&[("CAB-a", 4, &a), ("CAB-b", 0, &b)], Comp::None, usize::MAX, false, false);
+        let mut bytes = build(
+            &[("CAB-a", 4, &a), ("CAB-b", 0, &b)],
+            Comp::None,
+            usize::MAX,
+            false,
+            false,
+        );
         // info at 0x40: hash 16, count 4, one block 10, node count 4, node a (8 + 8 + 4 + 6).
         let node_b = 0x40 + 16 + 4 + 10 + 4 + 26;
         assert_eq!(&bytes[node_b..node_b + 8], &100i64.to_be_bytes());
@@ -624,6 +651,9 @@ mod tests {
             max_decompressed_size: 5000,
             ..LoadOptions::default()
         };
-        assert!(matches!(UnityFsBundle::parse(bytes, &opts), Err(Error::LimitExceeded(_))));
+        assert!(matches!(
+            UnityFsBundle::parse(bytes, &opts),
+            Err(Error::LimitExceeded(_))
+        ));
     }
 }

@@ -136,8 +136,14 @@ mod tests {
 
     #[test]
     fn flags_mask() {
-        assert_eq!(CompressionType::from_flags(0x243).unwrap(), CompressionType::Lz4Hc);
-        assert_eq!(CompressionType::from_flags(0x41).unwrap(), CompressionType::Lzma);
+        assert_eq!(
+            CompressionType::from_flags(0x243).unwrap(),
+            CompressionType::Lz4Hc
+        );
+        assert_eq!(
+            CompressionType::from_flags(0x41).unwrap(),
+            CompressionType::Lzma
+        );
         assert!(CompressionType::from_flags(5).is_err());
     }
 
@@ -145,7 +151,10 @@ mod tests {
     fn lz4_roundtrip() {
         let data: Vec<u8> = (0..5000u32).map(|i| (i % 17) as u8).collect();
         let c = lz4_flex::block::compress(&data);
-        assert_eq!(decompress(CompressionType::Lz4, &c, data.len()).unwrap(), data);
+        assert_eq!(
+            decompress(CompressionType::Lz4, &c, data.len()).unwrap(),
+            data
+        );
         assert!(decompress(CompressionType::Lz4, &c, data.len() + 1).is_err());
         assert!(decompress(CompressionType::Lz4, &[0xFF, 0xFF], 10).is_err());
     }
@@ -164,7 +173,10 @@ mod tests {
         let data: Vec<u8> = b"hello unity hello unity hello unity".repeat(20);
         let c = lzma_raw_for_test(&data);
         assert_eq!(c[0], 0x5D);
-        assert_eq!(decompress(CompressionType::Lzma, &c, data.len()).unwrap(), data);
+        assert_eq!(
+            decompress(CompressionType::Lzma, &c, data.len()).unwrap(),
+            data
+        );
         assert!(decompress(CompressionType::Lzma, &c[..3], data.len()).is_err());
     }
 }
