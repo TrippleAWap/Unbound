@@ -40,9 +40,10 @@ shader), and the whole Shader object byte for byte once Unity's editor hash,
   `rtSeparateBlend`. `Stencil { Comp/Pass/Fail/ZFail }` fill `stencilOp`; the `…Front`/`…Back`
   forms fill `stencilOpFront`/`stencilOpBack`.
 - `m_ShaderRequirements` by `#pragma target`: 2.5 → 33, 3.0 → 227, 3.5/4.0 → 4075,
-  4.5/5.0 → 1101803; the `STEREO_INSTANCING_ON` variant ORs in 4075. Variants with
-  `SHADOWS_SCREEN` or `SHADOWS_SOFT` are compiled at target 3.0 or higher (code and
-  requirements change).
+  4.5/5.0 → 1101803. Variants with `SHADOWS_SCREEN` or `SHADOWS_SOFT` are compiled at
+  target 3.0 or higher, and `STEREO_INSTANCING_ON` variants at 3.5 or higher (`SHADER_TARGET`
+  35, requirements 4075; Ref/SurfaceNoTarget's `#if SHADER_TARGET >= 30` interpolators show
+  it).
 - `m_NameIndices` (sorted map) numbers the names of the stage's common parameters in first-use
   order: vertex then fragment; per stage textures, all cbuffer names, each cbuffer's vectors
   then matrices, then cbuffer bindings. Non-common parameters get no name. A cbuffer in every

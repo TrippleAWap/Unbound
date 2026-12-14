@@ -446,27 +446,22 @@ fn odometer(dims: &[Dimension], start: &[usize]) -> Vec<Vec<usize>> {
     }
 }
 
-/// `m_ShaderRequirements` bits stereo instancing adds (the 3.5 feature set); the variant is
-/// still compiled at its own target.
-pub fn stereo_requirements(keywords: &[String]) -> i64 {
-    if keywords.iter().any(|k| k == "STEREO_INSTANCING_ON") {
-        4075
-    } else {
-        0
-    }
-}
-
 /// The `#pragma target` (×10) a variant is compiled at: screen-space and soft shadow variants
-/// are raised to 3.0 (Ref/Keywords: their code and `m_ShaderRequirements` match target 3.0).
+/// are raised to 3.0 (Ref/Keywords: their code and `m_ShaderRequirements` match target 3.0), and
+/// stereo instancing variants to 3.5 (Ref/SurfaceNoTarget: compiled with `SHADER_TARGET` 35,
+/// `m_ShaderRequirements` 4075).
 pub fn variant_target(target: u32, keywords: &[String]) -> u32 {
+    let mut t = target;
     if keywords
         .iter()
         .any(|k| k == "SHADOWS_SCREEN" || k == "SHADOWS_SOFT")
     {
-        target.max(30)
-    } else {
-        target
+        t = t.max(30);
     }
+    if keywords.iter().any(|k| k == "STEREO_INSTANCING_ON") {
+        t = t.max(35);
+    }
+    t
 }
 
 /// Whether the pass's built-in sets make Unity tag it `SHADOWSUPPORT=true` (Ref/KeywordsMix:

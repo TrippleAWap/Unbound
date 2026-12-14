@@ -21,7 +21,7 @@ use unity_assets::typehash::Md4;
 
 use crate::shader_keywords::{
     KeywordTable, KwStage, STEREO_KEYWORDS, has_instancing, shadow_support, stage_variants,
-    stereo_requirements, variant_target,
+    variant_target,
 };
 
 /// Options for [`build_shader`].
@@ -574,8 +574,7 @@ fn build_pass(
             .zip(&idx.programs)
             .zip(&compiled)
             .map(|((kw, &blob_index), v)| {
-                let req = requirements(variant_target(pass_target, &kw.keywords))?
-                    | stereo_requirements(&kw.keywords);
+                let req = requirements(variant_target(pass_target, &kw.keywords))?;
                 Ok(json!({
                     "m_BlobIndex": blob_index,
                     "m_KeywordIndices": kw.indices,

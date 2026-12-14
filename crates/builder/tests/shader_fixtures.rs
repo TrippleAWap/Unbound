@@ -34,6 +34,10 @@ const FIXTURES: &[(&str, &str, &[&str])] = &[
     ),
     // The surface shader itself, through our generator.
     ("RefSurface.shader", "ref-surface", &[]),
+    ("RefSurfaceEmission.shader", "ref-surfaceemission", &[]),
+    ("RefSurfaceNoTarget.shader", "ref-surfacenotarget", &[]),
+    ("RefSurfaceAddShadow.shader", "ref-surfaceaddshadow", &[]),
+    ("RefSurfaceNormal.shader", "ref-surfacenormal", &[]),
 ];
 
 fn read_shader(opts: &ShaderOptions, file: &str) -> String {
@@ -122,7 +126,13 @@ fn shaders_match_unity() {
     for &(file, name, keywords) in FIXTURES {
         let opts = options(keywords);
         let text = read_shader(&opts, file);
-        let built = build_shader(&text, &opts).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let built = match build_shader(&text, &opts) {
+            Ok(b) => b,
+            Err(e) => {
+                failures.push(format!("{file}: {e}"));
+                continue;
+            }
+        };
         let fx = root().join("fixtures/unity-ref/shaders");
         if built.blob != std::fs::read(fx.join(format!("{name}.d3d11.blob"))).unwrap() {
             // Kept for diffing (e.g. with a blob decoder).
@@ -186,10 +196,17 @@ fn shader_objects_match_unity_bytes() {
     let trees = builder::typetrees::TypeTrees::unity_2022_3_22f1();
     let tree = trees.class(48).unwrap();
     let fx = root().join("fixtures/unity-ref/shaders");
+    let mut failures = Vec::new();
     for &(file, name, keywords) in FIXTURES {
         let opts = options(keywords);
         let text = read_shader(&opts, file);
-        let mut ours = build_shader(&text, &opts).unwrap().json;
+        let mut ours = match build_shader(&text, &opts) {
+            Ok(b) => b.json,
+            Err(e) => {
+                failures.push(format!("{file}: {e}"));
+                continue;
+            }
+        };
         let raw = std::fs::read(fx.join(format!("{name}.shader.raw"))).unwrap();
         let mut unity: Json =
             serde_json::from_slice(&std::fs::read(fx.join(format!("{name}.shader.json"))).unwrap())
@@ -205,11 +222,13 @@ fn shader_objects_match_unity_bytes() {
         transplant(&mut ours, &unity);
         let v = builder::json_value::value_from_json(tree, &ours).unwrap();
         let bytes = unity_assets::write::write_value(tree, &v).unwrap();
-        assert!(
-            bytes == raw,
-            "{name}: {} bytes vs Unity's {}",
-            bytes.len(),
-            raw.len()
-        );
+        if bytes != raw {
+            failures.push(format!(
+                "{name}: {} bytes vs Unity's {}",
+                bytes.len(),
+                raw.len()
+            ));
+        }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
