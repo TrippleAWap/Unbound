@@ -87,13 +87,17 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   built-in shader download (`tools/fetch-builtin-shaders.ps1`). VRChat renders a cube with our
   compiled Ref/Unlit shader and its material color (`build-slice --shader`, 2026-12-14), and
   picks the right keyword variant of Ref/VariantPick (`--keyword _GREEN_ON`: green).
-  Next: surface shaders, UsePass/GrabPass, geometry/tessellation, fallbacks.
+  Surface shaders: own expander reproducing Unity's generated code text for text
+  (docs/surface-shaders.md). Standard (emission, normal map, `addshadow`, `alpha:fade`) and
+  Lambert reference shaders build byte-identical Shader assets.
+  Next: more surface options (custom lighting, `vertex:`, `alpha:clip`/`alphatest`, Occlusion),
+  UsePass/GrabPass, geometry/tessellation, fallbacks.
 - `shaderlab` parser; variant selection (multi_compile × shader_feature actually used);
   variant budget per shader.
 - Includes: Unity's published built-in shader source (license check first) rather than
   hand-written UnityCG shims.
-- **Surface shaders** (`#pragma surface`): our own expander to vertex/fragment, or a defined
-  fallback; decide after measuring how many target avatars need it.
+- **Surface shaders** (`#pragma surface`): our own expander to vertex/fragment, grown one
+  fixture-backed feature at a time (docs/surface-shaders.md).
 - FXC → DXBC + reflection → Unity SerializedShader d3d11 blob (bundle); DXBC → SPIR-V (viewer).
 - Poiyomi: accept only **pre-locked** materials until Phase 6 can run lock-in.
 - **Exit:** for each shader in the fixture set: SSIM ≥ 0.95 at 512² vs Unity reference, both
@@ -157,7 +161,7 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
 | VRChat rejects/blocks non-SDK bundles | Phase 1 vertical slice answers it before other work |
 | Unity 6 SDK lands mid-project | Version-keyed format tables; Unity 6 track |
 | Compiled animator/clip data undocumented | Fixture corpus, field-by-field diff (Phase 5) |
-| Surface shaders need Unity's closed generator | Own expander or fallback (Phase 3) |
+| Surface shaders need Unity's closed generator | Own expander, fixture-checked text for text (Phase 3) |
 | Account action from non-SDK builds/uploads | Accepted by user (§6 D5); develop against a test account |
 | Upload protocol changes on VRChat's side | Protocol documented + integration test against test account |
 | DXBC→SPIR-V translation gaps | vkd3d-shader primary, HLSLcc fallback; SPIR-V passthrough avoids naga |
