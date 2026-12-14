@@ -58,7 +58,8 @@ impl<'a> Lexer<'a> {
                 && c.is_whitespace()
             {
                 self.advance(c.len_utf8());
-            } else if rest.starts_with("//") {
+            } else if rest.starts_with("//") || rest.starts_with("#LINE") {
+                // `#LINE n`: line marker in Unity's generated surface shader code.
                 self.advance(rest.find('\n').unwrap_or(rest.len()));
             } else if let Some(body) = rest.strip_prefix("/*") {
                 match body.find("*/") {

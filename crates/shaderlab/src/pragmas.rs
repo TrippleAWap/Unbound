@@ -61,6 +61,8 @@ pub struct Pragmas {
     pub keyword_sets: Vec<KeywordSet>,
     /// Built-in shorthand sets (`multi_compile_instancing`, `multi_compile_fwdbase`, ...).
     pub builtin_sets: Vec<BuiltinSet>,
+    /// `#pragma skip_variants`: keywords whose variants are not compiled.
+    pub skip_variants: Vec<String>,
     /// `#pragma only_renderers`.
     pub only_renderers: Vec<String>,
     /// `#pragma exclude_renderers`.
@@ -187,6 +189,7 @@ pub fn parse(text: &str) -> Pragmas {
                     .and_then(|t| t.parse::<f32>().ok())
                     .map(|t| (t * 10.0).round() as u32);
             }
+            "skip_variants" => p.skip_variants.extend(args.iter().map(|s| s.to_string())),
             "only_renderers" => p.only_renderers.extend(args.iter().map(|s| s.to_string())),
             "exclude_renderers" => p
                 .exclude_renderers
@@ -218,7 +221,8 @@ mod tests {
             "#pragma vertex vert\n  #  pragma fragment frag // x\n#pragma target 3.0\n\
              /* #pragma geometry g */\n#pragma multi_compile _ FOO BAR\n\
              #pragma shader_feature_local_fragment _EMISSION\n#pragma multi_compile_instancing\n\
-             #pragma multi_compile __ \\\n  BAZ\n#pragma exclude_renderers gles\n",
+             #pragma multi_compile __ \\\n  BAZ\n#pragma exclude_renderers gles\n\
+             #pragma skip_variants FOG_EXP INSTANCING_ON\n",
         );
         assert_eq!(p.vertex.as_deref(), Some("vert"));
         assert_eq!(p.fragment.as_deref(), Some("frag"));
@@ -235,5 +239,6 @@ mod tests {
         assert_eq!(p.builtin_sets[0].position, 2);
         assert_eq!(p.keyword_sets[2].position, 3);
         assert_eq!(p.exclude_renderers, ["gles"]);
+        assert_eq!(p.skip_variants, ["FOG_EXP", "INSTANCING_ON"]);
     }
 }
