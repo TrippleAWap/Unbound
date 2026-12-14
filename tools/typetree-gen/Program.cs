@@ -5,7 +5,11 @@
 // Conventions were checked against real Unity 2022.3.22f1 bundles (see docs/typetrees.md):
 //   bool -> UInt8 meta 0x4100; enum -> int; UnityEngine.Object field -> PPtr<$T> with
 //   m_FileID/m_PathID meta 0x800001; string -> string(0x8000) / Array(0x4001) / size,data(0x1);
-//   class array -> parent named after the element type; meta 0x8000 = some descendant aligns.
+//   class array -> parent named after the element type; meta 0x8000 = some descendant aligns;
+//   [HideInInspector] -> 0x1 on the field's whole subtree; Vector3f/Quaternionf carry 0x200000
+//   down to their floats; class nodes get the plain sum of fixed child sizes.
+// The VRChat SDK script trees this writes match Unity's node for node (all fields, flags, sizes).
+// Field kinds the SDK scripts don't use (Color, Rect, curves, lists of value types) are unchecked.
 //
 // Usage:
 //   typetree-gen --dump <InfoJson> --out <file.json> --classes 1,4,... \
@@ -17,6 +21,9 @@ using Mono.Cecil;
 
 const int Align = 0x4000;
 const int AnyChildAligns = 0x8000;
+const int HideInEditor = 0x1;          // [HideInInspector]; inherited by the whole field subtree
+const int TreatAsBool = 0x100;         // bool; inherited by the whole field subtree
+const int FlowStyle = 0x200000;        // YAML flow mapping (Vector3f, Quaternionf, ...)
 
 string? dumpPath = null, outPath = null;
 var classIds = new List<int>();
@@ -55,16 +62,26 @@ var unityValueTypes = new Dictionary<string, string>
     ["UnityEngine.Gradient"] = "Gradient",
 };
 
-// Native subtrees for those value types, found anywhere in the dump.
+// Native subtrees for those value types. A native field's root meta mixes the type's own flags
+// (e.g. flow-mapping style on Vector3f, inherited by its floats) with flags of the field that
+// uses it (hide, align, ...). Managed fields carry only the type's own flags, so pick the most
+// common use whose root has nothing beyond align and flow style.
 var nativeSubtrees = new Dictionary<string, JsonNode>();
+var nativeUses = new Dictionary<string, List<JsonNode>>();
 void Collect(JsonNode n)
 {
     var t = (string)n["TypeName"]!;
-    if (unityValueTypes.ContainsValue(t) && !nativeSubtrees.ContainsKey(t)) nativeSubtrees[t] = n;
+    if (unityValueTypes.ContainsValue(t) && ((int)n["MetaFlag"]! & ~(Align | AnyChildAligns | FlowStyle)) == 0)
+    {
+        if (!nativeUses.TryGetValue(t, out var l)) nativeUses[t] = l = new List<JsonNode>();
+        l.Add(n);
+    }
     foreach (var c in n["SubNodes"]!.AsArray()) Collect(c!);
 }
 foreach (var c in dumpClasses)
     if (c!["ReleaseRootNode"] is JsonNode r) Collect(r);
+foreach (var (t, uses) in nativeUses)
+    nativeSubtrees[t] = uses.GroupBy(u => (int)u["MetaFlag"]! & ~Align).OrderByDescending(g => g.Count()).First().First();
 
 JsonNode DumpRoot(int classId) =>
     dumpClasses.First(c => (int)c!["TypeID"]! == classId)!["ReleaseRootNode"]
@@ -231,7 +248,10 @@ void EmitFields(TypeDefinition type, int level, List<Node> nodes, int depth)
             if (!IsUnitySerializedField(f) || !seen.Add(f.Name)) continue;
             if (!Serializable(f.FieldType, depth)) continue;
             if (!IsUnityObject(f.FieldType) && f.FieldType.FullName == t.FullName) continue;
+            int start = nodes.Count;
             EmitType(f.FieldType, f.Name, level, nodes, depth, element: false);
+            if (f.CustomAttributes.Any(a => a.AttributeType.FullName == "UnityEngine.HideInInspector"))
+                for (int i = start; i < nodes.Count; i++) nodes[i] = nodes[i] with { Meta = nodes[i].Meta | HideInEditor };
         }
 }
 
@@ -256,18 +276,21 @@ void EmitType(TypeReference t, string name, int level, List<Node> nodes, int dep
     {
         var sub = new List<Node>();
         Flatten(nativeSubtrees[native], level, sub, name);
-        // Managed fields don't carry the native editor flags; keep only alignment.
-        for (int i = 0; i < sub.Count; i++) sub[i] = sub[i] with { Meta = sub[i].Meta & (Align | AnyChildAligns) };
+        sub[0] = sub[0] with { Meta = sub[0].Meta & ~Align };
         nodes.AddRange(sub);
     }
     else if (IsCollection(t, out var elem))
     {
         bool elemIsClass = Primitive(elem) == null && elem.FullName != "System.String" && !IsEnum(elem)
             && !IsUnityObject(elem) && !unityValueTypes.ContainsKey(elem.FullName);
-        bool alignArray = Primitive(elem) is var (_, _, em) && (em & Align) != 0;
-        nodes.Add(new Node(level, elemIsClass ? elem.Name : "vector", name, -1, 0, 0, 1));
-        nodes.Add(new Node(level + 1, "Array", "Array", -1, 1, alignArray ? Align : 0, 1));
-        nodes.Add(new Node(level + 2, "int", "size", 4, 0, 0, 1));
+        // Checked against Unity: arrays of primitives, enums and strings align after their data;
+        // arrays of PPtrs and of serializable classes don't. A primitive element's own field
+        // flags go on the vector node, and its bool flag on every node below it.
+        bool alignArray = Primitive(elem) != null || IsEnum(elem) || elem.FullName == "System.String";
+        int em = Primitive(elem) is var (_, _, epm) ? epm : 0;
+        nodes.Add(new Node(level, elemIsClass ? elem.Name : "vector", name, -1, 0, em, 1));
+        nodes.Add(new Node(level + 1, "Array", "Array", -1, 1, (alignArray ? Align : 0) | (em & TreatAsBool), 1));
+        nodes.Add(new Node(level + 2, "int", "size", 4, 0, em & TreatAsBool, 1));
         EmitType(elem, "data", level + 2, nodes, depth + 1, element: true);
     }
     else if (IsUnityObject(t))
@@ -279,13 +302,14 @@ void EmitType(TypeReference t, string name, int level, List<Node> nodes, int dep
     else
     {
         var def = TryResolve(t) ?? throw new Exception($"cannot resolve {t.FullName}");
-        bool isStruct = def.IsValueType;
-        nodes.Add(new Node(level, t.Name, name, -1, 0, isStruct && !element ? Align : 0, 1));
+        nodes.Add(new Node(level, t.Name, name, -1, 0, 0, 1));
         EmitFields(def, level + 1, nodes, depth + 1);
     }
 }
 
-// Pre-order indices, 0x8000 on ancestors of aligning nodes, fixed byte sizes where computable.
+// Pre-order indices, 0x8000 on ancestors of aligning nodes, and fixed byte sizes: Unity gives
+// a class node the plain sum of its children's sizes (alignment padding not counted) when every
+// child has a fixed size.
 void FixFlags(List<Node> nodes)
 {
     for (int i = 0; i < nodes.Count; i++) nodes[i] = nodes[i] with { Index = i };
@@ -301,13 +325,13 @@ void FixFlags(List<Node> nodes)
             if ((nodes[c].Meta & (Align | AnyChildAligns)) != 0) anyAlign = true;
             if (nodes[c].Level == nodes[i].Level + 1)
             {
-                if (nodes[c].Size < 0 || (nodes[c].Meta & Align) != 0 || nodes[c].Type == "Array") fixedSize = false;
+                if (nodes[c].Size < 0 || nodes[c].Type == "Array") fixedSize = false;
                 else size += nodes[c].Size;
             }
         }
         var n = nodes[i];
         if (anyAlign && n.Level > 0) n = n with { Meta = n.Meta | AnyChildAligns };
-        if (end > i + 1 && n.Level > 0 && n.Size == -1 && fixedSize && n.Type != "Array" && !n.Type.StartsWith("PPtr")) n = n with { Size = size };
+        if (n.Level > 0 && n.Size == -1 && fixedSize && n.Type != "Array") n = n with { Size = size };
         nodes[i] = n;
     }
 }
