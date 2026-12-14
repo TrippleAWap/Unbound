@@ -84,7 +84,9 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   build Shader assets
   identical to Unity's (blob byte for byte; parsed form field for field; whole object byte for
   byte except the editor hash, `gpuProgramID` and LZ4HC bytes). Includes come from Unity's MIT
-  built-in shader download (`tools/fetch-builtin-shaders.ps1`). Next: surface shaders, UsePass/GrabPass, geometry/tessellation, fallbacks.
+  built-in shader download (`tools/fetch-builtin-shaders.ps1`). VRChat renders a cube with our
+  compiled Ref/Unlit shader and its material color (`build-slice --shader`, 2026-12-14).
+  Next: surface shaders, UsePass/GrabPass, geometry/tessellation, fallbacks.
 - `shaderlab` parser; variant selection (multi_compile × shader_feature actually used);
   variant budget per shader.
 - Includes: Unity's published built-in shader source (license check first) rather than
