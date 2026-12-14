@@ -101,7 +101,7 @@ public static class RefCube
 
     // For a surface shader, saves the code Unity's surface generator expands it to (what the
     // inspector's "Show generated code" writes to Temp/GeneratedFromSurface-<name>.shader).
-    static void DumpSurfaceCode(Shader shader, string outPath)
+    internal static void DumpSurfaceCode(Shader shader, string outPath)
     {
         var path = AssetDatabase.GetAssetPath(shader);
         if (string.IsNullOrEmpty(path) || !File.ReadAllText(path).Contains("#pragma surface")) return;

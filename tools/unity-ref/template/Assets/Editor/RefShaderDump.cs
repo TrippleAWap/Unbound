@@ -13,6 +13,28 @@ using UnityEngine.Rendering;
 
 public static class RefShaderDump
 {
+    // Writes Unity's generated code for every surface shader in Assets/RefShaders to
+    // REF_OUT/surface/<file name>.generated.shader. Run via run-ref.ps1 -Method
+    // RefShaderDump.DumpAllSurface.
+    public static void DumpAllSurface()
+    {
+        var outDir = Environment.GetEnvironmentVariable("REF_OUT");
+        if (string.IsNullOrEmpty(outDir)) throw new Exception("REF_OUT not set");
+        var dir = Path.Combine(outDir, "surface");
+        Directory.CreateDirectory(dir);
+        if (EditorUserBuildSettings.activeBuildTarget != BuildTarget.StandaloneWindows64)
+            EditorUserBuildSettings.SwitchActiveBuildTarget(BuildTargetGroup.Standalone, BuildTarget.StandaloneWindows64);
+        PlayerSettings.colorSpace = ColorSpace.Linear;
+        foreach (var path in Directory.GetFiles("Assets/RefShaders", "*.shader"))
+        {
+            if (!File.ReadAllText(path).Contains("#pragma surface")) continue;
+            var shader = AssetDatabase.LoadAssetAtPath<Shader>(path.Replace('\\', '/'));
+            if (shader == null) throw new Exception("not a shader: " + path);
+            RefCube.DumpSurfaceCode(shader, Path.Combine(dir, Path.GetFileNameWithoutExtension(path) + ".generated.shader"));
+        }
+        Debug.Log("RefShaderDump: wrote " + dir);
+    }
+
     public static void Dump()
     {
         var outDir = Environment.GetEnvironmentVariable("REF_OUT");
