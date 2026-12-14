@@ -3,3 +3,5 @@
 /dotnet/**/bin/
 /dotnet/**/obj/
 *.vrca
+/tools/**/bin/
+/tools/**/obj/
