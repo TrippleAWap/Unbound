@@ -5,6 +5,7 @@
 
 mod lex;
 pub mod pragmas;
+pub mod surface;
 
 use lex::{Lexer, Tok};
 
