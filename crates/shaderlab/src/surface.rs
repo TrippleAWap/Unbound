@@ -110,6 +110,9 @@ struct Surface {
     alpha: bool,
     /// `alphatest:<property>`: every pass clips at that cutoff and reads Alpha.
     cutoff: Option<String>,
+    /// `vertex:<function>`: a vertex modifier `void f(inout appdata_full v)` called first in
+    /// every vertex shader.
+    vertex: Option<String>,
 }
 
 fn parse_surface(body: &str) -> Result<Surface, String> {
@@ -141,12 +144,14 @@ fn parse_surface(body: &str) -> Result<Surface, String> {
     let mut add_shadow = false;
     let mut alpha = false;
     let mut cutoff = None;
+    let mut vertex = None;
     let mut full_forward_shadows = false;
     for o in options {
         match o.as_str() {
             "fullforwardshadows" => full_forward_shadows = true,
             "addshadow" => add_shadow = true,
             "alpha:fade" => alpha = true,
+            o if o.starts_with("vertex:") => vertex = Some(o["vertex:".len()..].to_string()),
             o if o.starts_with("alphatest:") => cutoff = Some(o["alphatest:".len()..].to_string()),
             _ => return Err(format!("#pragma surface option {o} not supported yet")),
         }
@@ -194,6 +199,17 @@ fn parse_surface(body: &str) -> Result<Surface, String> {
     let close = matching_brace(body, open).ok_or("surface function without closing }")?;
     let field_uvs = field_uvs(&body[open + 1..close], in_param, out_param)?;
     let normal = field_uvs.contains_key("Normal");
+    if let Some(v) = &vertex {
+        let sig = body
+            .find(&format!("void {v}"))
+            .ok_or_else(|| format!("vertex modifier {v} not found"))?;
+        let close = sig + body[sig..].find(')').ok_or("vertex modifier without )")?;
+        if body[sig..close].contains(',') {
+            return Err(format!(
+                "vertex modifier {v} with an Input output not supported yet"
+            ));
+        }
+    }
     if lighting == "Lambert" && field_uvs.keys().any(|f| f == "Emission" || f == "Normal") {
         return Err("Lambert surface writing Emission or Normal not supported yet".into());
     }
@@ -210,6 +226,7 @@ fn parse_surface(body: &str) -> Result<Surface, String> {
         full_forward_shadows,
         alpha,
         cutoff,
+        vertex,
     })
 }
 
@@ -320,6 +337,9 @@ fn snippet(body: &str) -> String {
 fn analysis(s: &Surface, reads_normal: bool, uvs: &[&String], color: bool) -> String {
     let yes = |b: bool| if b { "YES" } else { "no" };
     let mut a = String::from("// Surface shader code generated based on:\n");
+    if let Some(v) = &s.vertex {
+        a.push_str(&format!("// vertex modifier: '{v}'\n"));
+    }
     for (what, v) in [
         ("writes to per-pixel normal", s.normal),
         ("writes to emission", s.emission),
@@ -488,7 +508,17 @@ const PASSES: [PassSpec; 4] = [
         template: "forward_add",
         reads_normal: false,
         instancing_variant: false,
-        fields: None,
+        // Additive lights ignore Emission (Ref/SurfaceWorldPos: no view direction here).
+        fields: Some(&[
+            "Albedo",
+            "Normal",
+            "Specular",
+            "Gloss",
+            "Metallic",
+            "Smoothness",
+            "Occlusion",
+            "Alpha",
+        ]),
     },
     PassSpec {
         comment: "deferred shading pass",
@@ -603,6 +633,12 @@ fn generate(body: &str, cg_line: usize, end_line: usize) -> Result<String, Strin
                 "!defined(INSTANCING_ON)",
             )]
         };
+        if s.vertex.is_some() && (s.lighting != "Standard" || !mode.is_empty()) {
+            return Err(format!(
+                "vertex modifier with {} lighting (mode {mode:?}) not supported yet",
+                s.lighting
+            ));
+        }
         let template = template(&s.lighting, p.template, mode).ok_or_else(|| {
             format!(
                 "{} for {} lighting (mode {mode:?}) not supported yet",
@@ -631,7 +667,13 @@ fn generate(body: &str, cg_line: usize, end_line: usize) -> Result<String, Strin
             if s.alpha && p.template.starts_with("forward") {
                 g.push_str("#define _ALPHABLEND_ON 1\n");
             }
-            g.push_str(&fill(template, &s, &uvs, color, &snippet, cg_line - 2));
+            let mut body = fill(template, &s, &uvs, color, &snippet, cg_line - 2);
+            if let Some(v) = &s.vertex {
+                // Every template has this line once, in the vertex shader.
+                const AT: &str = "  UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);\n";
+                body = body.replacen(AT, &format!("{AT}  {v} (v);\n"), 1);
+            }
+            g.push_str(&body);
             g.push_str("\n\n#endif\n\n");
         }
         g.push_str("\nENDCG\n\n}\n\n");
