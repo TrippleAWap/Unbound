@@ -12,7 +12,7 @@ the LZ4 framing (plain LZ4 block, see `unity-assetbundle.md`), and the parsed fo
 
 Ground truth: Unity 2022.3.22f1 builds of `tools/unity-ref/template/Assets/RefShaders/*.shader`
 (fixtures `fixtures/unity-ref/shaders/*.d3d11.blob`), plus Unity's own Standard shader from the
-reference cube bundle. Every entry of both fixtures decodes and re-encodes byte for byte
+reference cube bundle. Every entry of the fixtures decodes and re-encodes byte for byte
 (`crates/shader-compiler/tests/unity_fixtures.rs`). Older layouts (parameters inline in program
 entries, pre-2021.2) come from uTinyRipper's `ShaderSubProgram.cs`
 (https://github.com/mafaca/UtinyRipper) and are not used here.
@@ -79,11 +79,11 @@ Source: `crates/shader-compiler/src/blob.rs:56`.
 ```cpp
 enum class ShaderParamType : i32 {
     Float = 0, // float and half (FXC reflects half as float with backwards compatibility)
-    Int   = 1, // int (seen: _Count in Ref/Inputs)
+    Int   = 1, // int and uint (seen: _Count in Ref/Inputs, uint _Bits in Ref/Stats)
     Bool  = 2, // [uncertain] from uTinyRipper's ShaderParamType
     Half  = 3, // [uncertain] as above
     Short = 4, // [uncertain] as above
-    UInt  = 5, // [uncertain] as above
+    UInt  = 5, // [uncertain] as above; Unity writes uint globals as Int
 };
 ```
 
@@ -171,9 +171,9 @@ uTinyRipper's `DXDataHeader` (where the first byte was 1); the 32 extra bytes ar
 ```cpp
 struct D3D11ProgramHeader { // size: 38
     u8 format;            // 0x00  2 in 2022.3
-    u8 textures;          // 0x01  texture bindings (Ref/Inputs fragment: 1)
+    u8 textures;          // 0x01  RDEF texture bindings (Ref/Stats pass 3 fragment: 3)
     u8 constant_buffers;  // 0x02  cbuffer bindings (Ref/Unlit vertex: 2, single-pass-stereo: 3)
-    u8 samplers;          // 0x03  sampler bindings
+    u8 samplers;          // 0x03  RDEF sampler bindings, paired with a texture or not
     u8 uavs;              // 0x04
     u8 gs_input_primitive;// 0x05  0 outside geometry shaders
     u8 extra[32];         // 0x06  TODO all zero in every fixture; meaning unknown
@@ -197,10 +197,10 @@ Source: `crates/shader-compiler/src/blob.rs:270`.
 struct ShaderProgramEntry {
     lei32 version;                   // 0x00  202012090
     ShaderGpuProgramType type;       // 0x04
-    lei32 stats_alu;                 // 0x08  TODO derivation from the STAT chunk not checked
-    lei32 stats_tex;                 // 0x0C
-    lei32 stats_flow;                // 0x10
-    lei32 stats_temp_registers;      // 0x14
+    lei32 stats_alu;                 // 0x08  STAT float + int + uint instructions
+    lei32 stats_tex;                 // 0x0C  STAT TextureNormalInstructions (sample only)
+    lei32 stats_flow;                // 0x10  STAT static + dynamic flow control - 1 (the ret)
+    lei32 stats_temp_registers;      // 0x14  STAT TempRegisterCount
     lei32 keyword_count;             // 0x18
     VAR(ShaderAlignedString, keywords, keyword_count);
     lei32 code_length;
@@ -263,8 +263,8 @@ struct ShaderBindingParam {
     ShaderAlignedString name;
     VAR(ShaderBindingKind, kind);
     VAR(lei32, index);          // register
-    VAR(lei32, extra);          // texture: sampler register; others 0 in fixtures
-    VAR(le32, texture_extra, "kind == Texture: (dimension << 1) | multisampled");
+    VAR(lei32, extra);          // texture: register of the sampler named like it or "sampler"+name, else -1; others 0
+    VAR(le32, texture_extra, "kind == Texture: (TextureDimension << 1) | multisampled; 2D 4, 3D 6, Cube 8, 2DArray 10");
 };
 ```
 
@@ -272,9 +272,23 @@ struct ShaderBindingParam {
 Source: `crates/shader-compiler/src/blob.rs:270`.
 
 The parameters of one variant that are not common to every variant of the stage (common ones
-live in the parsed form's `m_CommonParameters`). Every cbuffer the variant binds gets a group,
-even with no params left. Identical entries are shared: Ref/Unlit's three fragment variants all
-point at entry 6.
+live in the parsed form's `m_CommonParameters`). Every cbuffer the variant binds gets a group
+(RDEF cbuffer order), even with no params left. A parameter or binding is common when every
+variant of the stage has an identical one.
+
+Order, reproduced byte for byte for the three reference shaders (`blob_matches_unity`): a
+group's params are the variant's used scalar/vector variables, then its matrices, each list in
+offset order with the common ones removed by **swap-remove** (walk the list; a common element is
+replaced by the current last one, which is checked next). Bindings are the textures, then the
+cbuffer bindings, each in register order with the same swap-remove. Standard's
+`UnityLighting [unity_SHAb, unity_SHAr, unity_SHAg]` and Ref/Inputs' single-pass-stereo
+`[UnityStereoEyeIndex, UnityStereoGlobals]` show the effect.
+
+Entry order: for each pass, for each stage, every variant's parameter entry, then every
+variant's program entry. An entry identical to an earlier one anywhere in the blob is not
+written again; the earlier index is reused. Seen: Ref/Unlit's three fragment variants all point
+at entry 6, Ref/Stats' passes 2–5 reuse pass 1's vertex programs, and Standard's
+ShadowCaster pass reuses ForwardBase's vertex parameter entries.
 
 ```cpp
 struct ShaderParamEntry {
@@ -311,7 +325,7 @@ struct DxbcChunk {
 ```
 
 ### struct DxbcSignatureElement
-Source: `crates/shader-compiler/src/dxbc.rs:111`.
+Source: `crates/shader-compiler/src/dxbc.rs:122`.
 
 ```cpp
 struct DxbcSignatureElement { // size: 24
@@ -332,8 +346,42 @@ struct DxbcSignature {
 };
 ```
 
+### struct DxbcStat
+Source: `crates/shader-compiler/src/dxbc.rs:87`.
+
+The STAT chunk of the unstripped DXBC: `D3D11_SHADER_DESC` counters, one `le32` each. Only the
+words Unity's program stats use are named; field names follow `D3D11_SHADER_DESC`.
+
+```cpp
+struct DxbcStat {
+    le32 instruction_count;        // 0x00
+    le32 temp_register_count;      // 0x04  -> stats_temp_registers
+    le32 def_count;                // 0x08
+    le32 dcl_count;                // 0x0C
+    le32 float_instruction_count;  // 0x10  -> stats_alu
+    le32 int_instruction_count;    // 0x14  -> stats_alu
+    le32 uint_instruction_count;   // 0x18  -> stats_alu
+    le32 static_flow_control_count;  // 0x1C  includes the final ret -> stats_flow
+    le32 dynamic_flow_control_count; // 0x20  -> stats_flow
+    le32 macro_instruction_count;  // 0x24
+    le32 temp_array_count;         // 0x28
+    le32 array_instruction_count;  // 0x2C
+    le32 cut_instruction_count;    // 0x30
+    le32 emit_instruction_count;   // 0x34
+    le32 texture_normal_instructions; // 0x38  -> stats_tex
+    le32 texture_load_instructions;   // 0x3C  not in stats_tex (Ref/Stats pass 3)
+    le32 texture_comp_instructions;   // 0x40  not in stats_tex
+    le32 texture_bias_instructions;   // 0x44  not in stats_tex
+    le32 texture_gradient_instructions; // 0x48  not in stats_tex
+    le32 mov_instruction_count;    // 0x4C  not in stats_alu
+    le32 movc_instruction_count;   // 0x50  not in stats_alu
+    le32 conversion_instruction_count; // 0x54  not in stats_alu
+    VAR(le32, rest, "to chunk end; unused");
+};
+```
+
 ### struct DxbcRdefHeader
-Source: `crates/shader-compiler/src/dxbc.rs:262`.
+Source: `crates/shader-compiler/src/dxbc.rs:287`.
 
 ```cpp
 struct DxbcRdefHeader { // size: 28
@@ -448,14 +496,20 @@ Entry 7, the fragment program without keywords (264 bytes at 0xaf4), up to the D
 | `ShaderProgramEntry`, `D3D11ProgramHeader`, `ShaderBindChannel` | `crates/shader-compiler/src/blob.rs:207` (encode), `:270` (decode) |
 | `ShaderParamEntry` and its parts | `crates/shader-compiler/src/blob.rs:207`, `:270` |
 | `DxbcHeader`, `DxbcChunk` | `crates/shader-compiler/src/dxbc.rs:35` |
-| `DxbcSignature` | `crates/shader-compiler/src/dxbc.rs:111` |
-| `DxbcRdef*` | `crates/shader-compiler/src/dxbc.rs:262` |
+| `DxbcSignature` | `crates/shader-compiler/src/dxbc.rs:122` |
+| `DxbcStat` | `crates/shader-compiler/src/dxbc.rs:87`, indices `:141` |
+| `DxbcRdef*` | `crates/shader-compiler/src/dxbc.rs:287` |
+| Stats, resource counts, bind channels | `crates/shader-compiler/src/entries.rs:56`, `:83` |
+| Parameters, common split, swap-remove | `crates/shader-compiler/src/entries.rs:193`, `:290`, `:329`, `:345` |
+| Entry order and dedup | `crates/shader-compiler/src/entries.rs:407` |
 | Unity's compile recipe | `crates/shader-compiler/src/unity.rs:1` |
 
 ## Open questions
 
 - `D3D11ProgramHeader.extra`: 32 bytes, zero in every fixture program.
-- Program stats (ALU/TEX/flow/temp): source fields in the STAT chunk not yet matched.
+- Program stats: derived from five Ref/Stats passes and Ref/Unlit/Inputs; untested with geometry/hull/domain programs.
+- Struct cbuffer variables, bool globals, buffers, UAVs and samplers without a texture: no fixture yet; `entries.rs` refuses them.
+- Whether a cbuffer present in every variant but with no common variable is listed in `m_CommonParameters` (blob unaffected).
 - `ShaderVertexComponent` 4 never seen; geometry/hull/domain program types and Buffer/UAV/
   Sampler bindings are from third-party enums, not fixtures.
 - Whether `segment` is ever non-zero (large shaders split into several LZ4 segments?).

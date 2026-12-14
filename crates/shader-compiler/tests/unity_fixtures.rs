@@ -93,3 +93,98 @@ fn compile_matches_unity_dxbc() {
         assert_eq!(checked, 6, "{shader}");
     }
 }
+
+/// `CGINCLUDE` text prepended to each `CGPROGRAM` block, per pass (reference shaders only:
+/// no nested blocks or comments containing the markers).
+#[cfg(windows)]
+fn cg_passes(shader: &str) -> Vec<String> {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/unity-ref/template/Assets/RefShaders")
+        .join(shader);
+    let text = std::fs::read_to_string(p).unwrap();
+    let block = |from: usize, open: &str| {
+        let s = text[from..].find(open)? + from + open.len();
+        let e = text[s..].find("ENDCG")? + s;
+        Some((s, e))
+    };
+    let include = block(0, "CGINCLUDE").map_or(String::new(), |(s, e)| text[s..e].to_string());
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some((s, e)) = block(at, "CGPROGRAM") {
+        out.push(format!("{include}{}", &text[s..e]));
+        at = e;
+    }
+    out
+}
+
+/// Our compile + entry builder reproduces Unity's whole d3d11 blob, byte for byte: stats,
+/// resource counts, bind channels, parameter records with common parameters removed, and
+/// entry deduplication across stages and passes.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs fixtures/large/builtin_shaders-2022.3.22f1 (tools/fetch-builtin-shaders.ps1)"]
+fn blob_matches_unity() {
+    use shader_compiler::entries::{BlobBuilder, CompiledVariant};
+    use shader_compiler::unity::{BlockKind, Environment, Stage, VariantRequest, compile_variant};
+    let env = Environment {
+        cg_includes: cg_includes(),
+        project_root: None,
+        linear: true,
+    };
+    let variants: Vec<Vec<String>> = vec![
+        vec![],
+        vec!["STEREO_INSTANCING_ON".into()],
+        vec!["UNITY_SINGLE_PASS_STEREO".into()],
+    ];
+    for (shader, blob, target) in [
+        ("RefUnlit.shader", "ref-unlit.d3d11.blob", 25),
+        ("RefInputs.shader", "ref-inputs.d3d11.blob", 30),
+        ("RefStats.shader", "ref-stats.d3d11.blob", 25),
+    ] {
+        let mut b = BlobBuilder::default();
+        for src in cg_passes(shader) {
+            for (stage, entry) in [(Stage::Vertex, "vert"), (Stage::Fragment, "frag")] {
+                let programs: Vec<_> = variants
+                    .iter()
+                    .map(|kw| {
+                        let req = VariantRequest {
+                            source: &src,
+                            source_dir: PathBuf::from("."),
+                            kind: BlockKind::Cg,
+                            stage,
+                            entry,
+                            target,
+                            keywords: kw,
+                        };
+                        compile_variant(&env, &req).unwrap()
+                    })
+                    .collect();
+                let compiled: Vec<_> = programs
+                    .iter()
+                    .zip(&variants)
+                    .map(|(p, kw)| CompiledVariant {
+                        keywords: kw,
+                        dxbc: &p.dxbc,
+                        reflection: &p.reflection,
+                        inputs: &p.inputs,
+                        stats: &p.stats,
+                    })
+                    .collect();
+                b.add_stage(&compiled).unwrap();
+            }
+        }
+        let ours = b.finish();
+        let unity = fixture(blob);
+        if ours != unity {
+            let (o, u) = (decode_blob(&ours).unwrap(), decode_blob(&unity).unwrap());
+            for (i, (a, c)) in o.iter().zip(&u).enumerate() {
+                assert_eq!(
+                    Entry::decode(a).unwrap(),
+                    Entry::decode(c).unwrap(),
+                    "{shader} entry {i}"
+                );
+            }
+            panic!("{shader}: {} entries vs Unity's {}", o.len(), u.len());
+        }
+    }
+}

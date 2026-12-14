@@ -83,6 +83,14 @@ impl<'a> Dxbc<'a> {
         parse_signature(self.chunk(b"ISGN").ok_or("DXBC: no ISGN chunk")?)
     }
 
+    /// The STAT chunk (`D3D11_SHADER_DESC` instruction counts) as raw words; see [`stat`].
+    pub fn stats(&self) -> Result<Vec<u32>, String> {
+        let c = self
+            .chunk(b"STAT")
+            .ok_or("DXBC: no STAT chunk (stripped?)")?;
+        (0..c.len() / 4).map(|i| u32_at(c, 4 * i)).collect()
+    }
+
     /// The RDEF reflection chunk.
     pub fn reflection(&self) -> Result<Reflection, String> {
         parse_rdef(
@@ -127,6 +135,26 @@ fn parse_signature(c: &[u8]) -> Result<Vec<SignatureElement>, String> {
             })
         })
         .collect()
+}
+
+/// Word indices into the STAT chunk ([`Dxbc::stats`]).
+pub mod stat {
+    /// Total instructions.
+    pub const INSTRUCTIONS: usize = 0;
+    /// Temp registers.
+    pub const TEMP_REGISTERS: usize = 1;
+    /// Float arithmetic instructions.
+    pub const FLOAT: usize = 4;
+    /// Signed integer instructions.
+    pub const INT: usize = 5;
+    /// Unsigned integer instructions.
+    pub const UINT: usize = 6;
+    /// Static flow control (includes the final `ret`).
+    pub const STATIC_FLOW: usize = 7;
+    /// Dynamic flow control.
+    pub const DYNAMIC_FLOW: usize = 8;
+    /// `sample` instructions (not load/compare/bias/gradient).
+    pub const TEXTURE_NORMAL: usize = 14;
 }
 
 /// `D3D_SHADER_INPUT_TYPE`.

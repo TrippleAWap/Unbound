@@ -121,6 +121,10 @@ pub struct Program {
     pub reflection: Reflection,
     /// Input signature (vertex inputs for the vertex stage).
     pub inputs: Vec<SignatureElement>,
+    /// STAT chunk words (instruction counts), see [`crate::dxbc::stat`].
+    pub stats: Vec<u32>,
+    /// Stage compiled.
+    pub stage: Stage,
     /// Include files used.
     pub includes: Vec<PathBuf>,
     /// Compiler warnings.
@@ -180,11 +184,14 @@ pub fn compile_variant(env: &Environment, req: &VariantRequest<'_>) -> Result<Pr
     let parsed = Dxbc::parse(&compiled.dxbc)?;
     let reflection = parsed.reflection()?;
     let inputs = parsed.inputs()?;
+    let stats = parsed.stats()?;
     let dxbc = d3d::strip(&compiled.dxbc, d3d::STRIP_ALL)?;
     Ok(Program {
         dxbc,
         reflection,
         inputs,
+        stats,
+        stage: req.stage,
         includes: compiled.includes,
         warnings: compiled.warnings,
     })
