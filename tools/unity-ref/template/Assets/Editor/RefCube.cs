@@ -51,6 +51,12 @@ public static class RefCube
             var shader = Shader.Find(shaderName);
             if (shader == null) throw new Exception("shader not found: " + shaderName);
             var mat = new Material(shader) { name = "RefMaterial" };
+            // REF_KEYWORDS (optional): space-separated keywords enabled on the material, so
+            // shader_feature variants using them are built.
+            var keywords = Environment.GetEnvironmentVariable("REF_KEYWORDS");
+            if (!string.IsNullOrEmpty(keywords))
+                foreach (var k in keywords.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
+                    mat.EnableKeyword(k);
             AssetDatabase.CreateAsset(mat, "Assets/RefMaterial.mat");
             body.GetComponent<MeshRenderer>().sharedMaterial = mat;
         }

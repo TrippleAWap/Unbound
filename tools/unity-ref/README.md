@@ -17,6 +17,9 @@ Run rules (enforced by `run-ref.ps1`):
 ./run-ref.ps1 -Unity <Unity.exe> -SdkBase <com.vrchat.base> -SdkAvatars <com.vrchat.avatars> `
   -ProjectDir <scratch project> -Out <dir> [-Shader 'Ref/Unlit' -Name ref-unlit]
 
+# -Keywords enables keywords on the material, so shader_feature variants using them get built.
+./run-ref.ps1 ... -Shader 'Ref/Keywords' -Name ref-keywords -Keywords '_FEAT_ON LOCF'
+
 # What Unity feeds its shader compiler (preprocessed source per pass/stage/variant, platform
 # defines): RefShaderDump.Dump.
 ./run-ref.ps1 ... -Shader 'Ref/Unlit' -Name dump-unlit -Method RefShaderDump.Dump
