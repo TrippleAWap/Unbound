@@ -46,6 +46,24 @@ const FIXTURES: &[(&str, &str, &[&str])] = &[
         "ref-surfacevertexcolor",
         &[],
     ),
+    (
+        "RefSurfaceNormalShadow.shader",
+        "ref-surfacenormalshadow",
+        &[],
+    ),
+    ("RefSurfaceCutout.shader", "ref-surfacecutout", &[]),
+    ("RefSurfaceVert.shader", "ref-surfacevert", &[]),
+    ("RefSurfaceWorldPos.shader", "ref-surfaceworldpos", &[]),
+    (
+        "RefSurfaceWorldPosAlbedo.shader",
+        "ref-surfaceworldposalbedo",
+        &[],
+    ),
+    (
+        "RefSurfaceViewDirAlbedo.shader",
+        "ref-surfaceviewdiralbedo",
+        &[],
+    ),
 ];
 
 fn read_shader(opts: &ShaderOptions, file: &str) -> String {
