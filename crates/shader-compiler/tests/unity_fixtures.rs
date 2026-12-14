@@ -81,6 +81,7 @@ fn compile_matches_unity_dxbc() {
                 entry,
                 target,
                 keywords: &p.keywords,
+                off_keywords: None,
             };
             let ours = compile_variant(&env, &req).unwrap();
             assert!(
@@ -155,6 +156,7 @@ fn blob_matches_unity() {
                             entry,
                             target,
                             keywords: kw,
+                            off_keywords: None,
                         };
                         compile_variant(&env, &req).unwrap()
                     })

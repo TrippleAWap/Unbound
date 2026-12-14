@@ -302,11 +302,18 @@ pub fn common_params(variants: &[VariantParams]) -> VariantParams {
                 .cloned()
                 .collect()
         };
+        let vectors: Vec<NumericParam> = keep(&cb.vectors, |c| &c.vectors);
+        let matrices: Vec<NumericParam> = keep(&cb.matrices, |c| &c.matrices);
+        // A cbuffer in every variant but without a common variable is not listed
+        // (Ref/Surface forward-add vertex stage: only `$Globals`' binding is common).
+        if vectors.is_empty() && matrices.is_empty() {
+            continue;
+        }
         out.cbuffers.push(CbParams {
             name: cb.name.clone(),
             size: cb.size,
-            vectors: keep(&cb.vectors, |c| &c.vectors),
-            matrices: keep(&cb.matrices, |c| &c.matrices),
+            vectors,
+            matrices,
         });
     }
     out.textures = first

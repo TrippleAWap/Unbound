@@ -110,6 +110,44 @@ pub struct VariantRequest<'a> {
     pub target: u32,
     /// Enabled keywords.
     pub keywords: &'a [String],
+    /// For a pass with keyword sets: the keywords Unity declares off, as
+    /// `static const int <KEYWORD> = 0;` lines ahead of the source (see
+    /// [`off_platform_keywords`]). `None` for a pass without keyword sets (no such lines).
+    pub off_keywords: Option<&'a [String]>,
+}
+
+/// Platform keywords (`BuiltinShaderDefine`) that are off for d3d11 / StandaloneWindows64,
+/// in the order Unity declares them off (Ref/Surface preprocess dump, linear color space).
+const OFF_PLATFORM_KEYWORDS: &[&str] = &[
+    "UNITY_NO_DXT5nm",
+    "UNITY_FRAMEBUFFER_FETCH_AVAILABLE",
+    "UNITY_METAL_SHADOWS_USE_POINT_FILTERING",
+    "UNITY_NO_SCREENSPACE_SHADOWS",
+    "UNITY_PBS_USE_BRDF2",
+    "UNITY_PBS_USE_BRDF3",
+    "UNITY_NO_FULL_STANDARD_SHADER",
+    "UNITY_HARDWARE_TIER1",
+    "UNITY_HARDWARE_TIER2",
+    "UNITY_HARDWARE_TIER3",
+    "UNITY_COLORSPACE_GAMMA",
+    "UNITY_HALF_PRECISION_FRAGMENT_SHADER_REGISTERS",
+    "UNITY_LIGHTMAP_DLDR_ENCODING",
+    "UNITY_LIGHTMAP_RGBM_ENCODING",
+    "UNITY_VIRTUAL_TEXTURING",
+    "UNITY_PRETRANSFORM_TO_DISPLAY_ORIENTATION",
+    "UNITY_ASTC_NORMALMAP_ENCODING",
+    "SHADER_API_GLES30",
+    "UNITY_UNIFIED_SHADER_PRECISION_MODEL",
+];
+
+/// The platform keywords Unity declares off, after a pass's own off keywords.
+/// [uncertain] `UNITY_COLORSPACE_GAMMA` is assumed to drop out in gamma projects (it is on).
+pub fn off_platform_keywords(env: &Environment) -> impl Iterator<Item = &'static str> {
+    let linear = env.linear;
+    OFF_PLATFORM_KEYWORDS
+        .iter()
+        .copied()
+        .filter(move |k| linear || *k != "UNITY_COLORSPACE_GAMMA")
 }
 
 /// A compiled variant.
@@ -150,15 +188,21 @@ pub fn defines(env: &Environment, req: &VariantRequest<'_>) -> Vec<(String, Stri
     d
 }
 
-/// Source text Unity compiles for a variant.
+/// Source text Unity compiles for a variant. The off-keyword declarations change FXC's output
+/// (Ref/Surface: one instruction pair reassociates without them).
 pub fn full_source(req: &VariantRequest<'_>) -> String {
+    let mut s = String::new();
+    for k in req.off_keywords.unwrap_or_default() {
+        s.push_str(&format!("static const int {k} = 0;\n"));
+    }
     match req.kind {
-        BlockKind::Cg => format!(
+        BlockKind::Cg => s.push_str(&format!(
             "#include \"HLSLSupport.cginc\"\n#include \"UnityShaderVariables.cginc\"\n#include \"UnityShaderUtilities.cginc\"\n#line 1\n{}",
             req.source
-        ),
-        BlockKind::Hlsl => req.source.to_string(),
+        )),
+        BlockKind::Hlsl => s.push_str(req.source),
     }
+    s
 }
 
 /// Compiles a variant.
