@@ -14,7 +14,7 @@ LZ4HC level 9, which `lz4_flex` does not produce, so our compressed bytes differ
 
 ### Parsed form
 
-`crates/builder/src/shader.rs` reproduces Unity's `m_ParsedForm` for the four reference
+`crates/builder/src/shader.rs` reproduces Unity's `m_ParsedForm` for the six reference
 shaders field for field, and the whole Shader object byte for byte once Unity's editor hash,
 `gpuProgramID` and LZ4HC bytes are put in (`crates/builder/tests/shader_fixtures.rs`). Rules:
 
@@ -27,8 +27,9 @@ shaders field for field, and the whole Shader object byte for byte once Unity's 
   `ForceNoShadowCasting` are uppercased; `LightMode`'s value is uppercased; the values of
   `IgnoreProjector`, `ForceNoShadowCasting` and `DisableBatching` are lowercased; other tags
   are kept as written. Each pass's `m_State.m_Tags` = subshader tags + pass tags; the pass's
-  own `m_Tags` stays empty. Standard's passes also get `SHADOWSUPPORT=true` [uncertain] when
-  the subshader has a ShadowCaster pass and no `ForceNoShadowCasting` (not generated yet).
+  own `m_Tags` stays empty. A pass using `multi_compile_fwdbase`,
+  `multi_compile_fwdadd_fullshadows` or `multi_compile_shadowcaster` also gets
+  `SHADOWSUPPORT=true` (Ref/KeywordsMix: also without a ShadowCaster pass in the subshader).
 - Passes with `LightMode=Meta` are stripped. The pass name goes to `m_State.m_Name`.
 - `m_State`: defaults are blend One/Zero, colMask 15, zClip 1, zTest 4 (LEqual), zWrite 1,
   culling 2 (Back), stencil comp 8 (Always), masks 255. Subshader commands apply first, then
@@ -37,12 +38,49 @@ shaders field for field, and the whole Shader object byte for byte once Unity's 
   `rtSeparateBlend`. `Stencil { Comp/Pass/Fail/ZFail }` fill `stencilOp`; the `…Front`/`…Back`
   forms fill `stencilOpFront`/`stencilOpBack`.
 - `m_ShaderRequirements` by `#pragma target`: 2.5 → 33, 3.0 → 227, 3.5/4.0 → 4075,
-  4.5/5.0 → 1101803; the `STEREO_INSTANCING_ON` variant ORs in 4075.
-- Every shader declares the four stereo keywords; d3d11 compiles the variants (none),
-  `STEREO_INSTANCING_ON` (keyword index 0) and `UNITY_SINGLE_PASS_STEREO` (1).
+  4.5/5.0 → 1101803; the `STEREO_INSTANCING_ON` variant ORs in 4075. Variants with
+  `SHADOWS_SCREEN` or `SHADOWS_SOFT` are compiled at target 3.0 or higher (code and
+  requirements change).
 - `m_NameIndices` (sorted map) numbers the names of the stage's common parameters in first-use
-  order: vertex then fragment; per stage textures, cbuffer bindings, then each cbuffer's
-  variables by offset. Non-common parameters get no name.
+  order: vertex then fragment; per stage textures, cbuffer bindings, all cbuffer names, then
+  each cbuffer's vectors and matrices. Non-common parameters get no name.
+
+### Keywords and variants
+
+`crates/builder/src/shader_keywords.rs` enumerates a pass's variants as Unity does for a
+d3d11 player build of a VR project (fixtures Ref/Keywords, Ref/KeywordsMix, Standard):
+
+- `m_KeywordNames` starts with the four stereo keywords. Every shader declares them, and d3d11
+  compiles (none), `STEREO_INSTANCING_ON` (0) and `UNITY_SINGLE_PASS_STEREO` (1). Then come
+  keywords in first-seen order: pass by pass, vertex stage then fragment stage, sets in
+  processing order. `m_KeywordFlags` is 1 for `_local` keywords, else 0.
+- Processing order of a stage's sets: stage-specific sets (`_vertex`, `_fragment`, any kind),
+  then global `multi_compile` (including `multi_compile_fog`/`_instancing`), then
+  `shader_feature` and `_local` sets, then built-in lighting sets (`multi_compile_fwdbase`,
+  ...). Within each group, declaration order applies. [uncertain] the grouping fits all three
+  fixtures; it is not proven.
+- `m_SerializedKeywordStateMask` of a stage lists every keyword that the stage's sets declare,
+  ascending. This includes stripped ones and `shader_feature` keywords no material uses.
+- Variant order (first = outermost):
+  - Outer: the user `multi_compile` sets.
+  - Inner block: the built-in lighting sets, then one dimension of `shader_feature`
+    combinations ordered [material combinations..., default]. The inner block is counted from
+    the all-default state and wraps back to it. With a lighting set this rotates the order
+    (Ref/KeywordsMix); without one it gives default then material.
+  - Innermost: stereo.
+  - A material combination takes, per `shader_feature` set, the keyword the material enables,
+    else the set's first one (`_` = none). Ref/KeywordsMix `shader_feature SFC SFD` compiles
+    `SFC` everywhere.
+- `m_KeywordIndices` are ascending indices. The blob's `ShaderProgramEntry.keywords` are the
+  same keywords sorted by byte value (`_` after uppercase letters).
+- Built-in sets after Unity's default build stripping (no lightmaps, fog or instancing in
+  use):
+  - `multi_compile_fog` and `_instancing` declare their keywords but compile only the none
+    variant; `_instancing` sets `m_HasInstancingVariant`.
+  - `multi_compile_fwdbase` keeps `DIRECTIONAL` × {`LIGHTPROBE_SH`} × {`SHADOWS_SCREEN`}, plus
+    × {`VERTEXLIGHT_ON`} in the vertex stage only.
+  - `multi_compile_fwdadd_fullshadows` keeps 13 fixed combinations.
+  - `multi_compile_shadowcaster` keeps `SHADOWS_DEPTH` and `SHADOWS_CUBE`.
 
 Ground truth: Unity 2022.3.22f1 builds of `tools/unity-ref/template/Assets/RefShaders/*.shader`
 (fixtures `fixtures/unity-ref/shaders/*.d3d11.blob`), plus Unity's own Standard shader from the
@@ -572,10 +610,13 @@ Entry 7, the fragment program without keywords (264 bytes at 0xaf4), up to the D
 | Parameters, common split, swap-remove | `crates/shader-compiler/src/entries.rs:193`, `:290`, `:329`, `:345` |
 | Entry order and dedup | `crates/shader-compiler/src/entries.rs:407` |
 | Unity's compile recipe | `crates/shader-compiler/src/unity.rs:1` |
-| `ShaderPropertyType`, `ShaderPropertyFlags` | `crates/builder/src/shader.rs:71` |
-| Parsed form: tags, requirements, state | `crates/builder/src/shader.rs:120`, `:55`, `:261` |
-| Parsed form: common parameters, name indices | `crates/builder/src/shader.rs:385` |
-| Whole Shader object | `crates/builder/src/shader.rs:600` |
+| `ShaderPropertyType`, `ShaderPropertyFlags` | `crates/builder/src/shader.rs:65` |
+| Parsed form: tags, requirements, state | `crates/builder/src/shader.rs:114`, `:49`, `:255` |
+| Parsed form: common parameters, name indices | `crates/builder/src/shader.rs:379` |
+| Keyword table, set order, built-in sets | `crates/builder/src/shader_keywords.rs:109`, `:195` |
+| Variant enumeration, state masks | `crates/builder/src/shader_keywords.rs:293`, `:403` |
+| Keyword-raised target, `SHADOWSUPPORT` | `crates/builder/src/shader_keywords.rs:433`, `:446` |
+| Whole Shader object | `crates/builder/src/shader.rs:607` |
 
 ## Open questions
 
@@ -592,5 +633,9 @@ Entry 7, the fragment program without keywords (264 bytes at 0xaf4), up to the D
   MD5/MD4/SpookyHash of the .shader text, the program text and Unity's preprocessed variants
   did not match the editor hash.
 - `stageCounts` is `[2]` in every fixture (vertex + fragment only); meaning unconfirmed.
-- Requirements for target 4.6 and for geometry/tessellation programs; keyword variant order
-  with `multi_compile`/`shader_feature`; `SHADOWSUPPORT` and other tags not in the fixtures.
+- Requirements for target 4.6 and for geometry/tessellation programs.
+- Keywords: no fixture yet has several materials (the order of their combinations), a set
+  that is both stage-specific and `_local`, `dynamic_branch`, built-in set options
+  (`nolightmap`, ...), `multi_compile_fwdadd`/`_prepassfinal`/`_particles`, or a stand-alone
+  `multi_compile_fwdadd_fullshadows` (we assume the order of the keywords it declares). Whether
+  keywords other than `SHADOWS_SCREEN`/`SHADOWS_SOFT` raise the target is also unknown.
