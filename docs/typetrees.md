@@ -6,7 +6,9 @@
   (`ReleaseRootNode`). Checked: they match real Unity 2022.3.22f1 bundles node-for-node,
   including meta flags.
 - **Scripts** (MonoBehaviours) are generated from the SDK DLLs with Unity's managed
-  serialization rules. Field order checked against the Unity YAML of a real avatar prefab.
+  serialization rules. The VRCAvatarDescriptor, PipelineManager and VRCTestMarker trees match
+  Unity's node for node (types, names, sizes, flags, meta), checked against the Unity-built
+  reference below.
 
 Conventions observed in real 2022.3.22f1 bundles (VRChat-built content in the client cache):
 
@@ -16,12 +18,25 @@ Conventions observed in real 2022.3.22f1 bundles (VRChat-built content in the cl
 | enum | `int`, meta `0` |
 | `UnityEngine.Object` ref | `PPtr<$T>` meta `0`; `int m_FileID`, `SInt64 m_PathID` meta `0x800001` |
 | `string` | `string` `0x8000` → `Array` `0x4001` → `int size`, `char data` `0x1` |
-| class/struct array, `List<T>` | parent type = element type name, `Array` → `size`, `data` |
-| primitive/string array | parent type `vector` (assumed; not yet seen in a real file) |
+| class/struct array, `List<T>` | parent type = element type name, `Array` (no align) → `size`, `data` |
+| PPtr array | parent `vector`, `Array` (no align) |
+| primitive/enum/string array | parent `vector`, `Array` `0x4000` |
+| `bool` array | parent `vector` `0xc100`, `Array` `0x4100`, `size`/`data` `0x100` |
+| class/struct field | no own align; `byte_size` = plain sum of children when all are fixed (`EyeRotations` = 1+16+16 = 33) |
+| `[HideInInspector]` | `0x1` on the field and its whole subtree |
+| `Vector3`, `Quaternion` | native `Vector3f`/`Quaternionf`, `0x200000` (flow style) on it and its floats |
 | `0x8000` | some descendant aligns (`0x4000`) |
+
+Not yet checked against Unity (no SDK script uses them): `Color`, `Rect`, `Bounds`, `LayerMask`,
+`Matrix4x4`, `AnimationCurve`, `Gradient`, lists of those, `byte`/`sbyte`/`short`/`char` lists.
 
 Other facts:
 - `MonoScript.m_PropertiesHash` equals the MonoBehaviour type's `old_type_hash`.
+- Hashes (all MD4, see `crates/unity-format/src/typehash.rs`; match every entry of the reference):
+  built-in `old_type_hash` = MD4 over nodes of type + name + `byte_size`, `type_flags`, `version`,
+  `meta & 0x4000` (i32 LE); script `script_id` = MD4(class + namespace + assembly file name);
+  script `old_type_hash` = MD4(class + namespace + assembly + the same node bytes);
+  bundle file name = `CAB-` + MD4(bundle name).
 - Externals in VRChat bundles: `Resources/unity_builtin_extra`, guid `0000000000000000f000000000000000`
   (bytes `00…0f 00…`), kind 0.
 - Bundle flags `0x243`: LZ4HC blocks info, combined directory, padding at start; 128 KiB LZ4HC blocks.
@@ -40,7 +55,8 @@ dotnet run -c Release --project tools/typetree-gen -- --dump <InfoJson> --out cr
 `tools/unity-ref/run-ref.ps1` builds the same cube avatar with Unity 2022.3.22f1 and the VRChat
 SDK 3.10.7, following the SDK's Build & Test steps. Results of comparing and testing in VRChat:
 
-- Built-in class trees (1, 4, 23, 33, 115, 142) match Unity's exactly.
+- Built-in class trees (1, 4, 21, 23, 33, 115, 142) and the three SDK script trees match
+  Unity's exactly; so do all type hashes and script IDs.
 - Our UnityFS and SerializedFile writers are fine: Unity's bundle re-emitted through
   `rewrap`/`mutate` (see `crates/unity-format/examples`) loads in VRChat.
 - **`unity_builtin_extra` is not usable from avatar bundles.** VRChat's player copy lacks
@@ -48,11 +64,5 @@ SDK 3.10.7, following the SDK's Build & Test steps. Results of comparing and tes
   with "Error unpacking asset from asset bundle. Current state: 5". Unity copies built-in-extra
   assets (Material + Shader) into the bundle. `unity default resources` (e.g. Cube mesh 10202)
   is referenced externally and works.
-- Generated script trees differ from Unity's in meta flags (`0x1` hide-in-inspector,
-  `0x200000`, `0x4000` placement on arrays) and in fixed `byte_size` for some structs
-  (e.g. `EyeRotations` 33). VRChat still loads ours, since readers follow the stored tree;
-  fix the generator before relying on Unity's fast path.
-- `script_id` and `old_type_hash` for scripts differ from Unity's; VRChat does not reject ours.
-  Unity's values for VRCAvatarDescriptor / PipelineManager / VRCTestMarker:
-  `91784a14…b4a379`/`f76e57d8…00fde82`, `223e24e4…4d12`/`3607af82…49dd`,
-  `869ab163…3437`/`23c38dbd…195`.
+- Before 2026-12-14 our script trees and hashes differed from Unity's (flags, sizes, MD5 stand-in
+  hashes) and VRChat loaded them anyway; they now match.

@@ -1,7 +1,7 @@
 //! Assembles objects into a Unity AssetBundle (one SerializedFile inside a UnityFS archive).
 
-use md5::{Digest, Md5};
 use unity_assets::serialized::{FileIdentifier, ScriptType, SerializedType};
+use unity_assets::typehash::{Md4, script_id, script_properties_hash, type_tree_hash};
 use unity_assets::value::{Object, Value};
 use unity_assets::write::{
     BundleNode, BundleWriter, Compression, SerializedFileWriter, TARGET_STANDALONE_WINDOWS64,
@@ -22,38 +22,6 @@ pub mod class {
     pub const MONO_BEHAVIOUR: i32 = 114;
     pub const MONO_SCRIPT: i32 = 115;
     pub const ASSET_BUNDLE: i32 = 142;
-}
-
-/// `old_type_hash` of built-in classes, read from real Unity 2022.3.22f1 bundles. The player
-/// compares it with its own type hash to pick the fast deserialization path; unknown classes
-/// get a zero hash and are read through the type tree.
-fn builtin_type_hash(class_id: i32) -> [u8; 16] {
-    let hex = match class_id {
-        1 => "86e34eb8ee7642b089fb98c9d81dd9b0",
-        4 => "55ef5908c66860587f939791f59650e6",
-        21 => "c60098ac66a28b50aa0580db11bf018c",
-        23 => "e07b8fbbe1e7b8f953df1f094e626daa",
-        33 => "9d1630b1d7e3bc24abe46e5860a2a179",
-        43 => "c18fd529f71dbfc0f9b3cdbfb98ea7cd",
-        95 => "157ac76304440e8dd2945b36b049d91c",
-        115 => "1ef11aca485740f58970222ce928d7e9",
-        142 => "97da5f4688e45a57c8b42d4f42497297",
-        _ => return [0; 16],
-    };
-    let mut out = [0u8; 16];
-    for (i, b) in out.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).expect("valid hex");
-    }
-    out
-}
-
-fn md5(parts: &[&[u8]]) -> [u8; 16] {
-    let mut h = Md5::new();
-    for p in parts {
-        h.update(p);
-        h.update([0]);
-    }
-    h.finalize().into()
 }
 
 fn hex(b: &[u8]) -> String {
@@ -246,22 +214,23 @@ impl<'t> AssetBundleBuilder<'t> {
             let (tree, script_id, old_hash) = match script {
                 Some(si) => {
                     let s = trees.script(&scripts[si].0).ok_or("script")?;
-                    let blob = unity_assets::write::type_tree_blob(s.tree.nodes(), 22);
-                    let id = md5(&[
-                        s.assembly.as_bytes(),
-                        s.namespace.as_bytes(),
-                        s.class_name.as_bytes(),
-                    ]);
-                    (s.tree.clone(), Some(id), md5(&[&blob]))
+                    let id = script_id(&s.class_name, &s.namespace, &s.assembly);
+                    let props = script_properties_hash(
+                        &s.class_name,
+                        &s.namespace,
+                        &s.assembly,
+                        s.tree.nodes(),
+                    );
+                    (s.tree.clone(), Some(id), props)
                 }
-                None => (
-                    trees
+                None => {
+                    let tree = trees
                         .class(class_id)
                         .ok_or(format!("class {class_id}"))?
-                        .clone(),
-                    None,
-                    builtin_type_hash(class_id),
-                ),
+                        .clone();
+                    let hash = type_tree_hash(tree.nodes());
+                    (tree, None, hash)
+                }
             };
             w.types.push(SerializedType {
                 class_id,
@@ -324,8 +293,8 @@ impl<'t> AssetBundleBuilder<'t> {
         // MonoScripts.
         for (si, (name, path_id)) in scripts.iter().enumerate() {
             let s = trees.script(name).ok_or("script")?;
-            let blob = unity_assets::write::type_tree_blob(s.tree.nodes(), 22);
-            let props = md5(&[&blob]);
+            let props =
+                script_properties_hash(&s.class_name, &s.namespace, &s.assembly, s.tree.nodes());
             let mut v = default_value(trees.class(class::MONO_SCRIPT).ok_or("MonoScript tree")?);
             set(&mut v, "m_Name", Value::String(s.class_name.clone()))?;
             set(&mut v, "m_ClassName", Value::String(s.class_name.clone()))?;
@@ -384,7 +353,10 @@ impl<'t> AssetBundleBuilder<'t> {
         }
         w.externals = self.externals;
 
-        let cab = format!("CAB-{}", hex(&md5(&[bundle_name.as_bytes()])));
+        // Unity names the file CAB-<MD4 of the bundle name>.
+        let mut h = Md4::new();
+        h.update(bundle_name.as_bytes());
+        let cab = format!("CAB-{}", hex(&h.finish()));
         let file = w.build().map_err(err)?;
         let mut b = BundleWriter::new(&trees.unity_version);
         b.compression = Compression::Lz4;
@@ -394,5 +366,49 @@ impl<'t> AssetBundleBuilder<'t> {
             data: file,
         });
         b.build().map_err(err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `old_type_hash` / properties hash values from a Unity 2022.3.22f1 build with VRChat SDK
+    /// 3.10.7 (43 and 95 from other real 2022.3.22f1 bundles). Checks both the hash recipe and
+    /// that our type trees are byte-for-byte Unity's.
+    #[test]
+    fn type_hashes_match_unity() {
+        let trees = TypeTrees::unity_2022_3_22f1();
+        for (class_id, want) in [
+            (1, "86e34eb8ee7642b089fb98c9d81dd9b0"),
+            (4, "55ef5908c66860587f939791f59650e6"),
+            (21, "c60098ac66a28b50aa0580db11bf018c"),
+            (23, "e07b8fbbe1e7b8f953df1f094e626daa"),
+            (33, "9d1630b1d7e3bc24abe46e5860a2a179"),
+            (43, "c18fd529f71dbfc0f9b3cdbfb98ea7cd"),
+            (95, "157ac76304440e8dd2945b36b049d91c"),
+            (115, "1ef11aca485740f58970222ce928d7e9"),
+            (142, "97da5f4688e45a57c8b42d4f42497297"),
+        ] {
+            let tree = trees.class(class_id).unwrap();
+            assert_eq!(hex(&type_tree_hash(tree.nodes())), want, "class {class_id}");
+        }
+        for (class, want) in [
+            ("PipelineManager", "3607af82c896f922ab108a0c63b749dd"),
+            ("VRCAvatarDescriptor", "f76e57d85bc731c660720176f00fde82"),
+            ("VRCTestMarker", "23c38dbd848b9cf3af3568bb5878a195"),
+        ] {
+            let s = trees.script(class).unwrap();
+            let got =
+                script_properties_hash(&s.class_name, &s.namespace, &s.assembly, s.tree.nodes());
+            assert_eq!(hex(&got), want, "{class}");
+        }
+    }
+
+    #[test]
+    fn cab_name_matches_unity() {
+        let mut h = Md4::new();
+        h.update(b"prefab-id-v1__0123456789.prefab.unity3d");
+        assert_eq!(hex(&h.finish()), "d229dbebc5ede4887591f46e756ee100");
     }
 }
