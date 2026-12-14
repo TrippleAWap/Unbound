@@ -110,15 +110,24 @@ fn decompress_lzma(src: &[u8], out_len: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-#[cfg(any(test, feature = "synthetic"))]
-pub(crate) fn lzma_raw_for_test(data: &[u8]) -> Vec<u8> {
-    // lzma-rs writes the 13-byte "alone" header; strip the 8-byte size like Unity's format.
+/// Raw LZMA1 as Unity stores it: `[props u8][dictSize u32 LE]` then the stream, no size field.
+pub(crate) fn lzma_raw(data: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     let opts = lzma_rs::compress::Options {
         unpacked_size: lzma_rs::compress::UnpackedSize::SkipWritingToHeader,
     };
-    lzma_rs::lzma_compress_with_options(&mut &data[..], &mut out, &opts).unwrap();
-    out
+    lzma_rs::lzma_compress_with_options(&mut &data[..], &mut out, &opts).map_err(|e| {
+        Error::Decompression {
+            kind: "lzma",
+            reason: format!("compress: {e}"),
+        }
+    })?;
+    Ok(out)
+}
+
+#[cfg(any(test, feature = "synthetic"))]
+pub(crate) fn lzma_raw_for_test(data: &[u8]) -> Vec<u8> {
+    lzma_raw(data).unwrap()
 }
 
 #[cfg(test)]

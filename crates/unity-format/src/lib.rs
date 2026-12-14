@@ -20,7 +20,7 @@
 //!   field name).
 //! - `synthetic` (feature `synthetic`): from-scratch test bundles for offline tests.
 //!
-//! The crate never writes assets to disk formats; it only decodes into memory.
+//! [`write`] serializes objects, v22 SerializedFiles and UnityFS bundles (vrc-avatar-mcp addition).
 
 mod bc6h;
 pub mod bundle;
@@ -46,6 +46,7 @@ pub mod typetree;
 pub mod ui;
 pub mod value;
 pub mod version;
+pub mod write;
 
 #[cfg(test)]
 mod tests;
