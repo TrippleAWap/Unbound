@@ -20,7 +20,8 @@
 //!   field name).
 //! - `synthetic` (feature `synthetic`): from-scratch test bundles for offline tests.
 //!
-//! [`write`] serializes objects, v22 SerializedFiles and UnityFS bundles (vrc-avatar-mcp addition).
+//! [`write`] serializes objects, v22 SerializedFiles and UnityFS bundles, and [`typehash`] computes
+//! Unity's type and script hashes (vrc-avatar-mcp additions).
 
 mod bc6h;
 pub mod bundle;
@@ -42,6 +43,7 @@ pub mod synthetic;
 pub mod terrain;
 pub mod text;
 pub mod texture;
+pub mod typehash;
 pub mod typetree;
 pub mod ui;
 pub mod value;
