@@ -1,0 +1,186 @@
+//! Our Shader assets vs Unity 2022.3.22f1 builds of tools/unity-ref/template/Assets/RefShaders
+//! (fixtures/unity-ref/shaders).
+#![cfg(windows)]
+
+use std::path::{Path, PathBuf};
+
+use builder::shader::{ShaderOptions, build_shader};
+use serde_json::Value as Json;
+use shader_compiler::unity::Environment;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// Removes what we cannot reproduce yet (editor hash, gpuProgramID, LZ4HC bytes), so the rest
+/// can be compared exactly.
+fn scrub(j: &mut Json) {
+    match j {
+        Json::Object(m) => {
+            for k in [
+                "m_EditorDataHash",
+                "gpuProgramID",
+                "compressedBlob",
+                "compressedLengths",
+            ] {
+                m.remove(k);
+            }
+            m.values_mut().for_each(scrub);
+        }
+        Json::Array(a) => a.iter_mut().for_each(scrub),
+        _ => {}
+    }
+}
+
+/// First differing path, for readable failures.
+fn diff(a: &Json, b: &Json, path: &str) -> Option<String> {
+    match (a, b) {
+        (Json::Object(x), Json::Object(y)) => {
+            for (k, v) in x {
+                match y.get(k) {
+                    Some(w) => {
+                        if let Some(d) = diff(v, w, &format!("{path}.{k}")) {
+                            return Some(d);
+                        }
+                    }
+                    None => return Some(format!("{path}.{k}: missing in Unity's")),
+                }
+            }
+            y.keys()
+                .find(|k| !x.contains_key(*k))
+                .map(|k| format!("{path}.{k}: missing in ours"))
+        }
+        (Json::Array(x), Json::Array(y)) => {
+            if x.len() != y.len() {
+                return Some(format!("{path}: {} items vs Unity's {}", x.len(), y.len()));
+            }
+            x.iter()
+                .zip(y)
+                .enumerate()
+                .find_map(|(i, (v, w))| diff(v, w, &format!("{path}[{i}]")))
+        }
+        // Values are f32 or ints; Unity's dump prints f32s through f64.
+        (Json::Number(x), Json::Number(y))
+            if x.as_f64().map(|v| v as f32) == y.as_f64().map(|v| v as f32) =>
+        {
+            None
+        }
+        _ if a == b => None,
+        _ => Some(format!("{path}: {a} vs Unity's {b}")),
+    }
+}
+
+#[test]
+#[ignore = "needs fixtures/large/builtin_shaders-2022.3.22f1 (tools/fetch-builtin-shaders.ps1)"]
+fn shaders_match_unity() {
+    let opts = ShaderOptions {
+        env: Environment {
+            cg_includes: root().join("fixtures/large/builtin_shaders-2022.3.22f1/CGIncludes"),
+            project_root: None,
+            linear: true,
+        },
+        source_dir: root().join("tools/unity-ref/template/Assets/RefShaders"),
+    };
+    let mut failures = Vec::new();
+    for (file, name) in [
+        ("RefUnlit.shader", "ref-unlit"),
+        ("RefInputs.shader", "ref-inputs"),
+        ("RefStats.shader", "ref-stats"),
+        ("RefState.shader", "ref-state"),
+    ] {
+        let text = std::fs::read_to_string(opts.source_dir.join(file)).unwrap();
+        let built = build_shader(&text, &opts).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let fx = root().join("fixtures/unity-ref/shaders");
+        if built.blob != std::fs::read(fx.join(format!("{name}.d3d11.blob"))).unwrap() {
+            failures.push(format!("{name}: d3d11 blob differs"));
+        }
+        let mut ours = built.json;
+        let mut unity: Json =
+            serde_json::from_slice(&std::fs::read(fx.join(format!("{name}.shader.json"))).unwrap())
+                .unwrap();
+        scrub(&mut ours);
+        scrub(&mut unity);
+        if let Some(d) = diff(&ours, &unity, name) {
+            failures.push(d);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Copies the fields [`scrub`] removes from `from` into `to` (same shape).
+fn transplant(to: &mut Json, from: &Json) {
+    match (to, from) {
+        (Json::Object(t), Json::Object(f)) => {
+            for (k, v) in f {
+                if [
+                    "m_EditorDataHash",
+                    "gpuProgramID",
+                    "compressedBlob",
+                    "compressedLengths",
+                ]
+                .contains(&k.as_str())
+                {
+                    t.insert(k.clone(), v.clone());
+                } else if let Some(tv) = t.get_mut(k) {
+                    transplant(tv, v);
+                }
+            }
+        }
+        (Json::Array(t), Json::Array(f)) => {
+            for (tv, fv) in t.iter_mut().zip(f) {
+                transplant(tv, fv);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// With Unity's editor hash, program IDs and compressed bytes put in, our Shader object
+/// serializes to exactly Unity's bytes.
+#[test]
+#[ignore = "needs fixtures/large/builtin_shaders-2022.3.22f1 (tools/fetch-builtin-shaders.ps1)"]
+fn shader_objects_match_unity_bytes() {
+    use unity_assets::reader::{Endian, Reader};
+    use unity_assets::value::{ReadLimits, read_object};
+    let trees = builder::typetrees::TypeTrees::unity_2022_3_22f1();
+    let tree = trees.class(48).unwrap();
+    let opts = ShaderOptions {
+        env: Environment {
+            cg_includes: root().join("fixtures/large/builtin_shaders-2022.3.22f1/CGIncludes"),
+            project_root: None,
+            linear: true,
+        },
+        source_dir: root().join("tools/unity-ref/template/Assets/RefShaders"),
+    };
+    let fx = root().join("fixtures/unity-ref/shaders");
+    for (file, name) in [
+        ("RefUnlit.shader", "ref-unlit"),
+        ("RefInputs.shader", "ref-inputs"),
+        ("RefStats.shader", "ref-stats"),
+        ("RefState.shader", "ref-state"),
+    ] {
+        let text = std::fs::read_to_string(opts.source_dir.join(file)).unwrap();
+        let mut ours = build_shader(&text, &opts).unwrap().json;
+        let raw = std::fs::read(fx.join(format!("{name}.shader.raw"))).unwrap();
+        let mut unity: Json =
+            serde_json::from_slice(&std::fs::read(fx.join(format!("{name}.shader.json"))).unwrap())
+                .unwrap();
+        let unity_obj = read_object(
+            tree,
+            &mut Reader::new(&raw, Endian::Little),
+            &ReadLimits::default(),
+        )
+        .unwrap();
+        let blob = unity_obj.get("compressedBlob").unwrap().as_bytes().unwrap();
+        unity["compressedBlob"] = blob.iter().map(|&b| Json::from(b)).collect();
+        transplant(&mut ours, &unity);
+        let v = builder::json_value::value_from_json(tree, &ours).unwrap();
+        let bytes = unity_assets::write::write_value(tree, &v).unwrap();
+        assert!(
+            bytes == raw,
+            "{name}: {} bytes vs Unity's {}",
+            bytes.len(),
+            raw.len()
+        );
+    }
+}

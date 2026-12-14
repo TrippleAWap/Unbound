@@ -2,5 +2,7 @@
 
 pub mod assetbundle;
 pub mod json_value;
+#[cfg(windows)]
+pub mod shader;
 pub mod slice;
 pub mod typetrees;

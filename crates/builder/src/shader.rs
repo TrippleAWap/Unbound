@@ -1,0 +1,662 @@
+//! Shader asset (class 48) from a `.shader` file, the way Unity 2022.3 builds it for
+//! StandaloneWindows64 / d3d11 in a VR (VRChat) project: ShaderLab parsed form, every pass
+//! compiled per variant, and the LZ4 platform blob. Produces TypeTree-shaped JSON
+//! ([`crate::json_value`]). Rules come from the Unity-built fixtures in
+//! `fixtures/unity-ref/shaders` (see docs/formats/unity-shader.md).
+//!
+//! Supported so far: vertex/fragment passes without keyword pragmas (Unity's stereo variants
+//! are added), properties, tags, render state. Not yet: keyword sets, surface shaders,
+//! UsePass/GrabPass, geometry/tessellation, fallback dependencies.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde_json::{Value as Json, json};
+use shader_compiler::entries::{BlobBuilder, CompiledVariant, VariantParams};
+use shader_compiler::unity::{BlockKind, Environment, Stage, VariantRequest, compile_variant};
+use shaderlab::{Arg, NormalPass, Pass, Property, PropertyKind, StateCommand, SubShader};
+use unity_assets::typehash::Md4;
+
+/// Keywords Unity declares on every shader in a VR project, in `m_KeywordNames` order.
+pub const STEREO_KEYWORDS: [&str; 4] = [
+    "STEREO_INSTANCING_ON",
+    "UNITY_SINGLE_PASS_STEREO",
+    "STEREO_MULTIVIEW_ON",
+    "STEREO_CUBEMAP_RENDER_ON",
+];
+
+/// The stereo variants compiled for d3d11 (multiview and cubemap are GLES/other only).
+const STEREO_VARIANTS: [&[usize]; 3] = [&[], &[0], &[1]];
+
+/// `m_ShaderRequirements` of the stereo-instancing variant's extra features.
+const INSTANCING_REQUIREMENTS: i64 = 4075;
+
+/// Options for [`build_shader`].
+#[derive(Debug, Clone)]
+pub struct ShaderOptions {
+    /// Includes and color space.
+    pub env: Environment,
+    /// Directory of the .shader file (relative includes).
+    pub source_dir: PathBuf,
+}
+
+/// A built shader: TypeTree JSON for class 48 plus the uncompressed d3d11 blob.
+#[derive(Debug, Clone)]
+pub struct BuiltShader {
+    /// Value for [`crate::json_value::value_from_json`] with the Shader tree.
+    pub json: Json,
+    /// Decompressed d3d11 platform blob.
+    pub blob: Vec<u8>,
+}
+
+/// `m_ShaderRequirements` for a `#pragma target` (×10). [uncertain] 4.6 is assumed equal to
+/// 4.5/5.0 (no fixture; Unity strips the Meta pass that had it), and requirements raised by
+/// geometry/tessellation stages are not modelled.
+fn requirements(target: u32) -> Result<i64, String> {
+    Ok(match target {
+        20 | 25 => 33,
+        30 => 227,
+        35 | 40 => 4075,
+        45..=50 => 1_101_803,
+        t => {
+            return Err(format!(
+                "#pragma target {}.{} not supported yet",
+                t / 10,
+                t % 10
+            ));
+        }
+    })
+}
+
+fn property_json(p: &Property) -> Json {
+    const FLAGS: [(&str, i64); 9] = [
+        ("HideInInspector", 1),
+        ("PerRendererData", 2),
+        ("NoScaleOffset", 4),
+        ("Normal", 8),
+        ("HDR", 16),
+        ("Gamma", 32),
+        ("NonModifiableTextureData", 64),
+        ("MainTexture", 128),
+        ("MainColor", 256),
+    ];
+    let mut flags = 0;
+    let mut attributes = Vec::new();
+    for a in &p.attributes {
+        match FLAGS.iter().find(|(n, _)| a.eq_ignore_ascii_case(n)) {
+            Some((_, f)) => flags |= f,
+            None => attributes.push(a.clone()),
+        }
+    }
+    let (ty, def, tex_name, tex_dim) = match p.kind {
+        PropertyKind::Color => (0, p.default, "", 1),
+        PropertyKind::Vector => (1, p.default, "", 1),
+        PropertyKind::Float | PropertyKind::Int => (2, [p.default[0], 0.0, 0.0, 0.0], "", 1),
+        PropertyKind::Range(min, max) => (3, [p.default[0], min, max, 0.0], "", 1),
+        PropertyKind::Texture(dim) => (4, [0.0; 4], p.default_texture.as_str(), dim as i64),
+        // An Integer default is stored as the int's bits in the float.
+        PropertyKind::Integer => (
+            5,
+            [f32::from_bits(p.default[0] as i32 as u32), 0.0, 0.0, 0.0],
+            "",
+            1,
+        ),
+    };
+    json!({
+        "m_Name": p.name,
+        "m_Description": p.description,
+        "m_Attributes": attributes,
+        "m_Type": ty,
+        "m_Flags": flags,
+        "m_DefValue[0]": def[0],
+        "m_DefValue[1]": def[1],
+        "m_DefValue[2]": def[2],
+        "m_DefValue[3]": def[3],
+        "m_DefTexture": { "m_DefaultName": tex_name, "m_TexDim": tex_dim },
+    })
+}
+
+/// Unity's tag normalization: some keys are uppercased, some values upper/lowercased.
+fn normalize_tag(key: &str, value: &str) -> (String, String) {
+    let k = key.to_ascii_uppercase();
+    match k.as_str() {
+        "LIGHTMODE" => (k, value.to_ascii_uppercase()),
+        "QUEUE" | "SHADOWSUPPORT" => (k, value.to_string()),
+        "IGNOREPROJECTOR" | "FORCENOSHADOWCASTING" => (k, value.to_ascii_lowercase()),
+        "DISABLEBATCHING" => (key.to_string(), value.to_ascii_lowercase()),
+        _ => (key.to_string(), value.to_string()),
+    }
+}
+
+fn tags_json(tags: &BTreeMap<String, String>) -> Json {
+    json!({ "tags": tags.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>() })
+}
+
+fn tag_map(tags: &[(String, String)]) -> BTreeMap<String, String> {
+    tags.iter().map(|(k, v)| normalize_tag(k, v)).collect()
+}
+
+/// A `SerializedShaderFloatValue`.
+fn fv(v: f32) -> Json {
+    json!({ "val": v, "name": "<noninit>" })
+}
+
+fn word_value(cmd: &str, w: &str) -> Result<f32, String> {
+    let w = w.to_ascii_lowercase();
+    let v = match w.as_str() {
+        "off" | "false" => 0.0,
+        "on" | "true" => 1.0,
+        _ => match cmd {
+            "cull" => match w.as_str() {
+                "front" => 1.0,
+                "back" => 2.0,
+                _ => return Err(format!("Cull {w}")),
+            },
+            "ztest" | "comp" | "compfront" | "compback" => match w.as_str() {
+                "never" => 1.0,
+                "less" => 2.0,
+                "equal" => 3.0,
+                "lequal" | "lessequal" => 4.0,
+                "greater" => 5.0,
+                "notequal" => 6.0,
+                "gequal" | "greaterequal" => 7.0,
+                "always" => 8.0,
+                "disabled" => 0.0,
+                _ => return Err(format!("comparison {w}")),
+            },
+            "blend" => match w.as_str() {
+                "zero" => 0.0,
+                "one" => 1.0,
+                "dstcolor" => 2.0,
+                "srccolor" => 3.0,
+                "oneminusdstcolor" => 4.0,
+                "srcalpha" => 5.0,
+                "oneminussrccolor" => 6.0,
+                "dstalpha" => 7.0,
+                "oneminusdstalpha" => 8.0,
+                "srcalphasaturate" => 9.0,
+                "oneminussrcalpha" => 10.0,
+                _ => return Err(format!("blend factor {w}")),
+            },
+            "blendop" => match w.as_str() {
+                "add" => 0.0,
+                "sub" => 1.0,
+                "revsub" => 2.0,
+                "min" => 3.0,
+                "max" => 4.0,
+                _ => return Err(format!("BlendOp {w} not supported yet")),
+            },
+            "stencilop" => match w.as_str() {
+                "keep" => 0.0,
+                "zero" => 1.0,
+                "replace" => 2.0,
+                "incrsat" => 3.0,
+                "decrsat" => 4.0,
+                "invert" => 5.0,
+                "incrwrap" => 6.0,
+                "decrwrap" => 7.0,
+                _ => return Err(format!("stencil op {w}")),
+            },
+            "colormask" => {
+                let mut m = 0;
+                for c in w.chars() {
+                    m |= match c {
+                        'r' => 8,
+                        'g' => 4,
+                        'b' => 2,
+                        'a' => 1,
+                        _ => return Err(format!("ColorMask {w}")),
+                    };
+                }
+                m as f32
+            }
+            _ => return Err(format!("{cmd} {w}")),
+        },
+    };
+    Ok(v)
+}
+
+/// A state argument: a literal, or a `[_Property]` reference (stored with value 0).
+fn arg_value(cmd: &str, a: &Arg) -> Result<Json, String> {
+    Ok(match a {
+        Arg::Number(n) => fv(*n),
+        Arg::Word(w) => fv(word_value(cmd, w)?),
+        Arg::Property(p) => json!({ "val": 0.0, "name": p }),
+        a => return Err(format!("{cmd}: unexpected argument {a:?}")),
+    })
+}
+
+fn default_state() -> Json {
+    let rt = json!({
+        "srcBlend": fv(1.0), "destBlend": fv(0.0), "srcBlendAlpha": fv(1.0),
+        "destBlendAlpha": fv(0.0), "blendOp": fv(0.0), "blendOpAlpha": fv(0.0),
+        "colMask": fv(15.0),
+    });
+    let stencil = json!({ "pass": fv(0.0), "fail": fv(0.0), "zFail": fv(0.0), "comp": fv(8.0) });
+    let mut s = json!({
+        "m_Name": "",
+        "rtSeparateBlend": false,
+        "zClip": fv(1.0), "zTest": fv(4.0), "zWrite": fv(1.0), "culling": fv(2.0),
+        "conservative": fv(0.0), "offsetFactor": fv(0.0), "offsetUnits": fv(0.0),
+        "alphaToMask": fv(0.0),
+        "stencilOp": stencil, "stencilOpFront": stencil, "stencilOpBack": stencil,
+        "stencilReadMask": fv(255.0), "stencilWriteMask": fv(255.0), "stencilRef": fv(0.0),
+        "fogStart": { "val": 0.0, "name": "unity_FogStart" },
+        "fogEnd": { "val": 0.0, "name": "unity_FogEnd" },
+        "fogDensity": { "val": 0.0, "name": "unity_FogDensity" },
+        "fogColor": { "x": fv(0.0), "y": fv(0.0), "z": fv(0.0), "w": fv(0.0), "name": "unity_FogColor" },
+        "fogMode": -1,
+        "gpuProgramID": 0,
+        "m_Tags": { "tags": [] },
+        "m_LOD": 0,
+        "lighting": false,
+    });
+    for i in 0..8 {
+        s[format!("rtBlend{i}")] = rt.clone();
+    }
+    s
+}
+
+/// Applies one render-state command to `state`.
+fn apply_state(state: &mut Json, c: &StateCommand) -> Result<(), String> {
+    let name = c.name.to_ascii_lowercase();
+    let one = |field: &str, state: &mut Json| -> Result<(), String> {
+        let [a] = c.args.as_slice() else {
+            return Err(format!("{}: expected one argument", c.name));
+        };
+        state[field] = arg_value(&name, a)?;
+        Ok(())
+    };
+    match name.as_str() {
+        "cull" => one("culling", state)?,
+        "zwrite" => one("zWrite", state)?,
+        "ztest" => one("zTest", state)?,
+        "zclip" => one("zClip", state)?,
+        "conservative" => one("conservative", state)?,
+        "alphatomask" => one("alphaToMask", state)?,
+        "lighting" => {
+            state["lighting"] =
+                json!(matches!(c.args.as_slice(), [Arg::Word(w)] if w.eq_ignore_ascii_case("on")));
+        }
+        "offset" => {
+            let [f, u] = c.args.as_slice() else {
+                return Err("Offset: expected two arguments".into());
+            };
+            state["offsetFactor"] = arg_value(&name, f)?;
+            state["offsetUnits"] = arg_value(&name, u)?;
+        }
+        "blend" | "blendop" | "colormask" => {
+            // A render-target index selects rtBlendN and switches on separate blending: first
+            // for Blend/BlendOp (`Blend 1 One One`), last for ColorMask (`ColorMask RGB 1`).
+            let (rt, args) = match (name.as_str(), c.args.as_slice()) {
+                ("colormask", [m, Arg::Number(n)]) => (Some(*n as usize), std::slice::from_ref(m)),
+                ("colormask", args) => (None, args),
+                (_, [Arg::Number(n), rest @ ..]) if !rest.is_empty() => (Some(*n as usize), rest),
+                (_, args) => (None, args),
+            };
+            if let Some(i) = rt {
+                if i > 7 {
+                    return Err(format!("{}: render target {i}", c.name));
+                }
+                state["rtSeparateBlend"] = json!(true);
+            }
+            let b = &mut state[format!("rtBlend{}", rt.unwrap_or(0))];
+            match (name.as_str(), args) {
+                ("blend", [Arg::Word(w)]) if w.eq_ignore_ascii_case("off") => {
+                    b["srcBlend"] = fv(1.0);
+                    b["destBlend"] = fv(0.0);
+                    b["srcBlendAlpha"] = fv(1.0);
+                    b["destBlendAlpha"] = fv(0.0);
+                }
+                ("blend", [s, d]) => {
+                    b["srcBlend"] = arg_value("blend", s)?;
+                    b["destBlend"] = arg_value("blend", d)?;
+                    b["srcBlendAlpha"] = b["srcBlend"].clone();
+                    b["destBlendAlpha"] = b["destBlend"].clone();
+                }
+                ("blend", [s, d, sa, da]) => {
+                    b["srcBlend"] = arg_value("blend", s)?;
+                    b["destBlend"] = arg_value("blend", d)?;
+                    b["srcBlendAlpha"] = arg_value("blend", sa)?;
+                    b["destBlendAlpha"] = arg_value("blend", da)?;
+                }
+                ("blendop", [o]) => {
+                    b["blendOp"] = arg_value("blendop", o)?;
+                    b["blendOpAlpha"] = b["blendOp"].clone();
+                }
+                ("blendop", [o, oa]) => {
+                    b["blendOp"] = arg_value("blendop", o)?;
+                    b["blendOpAlpha"] = arg_value("blendop", oa)?;
+                }
+                ("colormask", [m]) => b["colMask"] = arg_value("colormask", m)?,
+                _ => return Err(format!("{}: unsupported arguments {:?}", c.name, c.args)),
+            }
+        }
+        "stencil" => {
+            for s in &c.block {
+                let n = s.name.to_ascii_lowercase();
+                let [a] = s.args.as_slice() else {
+                    return Err(format!("Stencil {}: expected one argument", s.name));
+                };
+                let (field, kind) = match n.as_str() {
+                    "ref" => (("stencilRef", ""), "number"),
+                    "readmask" => (("stencilReadMask", ""), "number"),
+                    "writemask" => (("stencilWriteMask", ""), "number"),
+                    "comp" => (("stencilOp", "comp"), "comp"),
+                    "pass" => (("stencilOp", "pass"), "stencilop"),
+                    "fail" => (("stencilOp", "fail"), "stencilop"),
+                    "zfail" => (("stencilOp", "zFail"), "stencilop"),
+                    "compfront" => (("stencilOpFront", "comp"), "comp"),
+                    "passfront" => (("stencilOpFront", "pass"), "stencilop"),
+                    "failfront" => (("stencilOpFront", "fail"), "stencilop"),
+                    "zfailfront" => (("stencilOpFront", "zFail"), "stencilop"),
+                    "compback" => (("stencilOpBack", "comp"), "comp"),
+                    "passback" => (("stencilOpBack", "pass"), "stencilop"),
+                    "failback" => (("stencilOpBack", "fail"), "stencilop"),
+                    "zfailback" => (("stencilOpBack", "zFail"), "stencilop"),
+                    _ => return Err(format!("Stencil {} not supported", s.name)),
+                };
+                let v = arg_value(kind, a)?;
+                if field.1.is_empty() {
+                    state[field.0] = v;
+                } else {
+                    state[field.0][field.1] = v;
+                }
+            }
+        }
+        _ => return Err(format!("render state `{}` not supported yet", c.name)),
+    }
+    Ok(())
+}
+
+/// Per-pass name table (`m_NameIndices`): indices in first-use order, serialized sorted.
+#[derive(Default)]
+struct Names(BTreeMap<String, i64>);
+
+impl Names {
+    fn get(&mut self, name: &str) -> i64 {
+        let n = self.0.len() as i64;
+        *self.0.entry(name.to_string()).or_insert(n)
+    }
+}
+
+/// `m_CommonParameters` of a stage; assigns names: textures, then cbuffer bindings, then
+/// each cbuffer's variables by offset.
+fn common_json(c: &VariantParams, names: &mut Names) -> Json {
+    for t in &c.textures {
+        names.get(&t.name);
+    }
+    for b in &c.cbuffer_bindings {
+        names.get(&b.name);
+    }
+    for cb in &c.cbuffers {
+        let mut vars: Vec<_> = cb.vectors.iter().chain(&cb.matrices).collect();
+        vars.sort_by_key(|v| v.index);
+        for v in vars {
+            names.get(&v.name);
+        }
+    }
+    let textures: Vec<Json> = c
+        .textures
+        .iter()
+        .map(|t| {
+            let extra = t.texture_extra.unwrap_or(0);
+            json!({
+                "m_NameIndex": names.get(&t.name),
+                "m_Index": t.index,
+                "m_SamplerIndex": t.extra,
+                "m_MultiSampled": extra & 1 != 0,
+                "m_Dim": extra >> 1,
+            })
+        })
+        .collect();
+    let cbuffers: Vec<Json> = c
+        .cbuffers
+        .iter()
+        .map(|cb| {
+            json!({
+                "m_NameIndex": names.get(&cb.name),
+                "m_MatrixParams": cb.matrices.iter().map(|m| json!({
+                    "m_NameIndex": names.get(&m.name), "m_Index": m.index,
+                    "m_ArraySize": m.array_size, "m_Type": m.ty, "m_RowCount": m.rows,
+                })).collect::<Vec<_>>(),
+                "m_VectorParams": cb.vectors.iter().map(|v| json!({
+                    "m_NameIndex": names.get(&v.name), "m_Index": v.index,
+                    "m_ArraySize": v.array_size, "m_Type": v.ty, "m_Dim": v.cols,
+                })).collect::<Vec<_>>(),
+                "m_StructParams": [],
+                "m_Size": cb.size,
+                "m_IsPartialCB": true,
+            })
+        })
+        .collect();
+    let bindings: Vec<Json> = c
+        .cbuffer_bindings
+        .iter()
+        .map(|b| json!({ "m_NameIndex": names.get(&b.name), "m_Index": b.index, "m_ArraySize": 1 }))
+        .collect();
+    json!({
+        "m_VectorParams": [], "m_MatrixParams": [], "m_TextureParams": textures,
+        "m_BufferParams": [], "m_ConstantBuffers": cbuffers,
+        "m_ConstantBufferBindings": bindings, "m_UAVParams": [], "m_Samplers": [],
+    })
+}
+
+fn empty_stage() -> Json {
+    json!({
+        "m_SubPrograms": [], "m_PlayerSubPrograms": [], "m_ParameterBlobIndices": [],
+        "m_CommonParameters": common_json(&VariantParams::default(), &mut Names::default()),
+        "m_SerializedKeywordStateMask": [],
+    })
+}
+
+fn hash128(bytes: &[u8]) -> [u8; 16] {
+    let mut h = Md4::new();
+    h.update(bytes);
+    h.finish()
+}
+
+/// Compiles one pass and returns its JSON.
+fn build_pass(
+    shader: &shaderlab::Shader,
+    sub: &SubShader,
+    pass: &NormalPass,
+    opts: &ShaderOptions,
+    blob: &mut BlobBuilder,
+) -> Result<Json, String> {
+    let program = pass
+        .program
+        .as_ref()
+        .ok_or("fixed-function passes not supported yet")?;
+    let source = shader.program_source(sub, pass).expect("program present");
+    let pragmas = shaderlab::pragmas::parse(&source);
+    if !pragmas.keyword_sets.is_empty() || !pragmas.builtin_sets.is_empty() {
+        return Err("keyword pragmas (multi_compile/shader_feature) not supported yet".into());
+    }
+    if pragmas.surface.is_some() || pragmas.geometry.is_some() || pragmas.hull.is_some() {
+        return Err("surface/geometry/tessellation programs not supported yet".into());
+    }
+    let target = pragmas.target.unwrap_or(25);
+    let base_req = requirements(target)?;
+    let kind = if program.hlsl {
+        BlockKind::Hlsl
+    } else {
+        BlockKind::Cg
+    };
+    let mut names = Names::default();
+    let mut stages = BTreeMap::new();
+    let mut mask = 0;
+    for (stage, entry, key, bit) in [
+        (Stage::Vertex, &pragmas.vertex, "progVertex", 2),
+        (Stage::Fragment, &pragmas.fragment, "progFragment", 4),
+    ] {
+        let entry = entry
+            .as_deref()
+            .ok_or_else(|| format!("{key}: no #pragma entry point"))?;
+        mask |= bit;
+        let keywords: Vec<Vec<String>> = STEREO_VARIANTS
+            .iter()
+            .map(|v| v.iter().map(|&i| STEREO_KEYWORDS[i].to_string()).collect())
+            .collect();
+        let programs = keywords
+            .iter()
+            .map(|kw| {
+                compile_variant(
+                    &opts.env,
+                    &VariantRequest {
+                        source: &source,
+                        source_dir: opts.source_dir.clone(),
+                        kind,
+                        stage,
+                        entry,
+                        target,
+                        keywords: kw,
+                    },
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let compiled: Vec<CompiledVariant<'_>> = programs
+            .iter()
+            .zip(&keywords)
+            .map(|(p, kw)| CompiledVariant {
+                keywords: kw,
+                dxbc: &p.dxbc,
+                reflection: &p.reflection,
+                inputs: &p.inputs,
+                stats: &p.stats,
+            })
+            .collect();
+        let idx = blob.add_stage(&compiled)?;
+        let subprograms: Vec<Json> = STEREO_VARIANTS
+            .iter()
+            .zip(&idx.programs)
+            .zip(&compiled)
+            .map(|((kw, &blob_index), v)| {
+                let req = if kw.contains(&0) {
+                    base_req | INSTANCING_REQUIREMENTS
+                } else {
+                    base_req
+                };
+                Ok(json!({
+                    "m_BlobIndex": blob_index,
+                    "m_KeywordIndices": kw,
+                    "m_ShaderRequirements": req,
+                    "m_GpuProgramType": shader_compiler::entries::gpu_program_type(v.dxbc)?,
+                }))
+            })
+            .collect::<Result<_, String>>()?;
+        stages.insert(
+            key,
+            json!({
+                "m_SubPrograms": [],
+                "m_PlayerSubPrograms": [[], [], [], subprograms],
+                "m_ParameterBlobIndices": [[], [], [], idx.params],
+                "m_CommonParameters": common_json(&idx.common, &mut names),
+                "m_SerializedKeywordStateMask": (0..STEREO_KEYWORDS.len()).collect::<Vec<_>>(),
+            }),
+        );
+    }
+
+    let mut state = default_state();
+    for c in sub.state.iter().chain(&pass.state) {
+        apply_state(&mut state, c)?;
+    }
+    let mut tags = tag_map(&sub.tags);
+    tags.extend(tag_map(&pass.tags));
+    let name = pass.name.clone().unwrap_or_default();
+    let hash = hash128(format!("{}\0{name}\0{source}", shader.name).as_bytes());
+    state["m_Name"] = json!(name);
+    state["m_Tags"] = tags_json(&tags);
+    state["m_LOD"] = json!(sub.lod);
+    // [uncertain] Unity's gpuProgramID is an editor-session counter; any id appears to work.
+    state["gpuProgramID"] = json!(u32::from_le_bytes([hash[0], hash[1], hash[2], 0]) as i64);
+
+    let mut p = json!({
+        // [uncertain] Unity's editor hash; inputs unknown, so a hash of the pass source.
+        "m_EditorDataHash": [ (0..16).map(|i| (format!("bytes[{i}]"), json!(hash[i]))).collect::<serde_json::Map<_, _>>() ],
+        "m_Platforms": [4],
+        "m_NameIndices": names.0.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>(),
+        "m_Type": 0,
+        "m_State": state,
+        "m_ProgramMask": mask,
+        "progGeometry": empty_stage(),
+        "progHull": empty_stage(),
+        "progDomain": empty_stage(),
+        "progRayTracing": empty_stage(),
+        "m_HasInstancingVariant": false,
+        "m_HasProceduralInstancingVariant": false,
+        "m_UseName": "",
+        "m_Name": "",
+        "m_TextureName": "",
+        "m_Tags": { "tags": [] },
+    });
+    for (k, v) in stages {
+        p[k] = v;
+    }
+    Ok(p)
+}
+
+/// Builds the Shader asset JSON for a `.shader` file.
+pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, String> {
+    let shader = shaderlab::parse(text).map_err(|e| e.to_string())?;
+    if shader.fallback.is_some() || !shader.custom_editor_for_pipelines.is_empty() {
+        return Err("Fallback / CustomEditorForRenderPipeline not supported yet".into());
+    }
+    let mut blob = BlobBuilder::default();
+    let mut subshaders = Vec::new();
+    for sub in &shader.subshaders {
+        if sub.surface.is_some() {
+            return Err("surface shaders not supported yet".into());
+        }
+        let mut passes = Vec::new();
+        for pass in &sub.passes {
+            let Pass::Normal(p) = pass else {
+                return Err("UsePass/GrabPass not supported yet".into());
+            };
+            // Unity strips lightmap-baking Meta passes from player builds.
+            if p.tags
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("LightMode") && v.eq_ignore_ascii_case("Meta"))
+            {
+                continue;
+            }
+            passes.push(build_pass(&shader, sub, p, opts, &mut blob)?);
+        }
+        subshaders.push(json!({
+            "m_Passes": passes,
+            "m_Tags": tags_json(&tag_map(&sub.tags)),
+            "m_LOD": sub.lod,
+        }));
+    }
+    let blob_bytes = blob.finish();
+    let compressed = lz4_flex::block::compress(&blob_bytes);
+    let json = json!({
+        "m_Name": "",
+        "m_ParsedForm": {
+            "m_PropInfo": { "m_Props": shader.properties.iter().map(property_json).collect::<Vec<_>>() },
+            "m_SubShaders": subshaders,
+            "m_KeywordNames": STEREO_KEYWORDS,
+            "m_KeywordFlags": [0, 0, 0, 0],
+            "m_Name": shader.name,
+            "m_CustomEditorName": shader.custom_editor.clone().unwrap_or_default(),
+            "m_FallbackName": "",
+            "m_Dependencies": [],
+            "m_CustomEditorForRenderPipelines": [],
+            "m_DisableNoSubshadersMessage": false,
+        },
+        "platforms": [4],
+        "offsets": [[0]],
+        "compressedLengths": [[compressed.len()]],
+        "decompressedLengths": [[blob_bytes.len()]],
+        "compressedBlob": compressed,
+        // [uncertain] 2 in every fixture (vertex + fragment programs).
+        "stageCounts": [2],
+        "m_Dependencies": [],
+        "m_NonModifiableTextures": [],
+        "m_ShaderIsBaked": true,
+    });
+    Ok(BuiltShader {
+        json,
+        blob: blob_bytes,
+    })
+}
