@@ -1,7 +1,7 @@
 //! Dev tool: prints a bundle's structure (header, nodes, types, externals, objects).
 //! Structure only; no asset content is extracted.
 //!
-//! `cargo run -p unity-format --example inspect -- <bundle> [--trees CLASSID,...] [--values] [--old-flags]`
+//! `cargo run -p unity-format --example inspect -- <bundle> [--trees CLASSID,...] [--values CLASSID,...] [--old-flags]`
 
 use unity_assets::bundle::UnityFsBundle;
 use unity_assets::serialized::{is_serialized_file, SerializedFile};
@@ -12,9 +12,9 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let path = args
         .next()
-        .expect("usage: inspect <bundle> [--trees ids] [--values]");
+        .expect("usage: inspect <bundle> [--trees ids] [--values CLASSID,...]");
     let mut trees: Vec<i32> = Vec::new();
-    let mut values = false;
+    let mut values: Vec<i32> = Vec::new();
     let mut old_flags = false;
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -26,7 +26,14 @@ fn main() {
                     .filter_map(|s| s.parse().ok())
                     .collect()
             }
-            "--values" => values = true,
+            "--values" => {
+                values = args
+                    .next()
+                    .unwrap_or_default()
+                    .split(',')
+                    .filter_map(|s| s.parse().ok())
+                    .collect()
+            }
             "--old-flags" => old_flags = true,
             _ => panic!("unknown arg {a}"),
         }
@@ -124,8 +131,14 @@ fn main() {
             *counts.entry(o.class_id).or_insert(0) += 1;
         }
         println!("  objects by class: {counts:?}");
-        if values {
-            for o in f.objects.iter().filter(|o| matches!(o.class_id, 142 | 115)) {
+        if !values.is_empty() {
+            let mut shown = std::collections::BTreeSet::new();
+            // First object of each requested class.
+            for o in f
+                .objects
+                .iter()
+                .filter(|o| values.contains(&o.class_id) && shown.insert(o.class_id))
+            {
                 if let Ok(v) = f.read_value(o, &ReadLimits::default()) {
                     println!("  obj {} class {}: {:?}", o.path_id, o.class_id, v);
                 }

@@ -125,7 +125,7 @@ pub fn write_value(tree: &TypeTree, v: &Value) -> Result<Vec<u8>> {
 }
 
 fn pad4(out: &mut Vec<u8>) {
-    while out.len() % 4 != 0 {
+    while !out.len().is_multiple_of(4) {
         out.push(0);
     }
 }
@@ -404,7 +404,7 @@ impl SerializedFileWriter {
         }
         m.extend_from_slice(&(self.objects.len() as i32).to_le_bytes());
         for (o, start) in self.objects.iter().zip(&offsets) {
-            while (HEADER + m.len()) % 4 != 0 {
+            while !(HEADER + m.len()).is_multiple_of(4) {
                 m.push(0);
             }
             m.extend_from_slice(&o.path_id.to_le_bytes());
@@ -416,7 +416,7 @@ impl SerializedFileWriter {
         m.extend_from_slice(&(self.script_types.len() as i32).to_le_bytes());
         for s in &self.script_types {
             m.extend_from_slice(&s.local_serialized_file_index.to_le_bytes());
-            while (HEADER + m.len()) % 4 != 0 {
+            while !(HEADER + m.len()).is_multiple_of(4) {
                 m.push(0);
             }
             m.extend_from_slice(&s.local_identifier_in_file.to_le_bytes());
@@ -576,11 +576,11 @@ impl BundleWriter {
         out.extend_from_slice(&(cinfo.len() as u32).to_be_bytes());
         out.extend_from_slice(&(info.len() as u32).to_be_bytes());
         out.extend_from_slice(&flags.to_be_bytes());
-        while out.len() % 16 != 0 {
+        while !out.len().is_multiple_of(16) {
             out.push(0);
         }
         out.extend_from_slice(&cinfo);
-        while out.len() % 16 != 0 {
+        while !out.len().is_multiple_of(16) {
             out.push(0);
         }
         out.extend_from_slice(&block_data);
