@@ -252,8 +252,7 @@ public static class RefAvatar
     }
 
     // AnimationClip.SampleAnimation ignores humanoid (muscle) curves in the editor; sample
-    // the way the Animation window does instead (no root motion, no foot IK; the preview
-    // solver does neither yet). Leaves animation mode on: the caller shoots, then calls
+    // the way the Animation window does instead (no foot IK; the preview solver has none yet). Leaves animation mode on: the caller shoots, then calls
     // EndSample, which restores the scene.
     static void Sample(GameObject root, AnimationClip clip, float t)
     {
@@ -261,6 +260,11 @@ public static class RefAvatar
         AnimationMode.BeginSampling();
         AnimationMode.SampleAnimationClip(root, clip, t);
         AnimationMode.EndSampling();
+        // The Animation window previews root motion by moving the root; a VRChat avatar's
+        // Animator has no root motion, so the root stays where it is.
+        if (root.transform.position != Vector3.zero || root.transform.rotation != Quaternion.identity)
+            Debug.Log("RefAvatar: " + clip.name + " @" + F(t) + " moved the root to " + V(root.transform.position));
+        root.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
     }
 
     static void EndSample()
