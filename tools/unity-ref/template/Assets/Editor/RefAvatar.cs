@@ -2,6 +2,8 @@
 // project), instantiates an avatar prefab in a fixed scene (the same camera, light, ambient,
 // reflection and background as renderer::reference), and writes:
 //   <out>/rest-front.png, rest-face.png        rendered with Unity
+//   <out>/point-front.png, spot-front.png       plus one extra pixel light (setup in lights.json)
+//   <out>/shadow-front.png, shadow-face.png    with soft directional shadows
 //   <out>/tex-<name>.png                       REF_TEXTURES as imported (mip 0)
 //   <out>/materials.json                       each renderer's materials and resolved shaders
 //   <out>/clip-<n>-<k>.png                     REF_CLIPS sampled at 0, 1/3, 2/3 of their length
@@ -140,6 +142,67 @@ public static class RefAvatar
         Shot(cam, new Vector3(center.x, center.y, center.z + dist), Path.Combine(outDir, "rest-front.png"), Width, Height);
         var head = new Vector3(center.x, bounds.max.y - height * 0.1f, center.z);
         Shot(cam, new Vector3(head.x, head.y, head.z + height * 0.35f), Path.Combine(outDir, "rest-face.png"), 512, 512);
+
+        // Extra pixel lights (ForwardAdd), one at a time, then directional shadows. lights.json
+        // records the setup so the preview renders the same scene.
+        var frontPos = new Vector3(center.x, center.y, center.z + dist);
+        var pointGo = new GameObject("Point Light");
+        var point = pointGo.AddComponent<Light>();
+        point.type = LightType.Point;
+        point.color = new Color(1f, 0.35f, 0.2f);
+        point.intensity = 1f;
+        point.range = 1.2f;
+        point.renderMode = LightRenderMode.ForcePixel;
+        point.shadows = LightShadows.None;
+        pointGo.transform.position = center + new Vector3(0.3f, 0.25f, 0.4f);
+        Shot(cam, frontPos, Path.Combine(outDir, "point-front.png"), Width, Height);
+        pointGo.SetActive(false);
+
+        var spotGo = new GameObject("Spot Light");
+        var spot = spotGo.AddComponent<Light>();
+        spot.type = LightType.Spot;
+        spot.color = new Color(0.3f, 0.55f, 1f);
+        spot.intensity = 1f;
+        spot.range = 3f;
+        spot.spotAngle = 40f;
+        spot.renderMode = LightRenderMode.ForcePixel;
+        spot.shadows = LightShadows.None;
+        spotGo.transform.position = center + new Vector3(-0.6f, 0.5f, 1.4f);
+        spotGo.transform.LookAt(center + new Vector3(0f, 0.25f, 0f));
+        Shot(cam, frontPos, Path.Combine(outDir, "spot-front.png"), Width, Height);
+        spotGo.SetActive(false);
+
+        QualitySettings.shadows = ShadowQuality.All;
+        QualitySettings.shadowResolution = ShadowResolution.High;
+        QualitySettings.shadowCascades = 1;
+        QualitySettings.shadowDistance = 20f;
+        QualitySettings.shadowProjection = ShadowProjection.StableFit;
+        light.shadows = LightShadows.Soft;
+        light.shadowStrength = 1f;
+        light.shadowBias = 0.05f;
+        light.shadowNormalBias = 0.4f;
+        light.shadowNearPlane = 0.2f;
+        Shot(cam, frontPos, Path.Combine(outDir, "shadow-front.png"), Width, Height);
+        Shot(cam, new Vector3(head.x, head.y, head.z + height * 0.35f), Path.Combine(outDir, "shadow-face.png"), 512, 512);
+        light.shadows = LightShadows.None;
+        QualitySettings.shadows = ShadowQuality.Disable;
+
+        var lj = new StringBuilder("{");
+        lj.Append("\"point\":{\"position\":[").Append(V(pointGo.transform.position)).Append("],\"color\":[")
+            .Append(F(point.color.r)).Append(',').Append(F(point.color.g)).Append(',').Append(F(point.color.b))
+            .Append("],\"intensity\":").Append(F(point.intensity)).Append(",\"range\":").Append(F(point.range)).Append("},");
+        var sq = spotGo.transform.rotation;
+        lj.Append("\"spot\":{\"position\":[").Append(V(spotGo.transform.position)).Append("],\"rotation\":[")
+            .Append(F(sq.x)).Append(',').Append(F(sq.y)).Append(',').Append(F(sq.z)).Append(',').Append(F(sq.w))
+            .Append("],\"color\":[").Append(F(spot.color.r)).Append(',').Append(F(spot.color.g)).Append(',').Append(F(spot.color.b))
+            .Append("],\"intensity\":").Append(F(spot.intensity)).Append(",\"range\":").Append(F(spot.range))
+            .Append(",\"angle\":").Append(F(spot.spotAngle)).Append("},");
+        lj.Append("\"shadow\":{\"resolution\":").Append(light.shadowCustomResolution > 0 ? light.shadowCustomResolution : 0)
+            .Append(",\"distance\":").Append(F(QualitySettings.shadowDistance))
+            .Append(",\"strength\":").Append(F(light.shadowStrength)).Append(",\"bias\":").Append(F(light.shadowBias))
+            .Append(",\"normal_bias\":").Append(F(light.shadowNormalBias)).Append(",\"near_plane\":").Append(F(light.shadowNearPlane))
+            .Append("}}");
+        File.WriteAllText(Path.Combine(outDir, "lights.json"), lj.ToString());
 
         // Humanoid ground truth.
         var animator = root.GetComponent<Animator>();
