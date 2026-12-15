@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-Building (the user said "build"). **PLAN.md is the source of truth**: read it before any work. Done so far: bundle writer + shader compile path (Phases 1–3 slices), `.unitypackage`/YAML import, and a preview renderer that draws real avatars with their compiled shaders and plays generic and humanoid clips. Not yet: egui editor, MCP server, `apps/*`.
+Building (the user said "build"). **PLAN.md is the source of truth**: read it before any work. Done so far: bundle writer + shader compile path (Phases 1–3 slices), `.unitypackage`/YAML import, and a preview renderer that draws real avatars with their compiled shaders (Unity's forward path: ForwardBase, ForwardAdd point/spot lights, screen-space directional shadows, GrabPass) and plays generic and humanoid clips (with foot IK). Geometry and tessellation stages can't run (wgpu's DXBC passthrough has no such stages): those passes are skipped with a warning. Not yet: egui editor, MCP server, `apps/*`.
 
 ## Hard rules (PLAN §1)
 

@@ -31,7 +31,10 @@ Run rules (enforced by `run-ref.ps1`):
 # Clips are sampled like the Animation window (AnimationMode; SampleAnimationClip ignores
 # humanoid curves in the editor). Also writes materials.json (each renderer's materials and the
 # shader Unity resolved, e.g. Hidden/InternalErrorShader for a missing one) and, for -Textures,
-# tex-<name>.png: the texture as imported. -Graphics drops -nographics so the cameras can render.
+# tex-<name>.png: the texture as imported. It also shoots point-front.png and spot-front.png (one
+# extra pixel light each) and shadow-front.png / shadow-face.png (soft directional shadows), with
+# their setup in lights.json, and samples the clips through a PlayableGraph with foot IK off and
+# on (humanoid.json "clips_ik"). -Graphics drops -nographics so the cameras can render.
 ./run-ref.ps1 ... -Method RefAvatar.Capture -Graphics -Package <pkg> -Prefab 'Assets/.../X.prefab' `
   -Clips 'Assets/a.anim;Assets/b.anim' [-Textures 'Assets/t.png'] -Out <dir>
 ```
