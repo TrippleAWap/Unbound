@@ -24,6 +24,8 @@ pub struct AnimState {
     /// Animated material properties per avatar renderer: name → components (authored values,
     /// colors still in gamma space), unset components keep the material's value.
     pub material_props: Vec<HashMap<String, [Option<f32>; 4]>>,
+    /// Material GUID per avatar renderer and slot (`m_Materials`, swapped by PPtr curves).
+    pub materials: Vec<Vec<Option<String>>>,
 }
 
 impl AnimState {
@@ -38,6 +40,7 @@ impl AnimState {
                 .collect(),
             renderer_enabled: av.renderers.iter().map(|r| r.enabled).collect(),
             material_props: vec![HashMap::new(); av.renderers.len()],
+            materials: av.renderers.iter().map(|r| r.materials.clone()).collect(),
         }
     }
 }
@@ -242,6 +245,33 @@ pub fn apply(b: &Bindings, clip: &Clip, t: f32, state: &mut AnimState) -> ApplyR
         } else {
             rep.unresolved
                 .push(format!("{}:{} (class {})", bind.path, a, bind.class_id));
+        }
+    }
+    for (bind, keys) in &clip.pptrs {
+        let Some(k) = import::clip::Clip::pptr_key(keys, t) else {
+            continue;
+        };
+        let slot = bind
+            .attribute
+            .strip_prefix("m_Materials.Array.data[")
+            .and_then(|x| x.strip_suffix(']'))
+            .and_then(|x| x.parse::<usize>().ok());
+        if bind.class_id != 137 && bind.class_id != 23 || slot.is_none() {
+            rep.non_visual += 1;
+            continue;
+        }
+        let r = b
+            .node_by_path
+            .get(&bind.path)
+            .and_then(|n| b.renderer_by_node.get(n));
+        match (r, slot) {
+            (Some(&r), Some(slot)) if slot < state.materials[r].len() => {
+                state.materials[r][slot] = keys[k].guid.clone();
+                rep.applied += 1;
+            }
+            _ => rep
+                .unresolved
+                .push(format!("{}:{}", bind.path, bind.attribute)),
         }
     }
     let node_of = |path: &str, rep: &mut ApplyReport| {
@@ -463,5 +493,61 @@ mod tests {
     fn splits_components() {
         assert_eq!(super::split_component("_Color.a"), ("_Color", Some(3)));
         assert_eq!(super::split_component("_Cutoff"), ("_Cutoff", None));
+    }
+
+    #[test]
+    fn swaps_materials() {
+        use import::avatar::{Avatar, Node, Renderer};
+        use import::clip::{Binding, Clip, PPtrKey};
+        let node = |name: &str, parent| Node {
+            name: name.into(),
+            parent,
+            children: Vec::new(),
+            position: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+            active: true,
+            transform_id: 0,
+            game_object_id: 0,
+        };
+        let av = Avatar {
+            nodes: vec![node("root", None), node("Hair", Some(0))],
+            renderers: vec![Renderer {
+                node: 1,
+                enabled: true,
+                mesh: None,
+                bones: Vec::new(),
+                root_bone: None,
+                materials: vec![Some("a".into()), Some("b".into())],
+                blend_shape_weights: Vec::new(),
+                component_id: 0,
+            }],
+            ..Default::default()
+        };
+        let key = |t: f32, g: &str| PPtrKey {
+            time_bits: t.to_bits(),
+            file_id: 1,
+            path_id: 2_100_000,
+            guid: Some(g.into()),
+        };
+        let clip = Clip {
+            pptrs: vec![(
+                Binding {
+                    path: "Hair".into(),
+                    attribute: "m_Materials.Array.data[1]".into(),
+                    class_id: 137,
+                },
+                vec![key(0.0, "c"), key(1.0, "d")],
+            )],
+            range: (0.0, 1.0),
+            ..Default::default()
+        };
+        let b = super::Bindings::new(&av);
+        let mut s = super::AnimState::rest(&av);
+        let r = super::apply(&b, &clip, 0.5, &mut s);
+        assert_eq!(r.applied, 1);
+        assert_eq!(s.materials[0], [Some("a".into()), Some("c".into())]);
+        super::apply(&b, &clip, 1.0, &mut s);
+        assert_eq!(s.materials[0][1].as_deref(), Some("d"));
     }
 }

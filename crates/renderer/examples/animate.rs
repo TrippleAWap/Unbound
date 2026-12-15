@@ -29,7 +29,7 @@ fn main() {
         );
     };
     let mut project = Project::open_unitypackage(Path::new(pkg)).unwrap();
-    let av = import::avatar::load(&mut project, prefab).unwrap();
+    let mut av = import::avatar::load(&mut project, prefab).unwrap();
     let mut bindings = Bindings::new(&av);
     if let Some(g) = &av.animator_avatar {
         match import::humanoid::Humanoid::load(&mut project, g) {
@@ -68,7 +68,10 @@ fn main() {
             continue;
         };
         match Clip::from_value(v) {
-            Ok(c) => clips.push((path.clone(), c)),
+            Ok(mut c) => {
+                c.resolve(&project);
+                clips.push((path.clone(), c));
+            }
             Err(e) => println!("{path}: {e}"),
         }
     }
@@ -102,6 +105,14 @@ fn main() {
         return;
     }
 
+    // Materials the clips swap in.
+    let swapped: Vec<String> = clips
+        .iter()
+        .flat_map(|(_, c)| &c.pptrs)
+        .filter(|(b, _)| b.attribute.starts_with("m_Materials."))
+        .flat_map(|(_, keys)| keys.iter().filter_map(|k| k.guid.clone()))
+        .collect();
+    import::avatar::add_materials(&mut project, &mut av, swapped);
     let gpu = Gpu::new().unwrap();
     let target = PathBuf::from("target");
     let mut files = ShaderFiles::new(

@@ -105,10 +105,13 @@ struct RendererGpu {
     bounds: ([f32; 3], [f32; 3]),
     visible: bool,
     props: HashMap<String, [Option<f32>; 4]>,
+    /// Per material slot: the submesh it draws and its current material (`None` = skipped).
+    slots: Vec<Option<(usize, usize)>>,
 }
 
 struct DrawItem {
     renderer: usize,
+    slot: usize,
     submesh: usize,
     material: usize,
     pass: usize,
@@ -127,6 +130,7 @@ struct Targets {
 pub struct Scene {
     renderers: Vec<RendererGpu>,
     materials: Vec<MaterialGpu>,
+    material_index: HashMap<String, usize>,
     draws: Vec<DrawItem>,
     targets: Option<Targets>,
     /// Problems found while building (missing shaders, unsupported features…).
@@ -349,8 +353,14 @@ impl Scene {
         }
 
         // Renderers and draws.
-        let mut renderers = Vec::new();
-        let mut draws = Vec::new();
+        let mut scene = Scene {
+            renderers: Vec::new(),
+            materials,
+            material_index,
+            draws: Vec::new(),
+            targets: None,
+            warnings,
+        };
         for (ri, r) in av.renderers.iter().enumerate() {
             let Some((mesh_guid, _)) = &r.mesh else {
                 continue;
@@ -358,79 +368,107 @@ impl Scene {
             let Some(mesh) = av.meshes.get(mesh_guid) else {
                 continue;
             };
-            let rg = upload_mesh(gpu, mesh, ri, mesh_guid, &mut warnings);
-            let gi = renderers.len();
+            let mut rg = upload_mesh(gpu, mesh, ri, mesh_guid, &mut scene.warnings);
+            let gi = scene.renderers.len();
+            rg.slots = vec![None; r.materials.len()];
             for (slot, mat) in r.materials.iter().enumerate() {
-                if rg.submeshes.is_empty() {
-                    break;
-                }
-                let submesh = slot.min(rg.submeshes.len() - 1);
-                if rg.submeshes[submesh].1 == 0 {
-                    continue;
-                }
-                let mi = mat
-                    .as_ref()
-                    .and_then(|g| material_index.get(g).copied())
-                    .unwrap_or(0);
-                for (pi, p) in materials[mi].passes.iter().enumerate() {
-                    let buffers: Vec<wgpu::Buffer> = p
-                        .cbuffers
-                        .iter()
-                        .map(|cb| {
-                            gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                                label: Some(&cb.name),
-                                size: (u64::from(cb.size).div_ceil(16) * 16).max(16),
-                                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                                mapped_at_creation: false,
-                            })
-                        })
-                        .collect();
-                    let mut entries: Vec<wgpu::BindGroupEntry> = buffers
-                        .iter()
-                        .enumerate()
-                        .map(|(i, b)| wgpu::BindGroupEntry {
-                            binding: i as u32,
-                            resource: b.as_entire_binding(),
-                        })
-                        .collect();
-                    for (j, v) in p.textures.iter().enumerate() {
-                        entries.push(wgpu::BindGroupEntry {
-                            binding: (buffers.len() + j) as u32,
-                            resource: wgpu::BindingResource::TextureView(v),
-                        });
-                    }
-                    entries.push(wgpu::BindGroupEntry {
-                        binding: (buffers.len() + p.textures.len()) as u32,
-                        resource: wgpu::BindingResource::Sampler(&gpu.samplers.samplers[0]),
-                    });
-                    let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: None,
-                        layout: &p.bgl,
-                        entries: &entries,
-                    });
-                    draws.push(DrawItem {
-                        renderer: gi,
-                        submesh,
-                        material: mi,
-                        pass: pi,
-                        buffers,
-                        bind_group,
-                    });
-                }
+                rg.slots[slot] = rg.submeshes.len().checked_sub(1).and_then(|last| {
+                    let submesh = slot.min(last);
+                    (rg.submeshes[submesh].1 != 0).then(|| (submesh, scene.material_of(mat)))
+                });
             }
-            renderers.push(rg);
+            scene.renderers.push(rg);
+            for slot in 0..r.materials.len() {
+                scene.ensure_draws(gpu, gi, slot);
+            }
         }
-        Ok(Scene {
-            renderers,
-            materials,
-            draws,
-            targets: None,
-            warnings,
-        })
+        Ok(scene)
+    }
+
+    fn material_of(&self, guid: &Option<String>) -> usize {
+        guid.as_ref()
+            .and_then(|g| self.material_index.get(g).copied())
+            .unwrap_or(0)
+    }
+
+    /// Creates the draws for a renderer slot's current material if they don't exist yet.
+    fn ensure_draws(&mut self, gpu: &Gpu, gi: usize, slot: usize) {
+        let Some((submesh, mi)) = self.renderers[gi].slots[slot] else {
+            return;
+        };
+        if self
+            .draws
+            .iter()
+            .any(|d| d.renderer == gi && d.slot == slot && d.material == mi)
+        {
+            return;
+        }
+        for (pi, p) in self.materials[mi].passes.iter().enumerate() {
+            let buffers: Vec<wgpu::Buffer> = p
+                .cbuffers
+                .iter()
+                .map(|cb| {
+                    gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some(&cb.name),
+                        size: (u64::from(cb.size).div_ceil(16) * 16).max(16),
+                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    })
+                })
+                .collect();
+            let mut entries: Vec<wgpu::BindGroupEntry> = buffers
+                .iter()
+                .enumerate()
+                .map(|(i, b)| wgpu::BindGroupEntry {
+                    binding: i as u32,
+                    resource: b.as_entire_binding(),
+                })
+                .collect();
+            for (j, v) in p.textures.iter().enumerate() {
+                entries.push(wgpu::BindGroupEntry {
+                    binding: (buffers.len() + j) as u32,
+                    resource: wgpu::BindingResource::TextureView(v),
+                });
+            }
+            entries.push(wgpu::BindGroupEntry {
+                binding: (buffers.len() + p.textures.len()) as u32,
+                resource: wgpu::BindingResource::Sampler(&gpu.samplers.samplers[0]),
+            });
+            let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &p.bgl,
+                entries: &entries,
+            });
+            self.draws.push(DrawItem {
+                renderer: gi,
+                slot,
+                submesh,
+                material: mi,
+                pass: pi,
+                buffers,
+                bind_group,
+            });
+        }
     }
 
     /// Deforms every renderer for `state` and uploads the vertices.
     pub fn update(&mut self, gpu: &Gpu, av: &Avatar, state: &AnimState) {
+        // Material swaps.
+        for gi in 0..self.renderers.len() {
+            let ai = self.renderers[gi].avatar_index;
+            for slot in 0..self.renderers[gi].slots.len() {
+                let Some(guid) = state.materials[ai].get(slot) else {
+                    continue;
+                };
+                let mi = self.material_of(guid);
+                if let Some((_, cur)) = &mut self.renderers[gi].slots[slot]
+                    && *cur != mi
+                {
+                    *cur = mi;
+                    self.ensure_draws(gpu, gi, slot);
+                }
+            }
+        }
         let pose = &state.pose;
         let world = pose.world_matrices(av);
         for rg in &mut self.renderers {
@@ -513,7 +551,11 @@ impl Scene {
             d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
         };
         let mut order: Vec<usize> = (0..self.draws.len())
-            .filter(|&i| self.renderers[self.draws[i].renderer].visible)
+            .filter(|&i| {
+                let d = &self.draws[i];
+                let r = &self.renderers[d.renderer];
+                r.visible && r.slots[d.slot].is_some_and(|(_, m)| m == d.material)
+            })
             .collect();
         order.sort_by(|&a, &b| {
             let (da, db) = (&self.draws[a], &self.draws[b]);
@@ -1352,6 +1394,7 @@ fn upload_mesh(
         bounds: ([0.0; 3], [0.0; 3]),
         visible: false,
         props: HashMap::new(),
+        slots: Vec::new(),
     }
 }
 
