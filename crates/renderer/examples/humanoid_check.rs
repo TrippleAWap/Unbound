@@ -3,7 +3,8 @@
 //! reports how far each human bone's local rotation and the hips' position are from Unity's.
 //! The "clip" group samples RefAvatar's clips (`AnimationMode.SampleAnimationClip`, no root
 //! motion, no foot IK) with our clip sampler; the "ik" group the same clips with foot IK on
-//! (`clips_ik`).
+//! (`clips_ik`). The "set" group is RefAvatar.Humanoid's `humanoid-fit.json` (random
+//! `SetHumanPose` cases); `PER_BONE=1` prints each bone's error and exact matches.
 //!
 //! usage: cargo run --release -p renderer --example humanoid_check -- <package> <prefab path>
 //!        <humanoid.json>
@@ -73,7 +74,7 @@ fn main() {
     let f = |v: &serde_json::Value| v.as_f64().unwrap() as f32;
     let fv = |v: &serde_json::Value| -> Vec<f32> { v.as_array().unwrap().iter().map(f).collect() };
     let mut cases: Vec<Case> = Vec::new();
-    for (pi, pose) in j["poses"].as_array().unwrap().iter().enumerate() {
+    for (pi, pose) in j["poses"].as_array().into_iter().flatten().enumerate() {
         cases.push((
             "random",
             format!("pose {pi}"),
@@ -114,6 +115,17 @@ fn main() {
             vec![0.0; names.len()],
             bp,
             br,
+            &pose["nodes"],
+        ));
+    }
+    // RefAvatar.Humanoid's humanoid-fit.json: many random SetHumanPose cases.
+    for pose in j["set"].as_array().into_iter().flatten() {
+        cases.push((
+            "set",
+            format!("set {}", cases.len()),
+            fv(&pose["muscles"]),
+            fv(&pose["body_position"]),
+            fv(&pose["body_rotation"]),
             &pose["nodes"],
         ));
     }
@@ -169,6 +181,9 @@ fn main() {
         states.push(("ik", format!("{} @{t:.2}", clip.name), st, &c["nodes"]));
     }
     let mut groups: std::collections::BTreeMap<&str, (f32, f32, f32, usize)> = Default::default();
+    // Per group and bone: summed and max angle, exact rotations, count.
+    let mut per_bone: std::collections::BTreeMap<(&str, usize), (f32, f32, usize, usize)> =
+        Default::default();
     let mut worst: Vec<(f32, String)> = Vec::new();
     let mut worst_pos: Vec<(f32, String)> = Vec::new();
     for (group, label, st, nodes) in &states {
@@ -183,6 +198,12 @@ fn main() {
             g.0 += ang;
             g.1 = g.1.max(ang);
             g.3 += 1;
+            let pb = per_bone.entry((group, bone)).or_default();
+            pb.0 += ang;
+            pb.1 = pb.1.max(ang);
+            let q = st.pose.rotation[n];
+            pb.2 += usize::from(q == uq || q == uq.map(|x| -x));
+            pb.3 += 1;
             worst.push((ang, format!("{label}: {}", BONE_NAMES[bone])));
             if bone == 0 {
                 let up = [f(&u[0]), f(&u[1]), f(&u[2])];
@@ -199,6 +220,15 @@ fn main() {
             sum / (*n).max(1) as f32,
             pos * 1000.0
         );
+    }
+    if std::env::var("PER_BONE").is_ok() {
+        for ((g, bone), (sum, max, exact, n)) in &per_bone {
+            println!(
+                "{g:7} {:16} mean {:.4}° max {max:.4}° exact {exact}/{n}",
+                BONE_NAMES[*bone],
+                sum / (*n).max(1) as f32
+            );
+        }
     }
     worst.sort_by(|a, b| b.0.total_cmp(&a.0));
     worst_pos.sort_by(|a, b| b.0.total_cmp(&a.0));

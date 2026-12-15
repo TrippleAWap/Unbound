@@ -19,7 +19,8 @@
 //                                              local position and rotation
 //                                              (clips_ik: the clips through a PlayableGraph
 //                                              with foot IK off and on)
-// Run with tools/unity-ref/run-ref.ps1 -Graphics -Method RefAvatar.Capture. Never from product
+// Run with tools/unity-ref/run-ref.ps1 -Graphics -Method RefAvatar.Capture (or -Method
+// RefAvatar.Humanoid, no -Graphics, for humanoid-fit.json alone). Never from product
 // code or cargo test.
 using System;
 using System.Collections.Generic;
@@ -578,6 +579,128 @@ public static class RefAvatar
         cam.targetTexture = null;
         UnityEngine.Object.DestroyImmediate(rt);
         UnityEngine.Object.DestroyImmediate(tex);
+    }
+
+    // Humanoid fixtures for fitting Mecanim's math (no graphics needed): <out>/humanoid-fit.json
+    // with "set": random HumanPoseHandler.SetHumanPose inputs (muscles, body position and
+    // rotation) and the human bones' resulting local transforms, and "get": random human bone
+    // rotations and the HumanPose GetHumanPose reads back from them. Floats round-trip ("R").
+    public static void Humanoid()
+    {
+        var prefabPath = Environment.GetEnvironmentVariable("REF_PREFAB");
+        var outDir = Environment.GetEnvironmentVariable("REF_OUT");
+        Directory.CreateDirectory(outDir);
+        var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath);
+        if (prefab == null) throw new Exception("prefab not found after import: " + prefabPath);
+        EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+        var root = (GameObject)UnityEngine.Object.Instantiate(prefab);
+        root.transform.position = Vector3.zero;
+        root.transform.rotation = Quaternion.identity;
+        var animator = root.GetComponent<Animator>();
+        if (animator == null || animator.avatar == null || !animator.avatar.isHuman)
+            throw new Exception("not a humanoid: " + prefabPath);
+        // Without graphics nothing is visible, and a culling Animator stops writing transforms.
+        animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+        var rest = Snapshot(root.transform);
+        var handler = new HumanPoseHandler(animator.avatar, root.transform);
+        var rng = new System.Random(4321);
+        Func<float, float, float> uni = (a, b) => a + (float)rng.NextDouble() * (b - a);
+        var json = new StringBuilder("{\"muscle_names\":[");
+        for (int i = 0; i < HumanTrait.MuscleCount; i++)
+            json.Append(i > 0 ? "," : "").Append('"').Append(HumanTrait.MuscleName[i]).Append('"');
+        json.Append("],\"human_scale\":").Append(F(animator.humanScale)).Append(",\"set\":[");
+        for (int p = 0; p < 400; p++)
+        {
+            Restore(root.transform, rest);
+            var pose = new HumanPose();
+            handler.GetHumanPose(ref pose);
+            // Every third pose moves only a random subset of muscles.
+            bool sparse = p % 3 == 2;
+            for (int m = 0; m < pose.muscles.Length; m++)
+                pose.muscles[m] = sparse && rng.NextDouble() < 0.7 ? 0f : uni(-1f, 1f);
+            pose.bodyPosition = new Vector3(uni(-0.5f, 0.5f), uni(0.5f, 1.5f), uni(-0.5f, 0.5f));
+            pose.bodyRotation = Quaternion.Euler(uni(-60f, 60f), uni(-180f, 180f), uni(-60f, 60f));
+            var muscles = (float[])pose.muscles.Clone();
+            var bp = pose.bodyPosition;
+            var br = pose.bodyRotation;
+            handler.SetHumanPose(ref pose);
+            var back = new HumanPose();
+            handler.GetHumanPose(ref back);
+            json.Append(p > 0 ? "," : "").Append("{\"muscles\":[")
+                .Append(string.Join(",", Array.ConvertAll(muscles, F)))
+                .Append("],\"body_position\":[").Append(V(bp))
+                .Append("],\"body_rotation\":[").Append(Q(br))
+                .Append("],\"nodes\":").Append(HumanNodes(animator, root.transform))
+                .Append(",\"get_muscles\":[").Append(string.Join(",", Array.ConvertAll(back.muscles, F)))
+                .Append("],\"get_body_position\":[").Append(V(back.bodyPosition))
+                .Append("],\"get_body_rotation\":[").Append(Q(back.bodyRotation)).Append("]}");
+        }
+        json.Append("],\"get\":[");
+        for (int p = 0; p < 200; p++)
+        {
+            Restore(root.transform, rest);
+            for (int b = 0; b < (int)HumanBodyBones.LastBone; b++)
+            {
+                var t = animator.GetBoneTransform((HumanBodyBones)b);
+                if (t == null) continue;
+                t.localRotation = t.localRotation * Quaternion.Euler(uni(-40f, 40f), uni(-40f, 40f), uni(-40f, 40f));
+                if (b == (int)HumanBodyBones.Hips)
+                    t.localPosition += new Vector3(uni(-0.2f, 0.2f), uni(-0.2f, 0.2f), uni(-0.2f, 0.2f));
+            }
+            var pose = new HumanPose();
+            handler.GetHumanPose(ref pose);
+            json.Append(p > 0 ? "," : "").Append("{\"nodes\":").Append(HumanNodes(animator, root.transform))
+                .Append(",\"muscles\":[").Append(string.Join(",", Array.ConvertAll(pose.muscles, F)))
+                .Append("],\"body_position\":[").Append(V(pose.bodyPosition))
+                .Append("],\"body_rotation\":[").Append(Q(pose.bodyRotation)).Append("]}");
+        }
+        // REF_CLIPS through a PlayableGraph (no foot IK, no root motion) at 12 times each:
+        // the Animator curves' editor values there, the HumanPose the Animator then holds, and
+        // the human bones.
+        json.Append("],\"clips\":[");
+        bool firstClip = true;
+        foreach (var clipPath in (Environment.GetEnvironmentVariable("REF_CLIPS") ?? "")
+                     .Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
+            if (clip == null) { Debug.LogWarning("RefAvatar: no clip " + clipPath); continue; }
+            var bindings = Array.FindAll(AnimationUtility.GetCurveBindings(clip),
+                b => b.type == typeof(Animator) && b.path == "");
+            for (int k = 0; k < 12; k++)
+            {
+                float t = clip.length * k / 12f;
+                Restore(root.transform, rest);
+                animator.applyRootMotion = false;
+                var graph = PlayableGraph.Create("RefAvatar");
+                graph.SetTimeUpdateMode(DirectorUpdateMode.Manual);
+                var output = AnimationPlayableOutput.Create(graph, "anim", animator);
+                var playable = AnimationClipPlayable.Create(graph, clip);
+                playable.SetApplyFootIK(false);
+                playable.SetTime(t);
+                output.SetSourcePlayable(playable);
+                graph.Evaluate(0);
+                root.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+                var pose = new HumanPose();
+                handler.GetHumanPose(ref pose);
+                json.Append(firstClip ? "" : ",").Append("{\"path\":\"").Append(clipPath)
+                    .Append("\",\"time\":").Append(F(t)).Append(",\"curves\":{");
+                for (int b = 0; b < bindings.Length; b++)
+                {
+                    var curve = AnimationUtility.GetEditorCurve(clip, bindings[b]);
+                    json.Append(b > 0 ? "," : "").Append('"').Append(bindings[b].propertyName).Append("\":")
+                        .Append(F(curve.Evaluate(t)));
+                }
+                json.Append("},\"muscles\":[").Append(string.Join(",", Array.ConvertAll(pose.muscles, F)))
+                    .Append("],\"body_position\":[").Append(V(pose.bodyPosition))
+                    .Append("],\"body_rotation\":[").Append(Q(pose.bodyRotation))
+                    .Append("],\"nodes\":").Append(HumanNodes(animator, root.transform)).Append('}');
+                firstClip = false;
+                graph.Destroy();
+            }
+        }
+        json.Append("]}");
+        File.WriteAllText(Path.Combine(outDir, "humanoid-fit.json"), json.ToString());
+        handler.Dispose();
     }
 
     struct Local { public Vector3 p; public Quaternion r; public Vector3 s; }

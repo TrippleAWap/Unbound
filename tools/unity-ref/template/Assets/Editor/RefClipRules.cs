@@ -1,0 +1,188 @@
+// Dev-only: how Unity compiles AnimationClip curves to its runtime clip (dense, streamed or
+// constant), from AnimationUtility.GetAnimationClipStats on synthetic one-curve clips.
+// Writes <REF_OUT>/clip-rules.json. Run with tools/unity-ref/run-ref.ps1 -Method
+// RefClipRules.Run. Never from product code or cargo test.
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.Playables;
+
+public static class RefClipRules
+{
+    static string F(float v) => v.ToString("R", CultureInfo.InvariantCulture);
+
+    static readonly MethodInfo StatsMethod = typeof(AnimationUtility).GetMethod(
+        "GetAnimationClipStats", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+
+    static string Stats(AnimationClip clip)
+    {
+        var stats = StatsMethod.Invoke(null, new object[] { clip });
+        var sb = new StringBuilder("{");
+        bool first = true;
+        foreach (var f in stats.GetType().GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+        {
+            var v = f.GetValue(stats);
+            if (!(v is int) && !(v is float) && !(v is bool)) continue;
+            sb.Append(first ? "" : ",").Append('"').Append(f.Name).Append("\":")
+                .Append(v is float fv ? F(fv) : v is bool bv ? (bv ? "true" : "false") : v.ToString());
+            first = false;
+        }
+        return sb.Append('}').ToString();
+    }
+
+    // One case: a clip at `rate` with one float curve per key list.
+    static string Case(string name, float rate, params Keyframe[][] curves) => Case(name, rate, true, curves);
+
+    static void SetHighQuality(AnimationClip clip, bool hq)
+    {
+        var so = new SerializedObject(clip);
+        so.FindProperty("m_UseHighQualityCurve").boolValue = hq;
+        so.ApplyModifiedPropertiesWithoutUndo();
+    }
+
+    static string Case(string name, float rate, bool hq, params Keyframe[][] curves)
+    {
+        var clip = new AnimationClip { frameRate = rate };
+        for (int c = 0; c < curves.Length; c++)
+            AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve("", typeof(Animator), "p" + c),
+                new AnimationCurve(curves[c]));
+        // Unity compiles the runtime clip for assets only.
+        var path = "Assets/RefClipRules/case" + (counter++) + ".anim";
+        SetHighQuality(clip, hq);
+        AssetDatabase.CreateAsset(clip, path);
+        AssetDatabase.SaveAssets();
+        clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(path);
+        var sb = new StringBuilder("{\"name\":\"").Append(name).Append("\",\"hq\":").Append(hq ? "true" : "false")
+            .Append(",\"rate\":").Append(F(rate))
+            .Append(",\"curves\":[");
+        for (int c = 0; c < curves.Length; c++)
+        {
+            sb.Append(c > 0 ? "," : "").Append('[');
+            for (int k = 0; k < curves[c].Length; k++)
+                sb.Append(k > 0 ? "," : "").Append('[').Append(F(curves[c][k].time)).Append(',')
+                    .Append(F(curves[c][k].value)).Append(',').Append(F(curves[c][k].inTangent)).Append(',')
+                    .Append(F(curves[c][k].outTangent)).Append(']');
+            sb.Append(']');
+        }
+        sb.Append("],\"stats\":").Append(Stats(clip)).Append('}');
+        return sb.ToString();
+    }
+
+    static int counter;
+
+    static Keyframe[] Keys(int n, Func<int, float> time, Func<int, float> value, float slope = 0f)
+    {
+        var k = new Keyframe[n];
+        for (int i = 0; i < n; i++) k[i] = new Keyframe(time(i), value(i), slope, slope);
+        return k;
+    }
+
+    // Runtime values of low- and high-quality clips driving a Transform, sampled through a
+    // PlayableGraph at many times (inside, between and beyond keys).
+    static string Samples(Func<int, float> rnd)
+    {
+        var root = new GameObject("root");
+        var animator = root.AddComponent<Animator>();
+        animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+        var child = new GameObject("c").transform;
+        child.SetParent(root.transform, false);
+        var sb = new StringBuilder("[");
+        int ci = 0;
+        var specs = new List<(string, float, bool, Keyframe[])>();
+        foreach (bool hq in new[] { false, true })
+        {
+            specs.Add(("off-frame sloped", 30f, hq, Keys(6, i => (i * 4.3f + 0.37f) / 30f, rnd, 0.7f)));
+            specs.Add(("every-frame", 30f, hq, Keys(20, i => i / 30f, rnd)));
+            specs.Add(("late start", 30f, hq, Keys(5, i => (i * 3f + 10.5f) / 30f, rnd, -1.1f)));
+            specs.Add(("24fps sloped", 24f, hq, Keys(7, i => (i * 2.6f + 0.2f) / 24f, rnd, 2f)));
+        }
+        foreach (var (name, rate, hq, keys) in specs)
+        {
+            var clip = new AnimationClip { frameRate = rate };
+            AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve("c", typeof(Transform), "m_LocalPosition.x"),
+                new AnimationCurve(keys));
+            var path = "Assets/RefClipRules/sample" + (counter++) + ".anim";
+            SetHighQuality(clip, hq);
+            AssetDatabase.CreateAsset(clip, path);
+            AssetDatabase.SaveAssets();
+            clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(path);
+            sb.Append(ci++ > 0 ? ",\n" : "").Append("{\"name\":\"").Append(name).Append("\",\"hq\":")
+                .Append(hq ? "true" : "false").Append(",\"rate\":").Append(F(rate)).Append(",\"length\":")
+                .Append(F(clip.length)).Append(",\"keys\":[");
+            for (int k = 0; k < keys.Length; k++)
+                sb.Append(k > 0 ? "," : "").Append('[').Append(F(keys[k].time)).Append(',').Append(F(keys[k].value))
+                    .Append(',').Append(F(keys[k].inTangent)).Append(',').Append(F(keys[k].outTangent)).Append(']');
+            sb.Append("],\"samples\":[");
+            for (int k = 0; k <= 200; k++)
+            {
+                float t = clip.length * k / 200f;
+                var graph = UnityEngine.Playables.PlayableGraph.Create("RefClipRules");
+                graph.SetTimeUpdateMode(UnityEngine.Playables.DirectorUpdateMode.Manual);
+                var output = UnityEngine.Animations.AnimationPlayableOutput.Create(graph, "anim", animator);
+                var playable = UnityEngine.Animations.AnimationClipPlayable.Create(graph, clip);
+                playable.SetTime(t);
+                output.SetSourcePlayable(playable);
+                graph.Evaluate(0);
+                sb.Append(k > 0 ? "," : "").Append('[').Append(F(t)).Append(',').Append(F(child.localPosition.x)).Append(']');
+                graph.Destroy();
+            }
+            sb.Append("]}");
+        }
+        UnityEngine.Object.DestroyImmediate(root);
+        return sb.Append(']').ToString();
+    }
+
+    public static void Run()
+    {
+        var outDir = Environment.GetEnvironmentVariable("REF_OUT");
+        Directory.CreateDirectory(outDir);
+        var rng = new System.Random(77);
+        Func<int, float> rnd = i => (float)rng.NextDouble();
+        AssetDatabase.DeleteAsset("Assets/RefClipRules");
+        AssetDatabase.CreateFolder("Assets", "RefClipRules");
+        var cases = new List<string>();
+        foreach (var clipPath in (Environment.GetEnvironmentVariable("REF_CLIPS") ?? "")
+                     .Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
+            if (clip != null)
+                cases.Add("{\"name\":\"" + clipPath + "\",\"rate\":" + F(clip.frameRate) + ",\"stats\":" + Stats(clip) + "}");
+        }
+        foreach (float rate in new[] { 30f, 60f, 24f })
+        {
+            // Keys on every frame, 2..80 keys.
+            foreach (int n in new[] { 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 30, 47, 80 })
+            {
+                cases.Add(Case($"every-frame n{n}", rate, Keys(n, i => i / rate, rnd)));
+                cases.Add(Case($"every-2nd-frame n{n}", rate, Keys(n, i => 2 * i / rate, rnd)));
+                cases.Add(Case($"every-3rd-frame n{n}", rate, Keys(n, i => 3 * i / rate, rnd)));
+                cases.Add(Case($"off-frame n{n}", rate, Keys(n, i => (i + 0.37f) / rate, rnd)));
+                cases.Add(Case($"every-frame-sloped n{n}", rate, Keys(n, i => i / rate, rnd, 1.5f)));
+            }
+            cases.Add(Case("constant n5", rate, Keys(5, i => i / rate, i => 0.25f)));
+            cases.Add(Case("every-frame + sparse", rate, Keys(30, i => i / rate, rnd), Keys(4, i => 10 * i / rate, rnd)));
+            cases.Add(Case("sparse x2", rate, Keys(4, i => 10 * i / rate, rnd), Keys(4, i => 10 * i / rate, rnd)));
+        }
+        // Low-quality clips: which curves become dense.
+        foreach (float rate in new[] { 30f, 24f })
+        {
+            foreach (int n in new[] { 2, 3, 5, 10, 47 })
+            {
+                cases.Add(Case($"lq every-frame n{n}", rate, false, Keys(n, i => i / rate, rnd)));
+                cases.Add(Case($"lq off-frame n{n}", rate, false, Keys(n, i => (i + 0.37f) / rate, rnd)));
+                cases.Add(Case($"lq sparse n{n}", rate, false, Keys(n, i => 7.3f * i / rate, rnd, 0.8f)));
+            }
+            cases.Add(Case("lq constant", rate, false, Keys(5, i => i / rate, i => 0.25f)));
+            cases.Add(Case("lq mixed", rate, false, Keys(30, i => i / rate, rnd), Keys(4, i => 10 * i / rate, rnd)));
+        }
+        File.WriteAllText(Path.Combine(outDir, "clip-rules.json"), "[" + string.Join(",\n", cases) + "]");
+        File.WriteAllText(Path.Combine(outDir, "clip-samples.json"), Samples(rnd));
+        AssetDatabase.DeleteAsset("Assets/RefClipRules");
+        Debug.Log("RefClipRules: " + cases.Count + " cases");
+    }
+}
