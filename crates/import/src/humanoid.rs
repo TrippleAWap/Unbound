@@ -93,6 +93,11 @@ pub struct HumanBone {
     pub path: String,
     /// Muscle frame (absent for bones without muscles, e.g. Hips).
     pub axes: Option<Axes>,
+    /// Position in the avatar's T-pose (`m_SkeletonPose`), relative to the root.
+    pub t_pose: [f32; 3],
+    /// Local position in the Avatar's skeleton pose (`m_AvatarSkeletonPose`). Mecanim puts
+    /// human bones back there whenever it poses the humanoid, even if the scene moved them.
+    pub local_position: Option<[f32; 3]>,
 }
 
 /// A humanoid avatar definition.
@@ -106,6 +111,11 @@ pub struct Humanoid {
     pub root_t: [f32; 3],
     /// Rotation part of `m_RootX`.
     pub root_q: [f32; 4],
+    /// `m_HumanBoneMass` for the 25 body bones (center of mass weights).
+    pub masses: Vec<f32>,
+    /// `m_ArmTwist`, `m_ForeArmTwist`, `m_UpperLegTwist`, `m_LegTwist`: the share of a limb
+    /// bone's twist it keeps (the rest goes to its child).
+    pub twist: [f32; 4],
 }
 
 fn f3(v: Option<&Value>) -> Option<[f32; 3]> {
@@ -173,6 +183,46 @@ impl Humanoid {
             })
             .collect::<Option<_>>()
             .ok_or("malformed m_AxesArray")?;
+        // T-pose: local transforms of the human skeleton's nodes, composed to root space.
+        let xs = human
+            .path("m_SkeletonPose.data")
+            .and_then(|p| p.get("m_X"))
+            .and_then(Value::as_array)
+            .unwrap_or(&[]);
+        let mut world: Vec<([f32; 3], [f32; 4])> = Vec::with_capacity(nodes.len());
+        for (i, n) in nodes.iter().enumerate() {
+            let x = xs.get(i);
+            let t = f3(x.and_then(|x| x.get("t"))).unwrap_or([0.0; 3]);
+            let q = f4(x.and_then(|x| x.get("q"))).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+            let parent = n
+                .get("m_ParentId")
+                .and_then(Value::as_i64)
+                .and_then(|p| usize::try_from(p).ok())
+                .filter(|&p| p < i);
+            world.push(match parent {
+                Some(p) => {
+                    let (pp, pq) = world[p];
+                    let r = rotate(pq, t);
+                    ([pp[0] + r[0], pp[1] + r[1], pp[2] + r[2]], mul(pq, q))
+                }
+                None => (t, q),
+            });
+        }
+        // The avatar skeleton (every transform) and its pose, by path hash.
+        let avatar_ids = ints(
+            avatar
+                .path("m_AvatarSkeleton.data")
+                .and_then(|d| d.get("m_ID")),
+        );
+        let avatar_xs = avatar
+            .path("m_AvatarSkeletonPose.data")
+            .and_then(|p| p.get("m_X"))
+            .and_then(Value::as_array)
+            .unwrap_or(&[]);
+        let local_of = |hash: u32| -> Option<[f32; 3]> {
+            let i = avatar_ids.iter().position(|&h| h as u32 == hash)?;
+            f3(avatar_xs.get(i)?.get("t"))
+        };
         // Path hash → path.
         let tos: Vec<(i64, String)> = v
             .get("m_TOS")
@@ -193,6 +243,8 @@ impl Humanoid {
                 axes: usize::try_from(axes_id)
                     .ok()
                     .and_then(|i| axes.get(i).copied()),
+                t_pose: world.get(n).map_or([0.0; 3], |w| w.0),
+                local_position: local_of(id as u32),
             })
         };
         let mut bones: Vec<Option<HumanBone>> = ints(human.get("m_HumanBoneIndex"))
@@ -213,8 +265,34 @@ impl Humanoid {
             scale: human.get("m_Scale").and_then(Value::as_f32).unwrap_or(1.0),
             root_t: f3(root.and_then(|r| r.get("t"))).unwrap_or([0.0; 3]),
             root_q: f4(root.and_then(|r| r.get("q"))).unwrap_or([0.0, 0.0, 0.0, 1.0]),
+            masses: human
+                .get("m_HumanBoneMass")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_f32).collect())
+                .unwrap_or_default(),
+            twist: [
+                "m_ArmTwist",
+                "m_ForeArmTwist",
+                "m_UpperLegTwist",
+                "m_LegTwist",
+            ]
+            .map(|k| human.get(k).and_then(Value::as_f32).unwrap_or(0.5)),
         })
     }
+}
+
+fn mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let r = mul(mul(q, [v[0], v[1], v[2], 0.0]), [-q[0], -q[1], -q[2], q[3]]);
+    [r[0], r[1], r[2]]
 }
 
 /// Which bone and axis (0 = x twist, 1 = y, 2 = z) a muscle curve drives, by its clip
@@ -287,7 +365,8 @@ pub fn muscle_target(name: &str) -> Option<(usize, usize)> {
         ("Lower Leg Stretch", "LowerLeg", 2),
         ("Lower Leg Twist In-Out", "LowerLeg", 0),
         ("Foot Up-Down", "Foot", 2),
-        ("Foot Twist In-Out", "Foot", 0),
+        // The foot has no x (twist) range; Mecanim puts its twist on y.
+        ("Foot Twist In-Out", "Foot", 1),
         ("Toes Up-Down", "Toes", 2),
         ("Shoulder Down-Up", "Shoulder", 2),
         ("Shoulder Front-Back", "Shoulder", 1),
