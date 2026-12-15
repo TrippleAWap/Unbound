@@ -133,7 +133,8 @@ fn load(
     };
 
     status("Importing the avatar");
-    let avatar = import::avatar::load(&mut project, &prefab)?;
+    let avatar =
+        import::avatar::load_cached(&mut project, &prefab, Some(&paths.cache.join("meshes")))?;
     let guid = project
         .guid_of(&prefab)
         .ok_or("prefab not in package")?
@@ -175,7 +176,12 @@ fn load(
         &project,
         &mut files,
         &compiler,
-        &SceneOptions::default(),
+        &SceneOptions {
+            // A quarter to an eighth of the GPU memory, as Unity's default PC import.
+            compress_textures: true,
+            texture_cache: Some(paths.cache.join("textures")),
+            ..SceneOptions::default()
+        },
     )?;
     status("Uploading");
     scene.update(gpu, &avatar, &AnimState::rest(&avatar));

@@ -177,13 +177,12 @@ impl Viewport {
             self.last_input = Some(now);
         }
 
-        // While the camera moves: half resolution and no shadows (the shadow map and the
-        // depth prepass draw every mesh twice more). The full frame follows once it settles.
+        // While the camera moves: a draft (one cheap textured pass per material slot instead of
+        // the avatar's shaders and shadows). The real frame follows once it settles.
         let quick = self
             .last_input
             .is_some_and(|t| now.duration_since(t) < SETTLE);
-        let scale = if quick { 0.5 } else { 1.0 };
-        let ppp = ui.ctx().pixels_per_point() * scale;
+        let ppp = ui.ctx().pixels_per_point();
         let size = (
             (rect.width() * ppp).round().max(1.0) as u32,
             (rect.height() * ppp).round().max(1.0) as u32,
@@ -200,15 +199,12 @@ impl Viewport {
             let lin = |v: u8| f64::from(renderer::uniforms::srgb_to_linear(f32::from(v) / 255.0));
             let c = background;
             scene.background = [lin(c.r()), lin(c.g()), lin(c.b()), 1.0];
-            let lighting = if quick {
-                Lighting {
-                    shadows: None,
-                    ..self.lighting.clone()
-                }
+            let camera = orbit.camera();
+            let texture = if quick {
+                scene.render_draft_texture(gpu, &camera, &self.lighting, size)
             } else {
-                self.lighting.clone()
+                scene.render_texture(gpu, &camera, &self.lighting, 0.0, size)
             };
-            let texture = scene.render_texture(gpu, &orbit.camera(), &lighting, 0.0, size);
             let view = texture.create_view(&Default::default());
             let opts = TextureOptions::LINEAR;
             match &mut self.texture {
