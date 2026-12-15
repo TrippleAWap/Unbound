@@ -220,13 +220,26 @@ impl Humanoid {
 /// Which bone and axis (0 = x twist, 1 = y, 2 = z) a muscle curve drives, by its clip
 /// attribute name (`Spine Front-Back`, `LeftHand.Index.1 Stretched`, …).
 pub fn muscle_target(name: &str) -> Option<(usize, usize)> {
-    // Fingers: `<Side>Hand.<Finger>.<1|2|3> Stretched` and `<Side>Hand.<Finger>.Spread`.
-    if let Some((side, rest)) = name
-        .strip_prefix("LeftHand.")
-        .map(|r| ("Left", r))
-        .or_else(|| name.strip_prefix("RightHand.").map(|r| ("Right", r)))
-    {
+    // Fingers: `<Side>Hand.<Finger>.<1|2|3> Stretched` and `<Side>Hand.<Finger>.Spread` in
+    // clips; `<Side> <Finger> <1|2|3> Stretched` and `<Side> <Finger> Spread` in
+    // `HumanTrait.MuscleName`.
+    const FINGERS: [&str; 5] = ["Thumb", "Index", "Middle", "Ring", "Little"];
+    let trait_form = ["Left ", "Right "].iter().find_map(|side| {
+        let rest = name.strip_prefix(side)?;
+        let (finger, what) = rest.split_once(' ')?;
+        FINGERS
+            .contains(&finger)
+            .then(|| (side.trim_end(), finger, what))
+    });
+    let clip_form = || {
+        let (side, rest) = name
+            .strip_prefix("LeftHand.")
+            .map(|r| ("Left", r))
+            .or_else(|| name.strip_prefix("RightHand.").map(|r| ("Right", r)))?;
         let (finger, what) = rest.split_once('.')?;
+        Some((side, finger, what))
+    };
+    if let Some((side, finger, what)) = trait_form.or_else(clip_form) {
         let (joint, axis) = match what {
             "1 Stretched" => ("Proximal", 2),
             "2 Stretched" => ("Intermediate", 2),
@@ -314,6 +327,15 @@ mod tests {
             muscle_target("RightHand.Thumb.Spread"),
             Some((b("RightThumbProximal"), 1))
         );
+        assert_eq!(
+            muscle_target("Left Index 2 Stretched"),
+            Some((b("LeftIndexIntermediate"), 2))
+        );
+        assert_eq!(
+            muscle_target("Right Thumb Spread"),
+            Some((b("RightThumbProximal"), 1))
+        );
+        assert_eq!(muscle_target("Left Arm Twist In-Out").map(|x| x.1), Some(0));
         assert_eq!(muscle_target("RootT.x"), None);
     }
 }
