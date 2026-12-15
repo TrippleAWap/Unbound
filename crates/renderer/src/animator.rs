@@ -493,11 +493,17 @@ impl Animator {
         let c = &p.controller;
         let st = &c.states[play.state];
         let mut s = self.motion_sample(b, c, &st.motion, play.time + st.cycle_offset);
+        if st.ik_on_feet && s.is_humanoid() {
+            s.floats.insert(Prop::FootIk, 1.0);
+        }
         if st.write_defaults {
             // Humanoid values are not reset: a layer whose motion has no humanoid curves
             // leaves the human pose to the layers below.
             for (k, v) in &p.animated.floats {
-                if matches!(k, Prop::Muscle(..) | Prop::RootT(_)) {
+                if matches!(
+                    k,
+                    Prop::Muscle(..) | Prop::RootT(_) | Prop::Goal(..) | Prop::FootIk
+                ) {
                     continue;
                 }
                 if !s.floats.contains_key(k) {
@@ -902,6 +908,9 @@ fn prop_in_mask(b: &Bindings, m: &AvatarMask, k: &Prop) -> bool {
         }
         Prop::Muscle(bone, _) => return m.includes_body(body_part(*bone)),
         Prop::RootT(_) => return m.includes_body(1),
+        // Body parts 9 and 10: LeftFootIK, RightFootIK.
+        Prop::Goal(side, _) => return m.includes_body(9 + usize::from(*side)),
+        Prop::FootIk => return m.includes_body(9) || m.includes_body(10),
     };
     node.is_none_or(|n| m.includes_transform(&b.paths[n]))
 }

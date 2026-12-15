@@ -2,7 +2,8 @@
 //! `HumanPoseHandler.SetHumanPose` used (from `tools/unity-ref` RefAvatar's `humanoid.json`) and
 //! reports how far each human bone's local rotation and the hips' position are from Unity's.
 //! The "clip" group samples RefAvatar's clips (`AnimationMode.SampleAnimationClip`, no root
-//! motion, no foot IK) with our clip sampler.
+//! motion, no foot IK) with our clip sampler; the "ik" group the same clips with foot IK on
+//! (`clips_ik`).
 //!
 //! usage: cargo run --release -p renderer --example humanoid_check -- <package> <prefab path>
 //!        <humanoid.json>
@@ -148,6 +149,24 @@ fn main() {
         let mut st = rest.clone();
         animate::apply(&b, &clip, t, &mut st);
         states.push(("clip", format!("{} @{t:.2}", clip.name), st, &c["nodes"]));
+    }
+    // The same clips with foot IK on (RefAvatar's PlayableGraph with `SetApplyFootIK`).
+    for c in j["clips_ik"].as_array().into_iter().flatten() {
+        if !c["ik"].as_bool().unwrap_or(false) {
+            continue;
+        }
+        let path = c["path"].as_str().unwrap();
+        let t = f(&c["time"]);
+        let Some(guid) = project.guid_of(path).map(str::to_string) else {
+            continue;
+        };
+        let clip = Clip::load(&mut project, &guid).unwrap();
+        let mut s = Sample::default();
+        animate::sample(&b, &clip, clip.local_time(t), &mut s);
+        s.floats.insert(Prop::FootIk, 1.0);
+        let mut st = rest.clone();
+        animate::write(&b, &s, &mut st);
+        states.push(("ik", format!("{} @{t:.2}", clip.name), st, &c["nodes"]));
     }
     let mut groups: std::collections::BTreeMap<&str, (f32, f32, f32, usize)> = Default::default();
     let mut worst: Vec<(f32, String)> = Vec::new();

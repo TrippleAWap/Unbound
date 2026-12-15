@@ -71,6 +71,8 @@ struct Rig {
     masses: Vec<f32>,
     /// Twist share kept by upper arm, forearm, upper leg and lower leg.
     twist: [f32; 4],
+    /// `m_LegStretch`.
+    leg_stretch: f32,
     /// Avatar skeleton-pose local position per human bone.
     local_positions: Vec<Option<[f32; 3]>>,
     /// Offset of our center-of-mass estimate from Unity's body position, in the body frame
@@ -188,6 +190,7 @@ impl Bindings {
             root_q: h.root_q,
             masses,
             twist: h.twist,
+            leg_stretch: h.leg_stretch,
             local_positions: h
                 .bones
                 .iter()
@@ -233,6 +236,10 @@ pub enum Prop {
     Muscle(usize, u8),
     /// Humanoid body position component (`RootT`, in human-scale units).
     RootT(u8),
+    /// Foot IK goal: foot (0 left, 1 right), component (0–2 `T` xyz, 3–6 `Q` xyzw).
+    Goal(u8, u8),
+    /// Foot IK weight: 1 in states with Foot IK on (blends across transitions).
+    FootIk,
 }
 
 /// Animation values at one moment: what a clip, blend tree, state or layer produces.
@@ -467,6 +474,17 @@ fn sample_curves(b: &Bindings, clip: &Clip, t: f32, out: &mut Sample) -> ApplyRe
                 let q = out.rotations.entry(None).or_insert([0.0, 0.0, 0.0, 1.0]);
                 q[usize::from(c)] = v;
                 rep.humanoid += 1;
+            } else if let Some((side, rest)) = a
+                .strip_prefix("LeftFoot")
+                .map(|r| (0u8, r))
+                .or_else(|| a.strip_prefix("RightFoot").map(|r| (1u8, r)))
+                && let Some((kind, c)) = rest.split_once('.')
+                && let Some(c) = comp(c)
+                && (kind == "T" && c < 3 || kind == "Q")
+            {
+                let c = if kind == "Q" { 3 + c } else { c };
+                out.floats.insert(Prop::Goal(side, c), v);
+                rep.humanoid += 1;
             } else if let Some((bone, axis)) = muscle_target(a) {
                 out.floats.insert(Prop::Muscle(bone, axis as u8), v);
                 rep.humanoid += 1;
@@ -609,7 +627,7 @@ pub fn read(state: &AnimState, like: &Sample) -> Sample {
             Prop::Position(n, c) => state.pose.position[*n][usize::from(*c)],
             Prop::Scale(n, c) => state.pose.scale[*n][usize::from(*c)],
             Prop::Muscle(..) => 0.0,
-            Prop::RootT(_) => continue,
+            Prop::RootT(_) | Prop::Goal(..) | Prop::FootIk => continue,
         };
         out.floats.insert(k.clone(), v);
     }
@@ -646,7 +664,7 @@ pub fn write(b: &Bindings, s: &Sample, state: &mut AnimState) {
             }
             Prop::Position(n, c) => state.pose.position[*n][usize::from(*c)] = v,
             Prop::Scale(n, c) => state.pose.scale[*n][usize::from(*c)] = v,
-            Prop::Muscle(..) | Prop::RootT(_) => {}
+            Prop::Muscle(..) | Prop::RootT(_) | Prop::Goal(..) | Prop::FootIk => {}
         }
     }
     for (k, q) in &s.rotations {
@@ -664,7 +682,158 @@ pub fn write(b: &Bindings, s: &Sample, state: &mut AnimState) {
     {
         let (muscles, root_t, root_q) = humanoid_inputs(rig, s);
         apply_humanoid(&b.parents, rig, &muscles, root_t, root_q, &mut state.pose);
+        let w = s.floats.get(&Prop::FootIk).copied().unwrap_or(0.0);
+        if w > 0.0
+            && let (Some(t), Some(q)) = (root_t, root_q)
+        {
+            for side in 0..2u8 {
+                let g: Option<Vec<f32>> = (0..7)
+                    .map(|c| s.floats.get(&Prop::Goal(side, c)).copied())
+                    .collect();
+                if let Some(g) = g {
+                    foot_ik(&b.parents, rig, side, t, q, &g, w.min(1.0), &mut state.pose);
+                }
+            }
+        }
     }
+}
+
+/// Unity's humanoid foot IK for one foot (`side` 0 left, 1 right): the leg bends so the foot
+/// reaches the clip's goal (`LeftFootT`/`LeftFootQ`, relative to the body `RootT`/`RootQ`).
+/// The goal marks the sole: the ankle sits the foot's rest height above it along the goal
+/// frame's −X, and the foot takes the goal rotation through its muscle post-rotation (both
+/// matched to Unity within 0.1 mm / 0.01 on the reference avatar). The knee keeps its plane
+/// from the muscle pose. `w` blends from the muscle pose to the goal.
+#[allow(clippy::too_many_arguments)]
+fn foot_ik(
+    parents: &[Option<usize>],
+    rig: &Rig,
+    side: u8,
+    root_t: [f32; 3],
+    root_q: [f32; 4],
+    goal: &[f32],
+    w: f32,
+    pose: &mut Pose,
+) {
+    let s = usize::from(side);
+    // HumanBodyBones: LeftUpperLeg 1, RightUpperLeg 2, LeftLowerLeg 3, ..., RightFoot 6.
+    let bone = |i: usize| rig.bones.get(i).copied().flatten();
+    let (Some((up, _)), Some((low, _)), Some((foot, Some(axes)))) =
+        (bone(1 + s), bone(3 + s), bone(5 + s))
+    else {
+        return;
+    };
+    let rq = qnorm(root_q);
+    let gq = qnorm(qmul(rq, [goal[3], goal[4], goal[5], goal[6]]));
+    let gt = qrotate(rq, [goal[0], goal[1], goal[2]]);
+    let sole: [f32; 3] = std::array::from_fn(|k| (root_t[k] + gt[k]) * rig.scale);
+    let lift = qrotate(gq, [-rig.rest_feet[s], 0.0, 0.0]);
+    let ankle: [f32; 3] = std::array::from_fn(|k| sole[k] + lift[k]);
+    let want_foot = qnorm(qmul(gq, qconj(axes.post_q)));
+
+    let (a, b, c) = (
+        world_pos(parents, pose, up),
+        world_pos(parents, pose, low),
+        world_pos(parents, pose, foot),
+    );
+    let t: [f32; 3] = std::array::from_fn(|k| c[k] + (ankle[k] - c[k]) * w);
+    let (mut la, mut lb) = (len(sub(b, a)), len(sub(c, b)));
+    let at = sub(t, a);
+    // Unity stretches both leg bones as the target nears full extension: by
+    // (r − (1 − k))² / 4k for a reach ratio r past 1 − k (k = `m_LegStretch`), smoothly up to
+    // 1 + k (fitted to Unity within 0.1 mm). [uncertain] Beyond r = 1 + k it is held at 1 + k.
+    let k = rig.leg_stretch.max(1e-4);
+    let r = len(at) / (la + lb).max(1e-9);
+    let stretch = if r <= 1.0 - k {
+        1.0
+    } else {
+        1.0 + (r.min(1.0 + k) - (1.0 - k)).powi(2) / (4.0 * k)
+    };
+    if stretch > 1.0 {
+        for n in [low, foot] {
+            pose.position[n] = pose.position[n].map(|x| x * stretch);
+        }
+        la *= stretch;
+        lb *= stretch;
+    }
+    let (b, c) = (
+        world_pos(parents, pose, low),
+        world_pos(parents, pose, foot),
+    );
+    let d = len(at).clamp((la - lb).abs() + 1e-5, la + lb - 1e-5);
+    let u = at.map(|x| x / len(at).max(1e-9));
+    // The knee lies on a circle around hip → target; Unity keeps the leg's bend plane
+    // orientation (its normal) from the muscle pose.
+    let along = (la * la - lb * lb + d * d) / (2.0 * d);
+    let radius = (la * la - along * along).max(0.0).sqrt();
+    let ab = sub(b, a);
+    let mut n = cross(sub(c, a), ab);
+    if len(n) < 1e-6 {
+        // Straight leg: bend about the body's left axis, so the knee goes forward.
+        n = qrotate(qnorm(root_q), [-1.0, 0.0, 0.0]);
+    }
+    let v = cross(n, u);
+    let v = v.map(|x| x / len(v).max(1e-9));
+    let knee: [f32; 3] = std::array::from_fn(|k| a[k] + u[k] * along + v[k] * radius);
+    let (ur, lr, fr) = (
+        world_rot(parents, pose, up),
+        world_rot(parents, pose, low),
+        world_rot(parents, pose, foot),
+    );
+    let qa = from_to(ab, sub(knee, a));
+    let ur = qnorm(qmul(qa, ur));
+    let lr = qmul(qa, lr);
+    let qb = from_to(qrotate(qa, sub(c, b)), sub(t, knee));
+    let lr = qnorm(qmul(qb, lr));
+    let fr = slerp(fr, want_foot, w);
+    let parent_rot = parents[up].map_or([0.0, 0.0, 0.0, 1.0], |p| world_rot(parents, pose, p));
+    pose.rotation[up] = qnorm(qmul(qconj(parent_rot), ur));
+    pose.rotation[low] = qnorm(qmul(qconj(ur), lr));
+    pose.rotation[foot] = qnorm(qmul(qconj(lr), fr));
+}
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|k| a[k] - b[k])
+}
+
+fn len(v: [f32; 3]) -> f32 {
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+}
+
+fn angle(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let d = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (len(a) * len(b)).max(1e-12);
+    d.clamp(-1.0, 1.0).acos()
+}
+
+fn axis_angle(axis: [f32; 3], ang: f32) -> [f32; 4] {
+    let l = len(axis).max(1e-12);
+    let (s, c) = (0.5 * ang).sin_cos();
+    [axis[0] / l * s, axis[1] / l * s, axis[2] / l * s, c]
+}
+
+/// The shortest rotation taking direction `a` to direction `b`.
+fn from_to(a: [f32; 3], b: [f32; 3]) -> [f32; 4] {
+    let n = cross(a, b);
+    if len(n) < 1e-9 {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    axis_angle(n, angle(a, b))
+}
+
+fn slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    let mut d: f32 = (0..4).map(|i| a[i] * b[i]).sum();
+    let b = if d < 0.0 {
+        d = -d;
+        b.map(|x| -x)
+    } else {
+        b
+    };
+    if d > 0.9995 {
+        return qnorm(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t));
+    }
+    let th = d.acos();
+    let (wa, wb) = (((1.0 - t) * th).sin() / th.sin(), (t * th).sin() / th.sin());
+    qnorm(std::array::from_fn(|i| a[i] * wa + b[i] * wb))
 }
 
 /// Rotation of a node relative to the avatar root (scale ignored).
