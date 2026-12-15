@@ -28,6 +28,8 @@ pub struct ShaderSource {
     pub shader: Shader,
     /// Directory for relative includes.
     pub dir: PathBuf,
+    /// Index of the subshader in use.
+    pub sub: usize,
 }
 
 impl ShaderSource {
@@ -39,13 +41,29 @@ impl ShaderSource {
             text,
             shader,
             dir: dir.to_path_buf(),
+            sub: 0,
         })
     }
 
-    /// The first subshader (Unity picks the first one the hardware supports; every subshader
-    /// of the shaders seen so far runs on d3d11).
+    /// The subshader in use: the first one unless [`Self::select_subshader`] picked another
+    /// (Unity picks the first one the hardware supports; every subshader of the material
+    /// shaders seen so far runs on d3d11).
     pub fn subshader(&self) -> Option<&SubShader> {
-        self.shader.subshaders.first()
+        self.shader.subshaders.get(self.sub)
+    }
+
+    /// Uses the first subshader whose tag `key` is `value`, as `Shader::GetSubShaderWithTagValue`
+    /// finds it. `false` if there is none.
+    pub fn select_subshader(&mut self, key: &str, value: &str) -> bool {
+        let found = self.shader.subshaders.iter().position(|s| {
+            s.tags
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case(key) && v == value)
+        });
+        if let Some(i) = found {
+            self.sub = i;
+        }
+        found.is_some()
     }
 }
 
@@ -118,6 +136,10 @@ impl ShaderCompiler {
         ] {
             h.update(part.as_bytes());
             h.update(&[0]);
+        }
+        // Keeps existing cache entries (all subshader 0) valid.
+        if src.sub != 0 {
+            h.update(format!("subshader {}", src.sub).as_bytes());
         }
         let path = self.cache_dir.join(format!("{}.bin", hex(&h.finish())));
         if let Ok(bytes) = std::fs::read(&path)

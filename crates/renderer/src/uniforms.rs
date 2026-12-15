@@ -334,6 +334,8 @@ pub struct ShadowView {
     pub vp: Mat4,
     /// `unity_LightShadowBias`.
     pub bias: [f32; 4],
+    /// `unity_WorldToShadow[0]`: world to shadow map texture coordinates and depth.
+    pub world_to_shadow: Mat4,
 }
 
 impl ShadowView {
@@ -383,11 +385,19 @@ impl ShadowView {
             s.normal_bias * texel * std::f32::consts::SQRT_2,
             0.0,
         ];
+        // The map is a flipped render texture: its row 0 (v = 0) is clip y = +1 here.
+        let tex = [
+            [0.5, 0.0, 0.0, 0.5],
+            [0.0, -0.5, 0.0, 0.5],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
         ShadowView {
             view,
             proj,
             vp,
             bias,
+            world_to_shadow: math::mul(&tex, &vp),
         }
     }
 

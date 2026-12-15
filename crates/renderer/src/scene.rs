@@ -8,6 +8,7 @@
 //! sampler names.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use builder::shader::PassVariant;
@@ -267,6 +268,7 @@ pub struct Scene {
     targets: Option<Targets>,
     grab_names: Vec<String>,
     shadow: Option<ShadowGpu>,
+    collector: Option<Collector>,
     /// Whether draws currently bind the camera depth (else the 1×1 "none" texture).
     camera_depth: bool,
     depth_copy: Option<DepthCopy>,
@@ -568,6 +570,10 @@ impl Scene {
             }
         }
 
+        let collector = opts
+            .shadows
+            .then(|| Collector::new(gpu, compiler, &mut defaults, &mut warnings));
+
         // Renderers and draws.
         let mut scene = Scene {
             renderers: Vec::new(),
@@ -578,6 +584,7 @@ impl Scene {
             targets: None,
             grab_names,
             shadow: None,
+            collector,
             camera_depth: false,
             depth_copy: None,
             blit: None,
@@ -630,18 +637,7 @@ impl Scene {
         let targets = self.targets.as_ref();
         let camera_depth = self.camera_depth;
         let item = |pi: usize, p: &PassGpu, light: Option<usize>| -> DrawItem {
-            let buffers: Vec<wgpu::Buffer> = p
-                .cbuffers
-                .iter()
-                .map(|cb| {
-                    gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some(&cb.name),
-                        size: (u64::from(cb.size).div_ceil(16) * 16).max(16),
-                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    })
-                })
-                .collect();
+            let buffers = uniform_buffers(gpu, &p.cbuffers);
             let bind_group = bind_group(gpu, p, &buffers, targets, camera_depth);
             DrawItem {
                 renderer: gi,
@@ -922,26 +918,27 @@ impl Scene {
             let g = self.shadow.as_ref().expect("made above");
             let map_view = g.map.create_view(&Default::default());
             depth_pass(&mut enc, &map_view, 0);
-            let inv_vp = match frame.get("unity_MatrixVP") {
-                Some(Val::M(m)) => math::inverse(m),
-                _ => math::IDENTITY,
-            };
-            g.collect(gpu, &mut enc, t, &shadow_target, &inv_vp, &sv.vp, &s);
+            let own = collector_values(sv, &s);
+            let look = |name: &str| own.get(name).or_else(|| frame.get(name)).cloned();
+            let rays = collector_rays(camera, w as f32 / h as f32);
+            let drawn = self.collector.as_ref().is_some_and(|c| {
+                c.collect(
+                    gpu,
+                    &mut enc,
+                    t,
+                    &g.map,
+                    &shadow_target,
+                    s.soft,
+                    &rays,
+                    &look,
+                )
+            });
+            if !drawn {
+                clear_white(&mut enc, &shadow_target);
+            }
         } else {
             // No shadows: fully lit.
-            enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("no shadows"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &shadow_target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
+            clear_white(&mut enc, &shadow_target);
         }
 
         let color_view = t.color.create_view(&Default::default());
@@ -1143,7 +1140,7 @@ fn make_targets(
     use wgpu::TextureUsages as U;
     let depth1 = tex(DEPTH_FORMAT, 1, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
     let screen_shadow = tex(
-        wgpu::TextureFormat::Rgba8Unorm,
+        SCREEN_SHADOW_FORMAT,
         1,
         U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
     );
@@ -1170,7 +1167,7 @@ fn make_targets(
         camera_depth.create_view(&Default::default()),
     );
     views.insert(
-        "_ShadowMapTexture".into(),
+        SHADOW_MAP.into(),
         screen_shadow.create_view(&Default::default()),
     );
     Targets {
@@ -1191,6 +1188,88 @@ fn make_targets(
         grabs,
         views,
     }
+}
+
+/// Clears a screen-space shadow map to fully lit.
+fn clear_white(enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
+    enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("no shadows"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
+}
+
+/// The camera rays the collector's quad carries (`TEXCOORD1`), for corners (0,0), (1,0),
+/// (1,1), (0,1): view-space far-plane corners, z forward. This is `0x18038d000`'s branch for
+/// a camera with an implicit projection (`fieldOfView` driven), in its float operation order.
+fn collector_rays(camera: &Camera, aspect: f32) -> [[f32; 3]; 4] {
+    let half = (camera.fov_y / 360.0) * 2.0 * std::f32::consts::PI * 0.5;
+    let far = camera.far;
+    let y = half.tan() * far;
+    let x = y * aspect;
+    [[-x, -y, far], [x, -y, far], [x, y, far], [-x, y, far]]
+}
+
+/// What `ComputeScreenSpaceShadowMap` binds for its draw on top of the camera's values:
+/// identity model and view, the full-screen ortho projection, the light's shadow matrix and
+/// the map's texel size.
+fn collector_values(sv: &ShadowView, s: &uniforms::Shadows) -> HashMap<&'static str, Val> {
+    // `LoadFullScreenOrthoMatrix` as `0x18038d000` stores it: ortho(0, 1, 0, 1, −1, 100).
+    let ortho: Mat4 = [
+        [2.0, 0.0, 0.0, -1.0],
+        [0.0, 2.0, 0.0, -1.0],
+        [
+            0.0,
+            0.0,
+            f32::from_bits(0xbca2_37c3),
+            f32::from_bits(0xbf7a_ee42),
+        ],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let proj = math::gpu_projection_rt(&ortho);
+    let res = s.resolution as f32;
+    let mut m = HashMap::new();
+    for name in [
+        "unity_ObjectToWorld",
+        "unity_WorldToObject",
+        "unity_MatrixV",
+        "unity_MatrixInvV",
+    ] {
+        m.insert(name, Val::M(math::IDENTITY));
+    }
+    m.insert("glstate_matrix_projection", Val::M(proj));
+    m.insert("unity_MatrixVP", Val::M(proj));
+    m.insert("unity_MatrixInvP", Val::M(math::inverse(&proj)));
+    m.insert("unity_MatrixInvVP", Val::M(math::inverse(&proj)));
+    m.insert("unity_WorldToShadow", Val::M(sv.world_to_shadow));
+    m.insert(
+        "_ShadowMapTexture_TexelSize",
+        Val::V(vec![1.0 / res, 1.0 / res, res, res]),
+    );
+    m
+}
+
+/// One uniform buffer per constant buffer.
+fn uniform_buffers(gpu: &Gpu, cbuffers: &[ConstantBuffer]) -> Vec<wgpu::Buffer> {
+    cbuffers
+        .iter()
+        .map(|cb| {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(&cb.name),
+                size: (u64::from(cb.size).div_ceil(16) * 16).max(16),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        })
+        .collect()
 }
 
 /// A draw's bind group: its constant buffers, its textures (screen textures from `targets`
@@ -1466,66 +1545,11 @@ impl Blit {
     }
 }
 
-/// The directional light's shadow map and Unity's screen-space shadow collector (our own
-/// WGSL: Unity's collector shader is internal), which turns camera depth into the
-/// `_ShadowMapTexture` ForwardBase passes sample.
+/// The directional light's shadow map.
 struct ShadowGpu {
     resolution: u32,
     map: wgpu::Texture,
-    pipeline: wgpu::RenderPipeline,
-    bgl: wgpu::BindGroupLayout,
-    uniforms: wgpu::Buffer,
-    sampler: wgpu::Sampler,
 }
-
-const COLLECTOR_WGSL: &str = r#"
-struct U { inv_vp: mat4x4<f32>, light_vp: mat4x4<f32>, p: vec4<f32>, size: vec4<f32> };
-@group(0) @binding(0) var<uniform> u: U;
-@group(0) @binding(1) var depth_tex: texture_depth_2d;
-@group(0) @binding(2) var shadow_tex: texture_depth_2d;
-@group(0) @binding(3) var cmp: sampler_comparison;
-
-@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-    let xy = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
-    return vec4<f32>(xy * 2.0 - 1.0, 0.0, 1.0);
-}
-
-// Matrices arrive row-major, so `v * M` applies them.
-@fragment fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    // Same layout as the camera depth (both flipped render textures): row r of either is
-    // clip y = 1 − (r + 0.5) / height · 2 under the (flipped) matrices that drew it.
-    let sp = vec2<i32>(pos.xy);
-    let d = textureLoad(depth_tex, sp, 0);
-    if (d <= 0.0) {
-        return vec4<f32>(1.0);
-    }
-    let ndc = vec2<f32>(
-        (f32(sp.x) + 0.5) / u.size.x * 2.0 - 1.0,
-        1.0 - (f32(sp.y) + 0.5) / u.size.y * 2.0,
-    );
-    let w4 = vec4<f32>(ndc, d, 1.0) * u.inv_vp;
-    let l = vec4<f32>(w4.xyz / w4.w, 1.0) * u.light_vp;
-    let uv = vec2<f32>(l.x * 0.5 + 0.5, 0.5 - l.y * 0.5);
-    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || l.z <= 0.0 || l.z >= 1.0) {
-        return vec4<f32>(1.0);
-    }
-    var s = 0.0;
-    if (u.p.z > 0.5) {
-        // Soft: 4×4 bilinear compare taps, a 5×5 texel tent like Unity's PCF5x5.
-        for (var y = 0; y < 4; y++) {
-            for (var x = 0; x < 4; x++) {
-                let o = (vec2<f32>(f32(x), f32(y)) - 1.5) * u.p.y;
-                s += textureSampleCompareLevel(shadow_tex, cmp, uv + o, l.z);
-            }
-        }
-        s /= 16.0;
-    } else {
-        s = textureSampleCompareLevel(shadow_tex, cmp, uv, l.z);
-    }
-    let a = mix(1.0 - u.p.x, 1.0, s);
-    return vec4<f32>(a);
-}
-"#;
 
 impl ShadowGpu {
     fn new(gpu: &Gpu, resolution: u32) -> Self {
@@ -1544,153 +1568,172 @@ impl ShadowGpu {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        let module = gpu
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("shadow collector"),
-                source: wgpu::ShaderSource::Wgsl(COLLECTOR_WGSL.into()),
+        ShadowGpu { resolution, map }
+    }
+}
+
+/// `_ShadowMapTexture`: the light's depth map in the collector, the screen-space shadows in
+/// `ForwardBase` passes.
+const SHADOW_MAP: &str = "_ShadowMapTexture";
+/// The screen-space shadow map's format.
+const SCREEN_SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// Unity's collector shader, under the built-in shaders' root.
+const COLLECTOR_SHADER: &str = "DefaultResourcesExtra/Internal-ScreenSpaceShadows.shader";
+
+/// Unity's screen-space shadow collector (`ComputeScreenSpaceShadowMap`): its own
+/// `Hidden/Internal-ScreenSpaceShadows` shader drawn over a full-screen quad, turning the
+/// camera depth and the light's map into the `_ShadowMapTexture` `ForwardBase` passes sample.
+struct Collector {
+    /// By `Shadows::soft`: the `HardShadow` and `PCF_SOFT` subshaders.
+    passes: [Option<(PassGpu, Vec<wgpu::Buffer>)>; 2],
+    /// The quad: positions (`DYN_STRIDE`), texcoords (`STATIC_STRIDE`), indices.
+    dynamic: wgpu::Buffer,
+    statics: wgpu::Buffer,
+    indices: wgpu::Buffer,
+}
+
+impl Collector {
+    /// Compiles both variants a one-cascade stable-fit light uses: `SetShadowsKeywords`
+    /// enables `SHADOWS_SPLIT_SPHERES` for stable fit, `SetCascadedShadowShaderParams`
+    /// `SHADOWS_SINGLE_CASCADE` for one cascade.
+    fn new(
+        gpu: &Gpu,
+        compiler: &ShaderCompiler,
+        defaults: &mut Defaults,
+        warnings: &mut Vec<String>,
+    ) -> Self {
+        let root = compiler.env.cg_includes.parent().unwrap_or(Path::new("."));
+        let path = root.join(COLLECTOR_SHADER);
+        let src = std::fs::read_to_string(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))
+            .and_then(|t| ShaderSource::parse(&t, path.parent().unwrap_or(root)));
+        let keywords: Vec<String> = vec![
+            "SHADOWS_SINGLE_CASCADE".into(),
+            "SHADOWS_SPLIT_SPHERES".into(),
+        ];
+        let passes = ["HardShadow", "PCF_SOFT"].map(|filter| {
+            let built = src.as_ref().map_err(Clone::clone).and_then(|src| {
+                let mut src = ShaderSource {
+                    text: src.text.clone(),
+                    shader: src.shader.clone(),
+                    dir: src.dir.clone(),
+                    sub: 0,
+                };
+                if !src.select_subshader("ShadowmapFilter", filter) {
+                    return Err(format!("no {filter} subshader"));
+                }
+                let v = compiler.pass_variant(&src, 0, &[], &keywords)?;
+                let none: TextureLookup = &|_, _| None;
+                let p = build_pass(
+                    gpu,
+                    &v,
+                    &MaterialValues::default(),
+                    none,
+                    defaults,
+                    &src.shader,
+                    PassTarget::Collector,
+                )?;
+                let buffers = uniform_buffers(gpu, &p.cbuffers);
+                Ok((p, buffers))
             });
-        let depth_entry = |binding| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Depth,
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
+            built
+                .map_err(|e| warnings.push(format!("shadow collector ({filter}): {e}")))
+                .ok()
+        });
+        let buffer = |label, size, usage| {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
         };
-        let bgl = gpu
-            .device
-            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("shadow collector"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                    depth_entry(1),
-                    depth_entry(2),
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 3,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
-                        count: None,
-                    },
-                ],
-            });
-        let layout = gpu
-            .device
-            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: None,
-                bind_group_layouts: &[Some(&bgl)],
-                immediate_size: 0,
-            });
-        let pipeline = gpu
-            .device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("shadow collector"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("vs"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some("fs"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            });
-        let uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("shadow collector"),
-            size: 160,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        // Reversed Z: a receiver is lit when it is at least as near the light as the caster.
-        let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("shadow compare"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            compare: Some(wgpu::CompareFunction::GreaterEqual),
-            ..Default::default()
-        });
-        ShadowGpu {
-            resolution,
-            map,
-            pipeline,
-            bgl,
-            uniforms,
-            sampler,
+        use wgpu::BufferUsages as B;
+        let indices = buffer("collector indices", 24, B::INDEX);
+        // [uncertain] Unity's immediate-mode quad split.
+        let idx: Vec<u8> = [0u32, 1, 2, 0, 2, 3]
+            .iter()
+            .flat_map(|i| i.to_le_bytes())
+            .collect();
+        gpu.queue.write_buffer(&indices, 0, &idx);
+        Collector {
+            passes,
+            dynamic: buffer("collector positions", 4 * DYN_STRIDE, B::VERTEX),
+            statics: buffer("collector texcoords", 4 * STATIC_STRIDE, B::VERTEX),
+            indices,
         }
     }
 
-    /// Renders screen-space shadows from the camera depth and the light's map.
+    /// Draws the soft or hard variant into `out`. `frame` holds the camera's values;
+    /// `values` the collector's own (matrices, light shadow matrices).
     #[allow(clippy::too_many_arguments)]
     fn collect(
         &self,
         gpu: &Gpu,
         enc: &mut wgpu::CommandEncoder,
         t: &Targets,
+        map: &wgpu::Texture,
         out: &wgpu::TextureView,
-        inv_vp: &Mat4,
-        light_vp: &Mat4,
-        s: &uniforms::Shadows,
-    ) {
-        let mut data: Vec<f32> = Vec::with_capacity(40);
-        data.extend(inv_vp.iter().flatten());
-        data.extend(light_vp.iter().flatten());
-        data.extend([
-            s.strength,
-            1.0 / s.resolution as f32,
-            if s.soft { 1.0 } else { 0.0 },
-            0.0,
-        ]);
-        data.extend([t.size.0 as f32, t.size.1 as f32, 0.0, 0.0]);
-        let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
-        gpu.queue.write_buffer(&self.uniforms, 0, &bytes);
-        let depth_only = |tex: &wgpu::Texture| {
-            tex.create_view(&wgpu::TextureViewDescriptor {
-                aspect: wgpu::TextureAspect::DepthOnly,
-                ..Default::default()
-            })
+        soft: bool,
+        rays: &[[f32; 3]; 4],
+        look: &dyn Fn(&str) -> Option<Val>,
+    ) -> bool {
+        let Some((p, buffers)) = &self.passes[usize::from(soft)] else {
+            return false;
         };
-        let (camera_depth, map) = (depth_only(&t.depth1), depth_only(&self.map));
+        // The quad `0x18038d000` emits: corners (0,0), (1,0), (1,1), (0,1) at z 0.1, uv = the
+        // corner, TEXCOORD1 = the camera ray through it.
+        let corners = [[0.0f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let mut dynamic = vec![0u8; (4 * DYN_STRIDE) as usize];
+        let mut statics = vec![0u8; (4 * STATIC_STRIDE) as usize];
+        let put = |buf: &mut [u8], at: usize, xs: &[f32]| {
+            for (k, x) in xs.iter().enumerate() {
+                buf[at + 4 * k..at + 4 * k + 4].copy_from_slice(&x.to_le_bytes());
+            }
+        };
+        for (i, ([x, y], r)) in corners.iter().zip(rays).enumerate() {
+            put(&mut dynamic, i * DYN_STRIDE as usize, &[*x, *y, 0.1]);
+            let s = i * STATIC_STRIDE as usize;
+            put(&mut statics, s + 16, &[*x, *y, 0.0, 0.0]);
+            put(&mut statics, s + 32, &[r[0], r[1], r[2], 0.0]);
+        }
+        gpu.queue.write_buffer(&self.dynamic, 0, &dynamic);
+        gpu.queue.write_buffer(&self.statics, 0, &statics);
+        for (cb, buf) in p.cbuffers.iter().zip(buffers) {
+            gpu.queue.write_buffer(buf, 0, &uniforms::fill(cb, look));
+        }
+        let map_view = map.create_view(&wgpu::TextureViewDescriptor {
+            aspect: wgpu::TextureAspect::DepthOnly,
+            ..Default::default()
+        });
+        let camera_depth = t.camera_depth.create_view(&Default::default());
+        let mut entries: Vec<wgpu::BindGroupEntry> = buffers
+            .iter()
+            .enumerate()
+            .map(|(i, b)| wgpu::BindGroupEntry {
+                binding: i as u32,
+                resource: b.as_entire_binding(),
+            })
+            .collect();
+        for (j, (v, name)) in p.textures.iter().zip(&p.texture_names).enumerate() {
+            let v = match name.as_str() {
+                SHADOW_MAP => &map_view,
+                CAMERA_DEPTH => &camera_depth,
+                _ => v,
+            };
+            entries.push(wgpu::BindGroupEntry {
+                binding: (buffers.len() + j) as u32,
+                resource: wgpu::BindingResource::TextureView(v),
+            });
+        }
+        entries.push(wgpu::BindGroupEntry {
+            binding: (buffers.len() + p.textures.len()) as u32,
+            resource: wgpu::BindingResource::Sampler(&gpu.samplers.samplers[0]),
+        });
         let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &self.bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.uniforms.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&camera_depth),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&map),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
+            label: Some("shadow collector"),
+            layout: &p.bgl,
+            entries: &entries,
         });
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("shadow collector"),
@@ -1705,9 +1748,13 @@ impl ShadowGpu {
             })],
             ..Default::default()
         });
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(&p.pipeline);
         pass.set_bind_group(0, &group, &[]);
-        pass.draw(0..3, 0..1);
+        pass.set_vertex_buffer(0, self.dynamic.slice(..));
+        pass.set_vertex_buffer(1, self.statics.slice(..));
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..6, 0, 0..1);
+        true
     }
 }
 
@@ -1978,6 +2025,9 @@ fn view_dimension(b: &Binding) -> Result<wgpu::TextureViewDimension, String> {
 const SIT_CBUFFER: u32 = 0;
 const SIT_TEXTURE: u32 = 2;
 const SIT_SAMPLER: u32 = 3;
+/// `D3D_SIF_COMPARISON_SAMPLER`.
+const SIF_COMPARISON_SAMPLER: u32 = 2;
+const D2: wgpu::TextureViewDimension = wgpu::TextureViewDimension::D2;
 
 type TextureLookup<'a> = &'a dyn Fn(&str, wgpu::TextureViewDimension) -> Option<Arc<GpuTexture>>;
 
@@ -1989,6 +2039,9 @@ enum PassTarget {
     Caster,
     /// The camera's color target.
     Camera(CameraTarget),
+    /// The screen-space shadow map (Unity's shadow collector): no depth, and
+    /// `_ShadowMapTexture` is the light's depth map.
+    Collector,
 }
 
 fn build_pass(
@@ -2001,8 +2054,12 @@ fn build_pass(
     target: PassTarget,
 ) -> Result<PassGpu, String> {
     let (caster, camera) = match target {
-        PassTarget::Caster => (true, None),
+        PassTarget::Caster | PassTarget::Collector => (true, None),
         PassTarget::Camera(c) => (false, Some(c)),
+    };
+    let collector = matches!(target, PassTarget::Collector);
+    let is_depth = |name: &str, dim| {
+        is_camera_depth(name, dim) || (collector && name == SHADOW_MAP && dim == D2)
     };
     let stages = [&v.vertex, &v.fragment];
     let mut cbuffers: Vec<ConstantBuffer> = Vec::new();
@@ -2056,7 +2113,7 @@ fn build_pass(
     let mut views = Vec::new();
     let mut tex_sampler: HashMap<String, SamplerKey> = HashMap::new();
     for (name, dim) in &tex_names {
-        if is_camera_depth(name, *dim) {
+        if is_depth(name, *dim) {
             views.push(defaults.depth(gpu));
             continue;
         }
@@ -2078,6 +2135,9 @@ fn build_pass(
         views.push(defaults.get(gpu, rgba, *dim));
     }
     let bilinear_repeat = SamplerKey::from_import(1, [0, 0], 1);
+    // `Camera::RenderDepthTexture` sets the depth texture's filter to point (render
+    // textures clamp).
+    tex_sampler.insert(CAMERA_DEPTH.into(), SamplerKey::from_import(0, [1, 1], 1));
     for (si, p) in stages.iter().enumerate() {
         for b in p
             .reflection
@@ -2085,6 +2145,11 @@ fn build_pass(
             .iter()
             .filter(|b| b.input_type == SIT_SAMPLER)
         {
+            if b.flags & SIF_COMPARISON_SAMPLER != 0 {
+                // Shadow map samplers (`UNITY_DECLARE_SHADOWMAP`).
+                maps[si].insert((2, b.bind_point), 2048 + gpu.samplers.comparison_slot);
+                continue;
+            }
             let tex = b.name.strip_prefix("sampler").unwrap_or(&b.name);
             let key = if let Some(k) = tex_sampler.get(tex).or_else(|| tex_sampler.get(&b.name)) {
                 *k
@@ -2150,7 +2215,7 @@ fn build_pass(
             binding: (cbuffers.len() + j) as u32,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Texture {
-                sample_type: if is_camera_depth(name, *dim) {
+                sample_type: if is_depth(name, *dim) {
                     wgpu::TextureSampleType::Depth
                 } else {
                     wgpu::TextureSampleType::Float { filterable: true }
@@ -2211,9 +2276,14 @@ fn build_pass(
 
     let st = RenderState { json: &v.state, mv };
     // Casters write depth only; their color output is dropped.
-    let color_targets: Vec<Option<wgpu::ColorTargetState>> = camera
-        .map(|c| wgpu::ColorTargetState {
-            format: c.format(),
+    let color_format = match target {
+        PassTarget::Caster => None,
+        PassTarget::Camera(c) => Some(c.format()),
+        PassTarget::Collector => Some(SCREEN_SHADOW_FORMAT),
+    };
+    let color_targets: Vec<Option<wgpu::ColorTargetState>> = color_format
+        .map(|format| wgpu::ColorTargetState {
+            format,
             blend: st.blend(),
             write_mask: st.write_mask(),
         })
@@ -2260,7 +2330,7 @@ fn build_pass(
                 },
                 ..Default::default()
             },
-            depth_stencil: Some(st.depth_stencil()),
+            depth_stencil: (!collector).then(|| st.depth_stencil()),
             multisample: wgpu::MultisampleState {
                 count: camera.map_or(1, |c| c.msaa),
                 mask: !0,

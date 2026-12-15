@@ -243,6 +243,16 @@ fn builtin_set(b: &BuiltinSet, stage: KwStage) -> Result<(Vec<String>, Dimension
             words(&["SHADOWS_DEPTH", "SHADOWS_CUBE"]),
             combos(&[&["SHADOWS_DEPTH"], &["SHADOWS_CUBE"]]),
         ),
+        // Unity's screen-space shadow collector (never in an avatar bundle).
+        "multi_compile_shadowcollector" => (
+            words(&["SHADOWS_SPLIT_SPHERES", "SHADOWS_SINGLE_CASCADE"]),
+            combos(&[
+                &[],
+                &["SHADOWS_SPLIT_SPHERES"],
+                &["SHADOWS_SINGLE_CASCADE"],
+                &["SHADOWS_SPLIT_SPHERES", "SHADOWS_SINGLE_CASCADE"],
+            ]),
+        ),
         n => return Err(format!("#pragma {n} not supported yet")),
     })
 }
