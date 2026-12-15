@@ -220,8 +220,77 @@ pub struct Camera {
     pub far: f32,
 }
 
-/// One directional light plus flat ambient.
+/// The kind of an additional (per-pixel, ForwardAdd) light.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LightKind {
+    /// Point light.
+    Point,
+    /// Spot light with its full cone angle in degrees.
+    Spot {
+        /// `Light.spotAngle`.
+        angle: f32,
+    },
+}
+
+/// An additional light drawn per pixel by `ForwardAdd` passes.
 #[derive(Debug, Clone, Copy)]
+pub struct PixelLight {
+    /// Point or spot.
+    pub kind: LightKind,
+    /// World position.
+    pub position: [f32; 3],
+    /// Rotation (spot lights shine along +Z).
+    pub rotation: [f32; 4],
+    /// Linear color × intensity.
+    pub color: [f32; 3],
+    /// `Light.range`.
+    pub range: f32,
+}
+
+/// Unity's per-object pixel light limit (Quality setting "Pixel Light Count" 4) less the main light.
+pub const MAX_PIXEL_LIGHTS: usize = 4;
+
+impl PixelLight {
+    /// `unity_WorldToLight`: maps world space to the light's attenuation space, where
+    /// `dot(p, p)` is (distance / range)² and, for spots, `p.xy / p.w + 0.5` is the cookie UV.
+    pub fn world_to_light(&self) -> Mat4 {
+        let local = math::inverse(&math::trs(self.position, self.rotation, [self.range; 3]));
+        match self.kind {
+            LightKind::Point => local,
+            LightKind::Spot { angle } => {
+                // [uncertain] Unity builds this from a perspective matrix; this matches the
+                // cookie footprint (UV edge at the cone edge) and the range falloff along +Z.
+                let cot = 1.0 / (angle.to_radians() * 0.5).tan();
+                let mut m = local;
+                for k in 0..4 {
+                    m[0][k] *= 0.5 * cot;
+                    m[1][k] *= 0.5 * cot;
+                    m[3][k] = local[2][k];
+                }
+                m
+            }
+        }
+    }
+
+    /// Uniforms a `ForwardAdd` draw uses for this light.
+    pub fn values(&self) -> HashMap<&'static str, Val> {
+        let mut m = HashMap::new();
+        let p = self.position;
+        m.insert("_WorldSpaceLightPos0", Val::V(vec![p[0], p[1], p[2], 1.0]));
+        let c = self.color;
+        m.insert("_LightColor0", Val::V(vec![c[0], c[1], c[2], 1.0]));
+        m.insert("unity_WorldToLight", Val::M(self.world_to_light()));
+        m.insert("_LightMatrix0", Val::M(self.world_to_light()));
+        m.insert(
+            "_LightPositionRange",
+            Val::V(vec![p[0], p[1], p[2], 1.0 / self.range]),
+        );
+        m
+    }
+}
+
+/// One directional light plus flat ambient and optional per-pixel lights.
+#[derive(Debug, Clone)]
 pub struct Lighting {
     /// Light rotation; it shines along its +Z.
     pub rotation: [f32; 4],
@@ -229,6 +298,8 @@ pub struct Lighting {
     pub color: [f32; 3],
     /// Flat ambient (linear), fed through L0 spherical harmonics.
     pub ambient: [f32; 3],
+    /// Additional per-pixel lights (at most [`MAX_PIXEL_LIGHTS`] are drawn).
+    pub lights: Vec<PixelLight>,
 }
 
 impl Default for Lighting {
@@ -239,6 +310,7 @@ impl Default for Lighting {
             rotation: euler_deg([50.0, -30.0, 0.0]),
             color: [1.0, 0.9568627, 0.8392157].map(srgb_to_linear),
             ambient: [0.25, 0.25, 0.27],
+            lights: Vec::new(),
         }
     }
 }

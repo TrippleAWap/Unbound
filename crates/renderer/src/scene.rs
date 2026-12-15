@@ -25,7 +25,7 @@ use crate::gpu::{Gpu, SamplerKey};
 use crate::math::{self, Mat4};
 use crate::pose;
 use crate::shaders::{ShaderCompiler, ShaderSource, passes};
-use crate::uniforms::{self, Camera, Lighting, MaterialValues, Val};
+use crate::uniforms::{self, Camera, LightKind, Lighting, MaterialValues, Val};
 
 /// What Unity draws for a material whose shader is missing or broken.
 const ERROR_SHADER: &str = r#"Shader "Hidden/InternalErrorShader" {
@@ -42,9 +42,38 @@ SubShader {
 }
 }"#;
 
-/// Light modes drawn by the forward path with one directional light.
+/// Light modes drawn by the forward path.
 fn drawn(mode: Option<&str>) -> bool {
-    matches!(mode, None | Some("ALWAYS" | "FORWARDBASE"))
+    matches!(mode, None | Some("ALWAYS" | "FORWARDBASE" | "FORWARDADD"))
+}
+
+/// The light kind a `ForwardAdd` variant was compiled for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum AddKind {
+    Point,
+    Spot,
+}
+
+impl AddKind {
+    fn keyword(self) -> &'static str {
+        match self {
+            AddKind::Point => "POINT",
+            AddKind::Spot => "SPOT",
+        }
+    }
+
+    fn of(global_keywords: &[String]) -> Option<AddKind> {
+        [AddKind::Point, AddKind::Spot]
+            .into_iter()
+            .find(|k| global_keywords.iter().any(|g| g == k.keyword()))
+    }
+
+    fn matches(self, l: &uniforms::PixelLight) -> bool {
+        matches!(
+            (self, l.kind),
+            (AddKind::Point, LightKind::Point) | (AddKind::Spot, LightKind::Spot { .. })
+        )
+    }
 }
 
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -60,6 +89,8 @@ pub struct SceneOptions {
     pub forward_base_keywords: Vec<String>,
     /// Parallel FXC compiles on a cold cache.
     pub compile_threads: usize,
+    /// Compile `ForwardAdd` passes (point and spot variants) for [`Lighting::lights`].
+    pub forward_add: bool,
 }
 
 impl Default for SceneOptions {
@@ -67,6 +98,7 @@ impl Default for SceneOptions {
         SceneOptions {
             forward_base_keywords: vec!["DIRECTIONAL".into(), "LIGHTPROBE_SH".into()],
             compile_threads: 3,
+            forward_add: true,
         }
     }
 }
@@ -86,6 +118,8 @@ struct PassGpu {
     cbuffers: Vec<ConstantBuffer>,
     textures: Vec<wgpu::TextureView>,
     stencil_ref: u32,
+    /// `ForwardAdd` passes: the light kind; drawn once per matching pixel light.
+    light: Option<AddKind>,
 }
 
 struct MaterialGpu {
@@ -117,6 +151,8 @@ struct DrawItem {
     submesh: usize,
     material: usize,
     pass: usize,
+    /// For `ForwardAdd` passes, the index into [`Lighting::lights`].
+    light: Option<usize>,
     buffers: Vec<wgpu::Buffer>,
     bind_group: wgpu::BindGroup,
 }
@@ -184,21 +220,27 @@ impl Scene {
                         m: Option<&MaterialAsset>|
          -> Vec<(usize, Vec<String>, Vec<String>)> {
             let sub = src.subshader().expect("checked");
-            passes(sub)
-                .into_iter()
-                .filter(|(_, _, mode)| drawn(mode.as_deref()))
-                .map(|(i, _, mode)| {
-                    let mk = m
-                        .map(|m| m.material.valid_keywords.clone())
-                        .unwrap_or_default();
-                    let gk = if mode.as_deref() == Some("FORWARDBASE") {
-                        opts.forward_base_keywords.clone()
-                    } else {
-                        Vec::new()
-                    };
-                    (i, mk, gk)
-                })
-                .collect()
+            let mk = m
+                .map(|m| m.material.valid_keywords.clone())
+                .unwrap_or_default();
+            let mut out = Vec::new();
+            for (i, _, mode) in passes(sub) {
+                match mode.as_deref() {
+                    Some("FORWARDBASE") => {
+                        out.push((i, mk.clone(), opts.forward_base_keywords.clone()))
+                    }
+                    Some("FORWARDADD") if opts.forward_add => {
+                        for k in [AddKind::Point, AddKind::Spot] {
+                            out.push((i, mk.clone(), vec![k.keyword().to_string()]));
+                        }
+                    }
+                    m if drawn(m) && m != Some("FORWARDADD") => {
+                        out.push((i, mk.clone(), Vec::new()))
+                    }
+                    _ => {}
+                }
+            }
+            out
         };
         let mut jobs: Vec<CompileJob> = Vec::new();
         for (guid, src, err) in &mat_src {
@@ -261,6 +303,7 @@ impl Scene {
             }
         }
         let mut defaults = Defaults::default();
+        let light_tex = LightTextures::new(gpu);
 
         // Materials.
         let mut materials = Vec::new();
@@ -321,6 +364,7 @@ impl Scene {
             };
             let mut failed = false;
             for (i, mk, gk) in jobs_for(src, Some(m)) {
+                let add = AddKind::of(&gk);
                 let key = (src.text.clone(), i, [mk, gk].concat());
                 let r = match results.get(&key) {
                     Some(Ok(v)) => build_pass(
@@ -328,6 +372,9 @@ impl Scene {
                         v,
                         &mg.values,
                         &|name, dim| {
+                            if let Some(t) = light_tex.get(add, name) {
+                                return Some(t);
+                            }
                             tex_of(name).filter(|t| match dim {
                                 wgpu::TextureViewDimension::D2 => !t.cube,
                                 wgpu::TextureViewDimension::Cube => t.cube,
@@ -336,7 +383,8 @@ impl Scene {
                         },
                         &mut defaults,
                         &src.shader,
-                    ),
+                    )
+                    .map(|p| PassGpu { light: add, ..p }),
                     Some(Err(e)) => Err(e.clone()),
                     None => Err("not compiled".into()),
                 };
@@ -412,7 +460,18 @@ impl Scene {
         {
             return;
         }
-        for (pi, p) in self.materials[mi].passes.iter().enumerate() {
+        let slots_of = |p: &PassGpu| -> Vec<Option<usize>> {
+            match p.light {
+                Some(_) => (0..uniforms::MAX_PIXEL_LIGHTS).map(Some).collect(),
+                None => vec![None],
+            }
+        };
+        for (pi, p, light) in self.materials[mi]
+            .passes
+            .iter()
+            .enumerate()
+            .flat_map(|(pi, p)| slots_of(p).into_iter().map(move |l| (pi, p, l)))
+        {
             let buffers: Vec<wgpu::Buffer> = p
                 .cbuffers
                 .iter()
@@ -454,6 +513,7 @@ impl Scene {
                 submesh,
                 material: mi,
                 pass: pi,
+                light,
                 buffers,
                 bind_group,
             });
@@ -563,7 +623,11 @@ impl Scene {
             .filter(|&i| {
                 let d = &self.draws[i];
                 let r = &self.renderers[d.renderer];
-                r.visible && r.slots[d.slot].is_some_and(|(_, m)| m == d.material)
+                let lit = match (d.light, self.materials[d.material].passes[d.pass].light) {
+                    (Some(k), Some(kind)) => light.lights.get(k).is_some_and(|l| kind.matches(l)),
+                    _ => true,
+                };
+                lit && r.visible && r.slots[d.slot].is_some_and(|(_, m)| m == d.material)
             })
             .collect();
         order.sort_by(|&a, &b| {
@@ -587,9 +651,14 @@ impl Scene {
             let r = &self.renderers[d.renderer];
             let m = &self.materials[d.material];
             let per_draw = uniforms::draw_values(&r.object_to_world);
+            let per_light = d
+                .light
+                .map(|k| light.lights[k].values())
+                .unwrap_or_default();
             let look = |name: &str| -> Option<Val> {
-                per_draw
+                per_light
                     .get(name)
+                    .or_else(|| per_draw.get(name))
                     .or_else(|| frame.get(name))
                     .cloned()
                     .or_else(|| {
@@ -801,6 +870,89 @@ fn upload_texture(gpu: &Gpu, t: &crate::assets::TextureData) -> GpuTexture {
         size: (base.width, base.height),
         sampler: SamplerKey::from_import(s.filter, s.wrap, s.aniso),
         cube,
+    }
+}
+
+/// Unity's built-in light textures for `ForwardAdd` passes.
+struct LightTextures {
+    /// `_LightTexture0` (point) / `_LightTextureB0` (spot): attenuation by (distance / range)².
+    atten: Arc<GpuTexture>,
+    /// `_LightTexture0` (spot): the default soft spot cookie, read from alpha.
+    cookie: Arc<GpuTexture>,
+}
+
+impl LightTextures {
+    fn new(gpu: &Gpu) -> Self {
+        // [uncertain] Unity's attenuation lookup: 1 / (1 + 25 d²), faded to 0 over the last
+        // 20% of the range so lights end at `range`.
+        let n = 1024u32;
+        let atten: Vec<u8> = (0..n)
+            .flat_map(|i| {
+                let d2 = (i as f32 + 0.5) / n as f32;
+                let fade = ((1.0 - d2) / (1.0 - 0.64)).clamp(0.0, 1.0);
+                let a = 1.0 / (1.0 + 25.0 * d2) * fade.min(1.0);
+                let b = (a * 255.0).round() as u8;
+                [b; 4]
+            })
+            .collect();
+        // [uncertain] Unity's default spot cookie: a radial soft disc reaching 0 at the UV edge.
+        let c = 64u32;
+        let cookie: Vec<u8> = (0..c * c)
+            .flat_map(|i| {
+                let (x, y) = ((i % c) as f32 + 0.5, (i / c) as f32 + 0.5);
+                let r = ((x / c as f32 - 0.5).hypot(y / c as f32 - 0.5) * 2.0).min(1.0);
+                let a = (1.0 - r * r).clamp(0.0, 1.0);
+                let b = (a * 255.0).round() as u8;
+                [b; 4]
+            })
+            .collect();
+        let clamp = SamplerKey::from_import(1, [1, 1], 1);
+        LightTextures {
+            atten: Arc::new(upload_rgba(gpu, (n, 1), &atten, clamp)),
+            cookie: Arc::new(upload_rgba(gpu, (c, c), &cookie, clamp)),
+        }
+    }
+
+    fn get(&self, kind: Option<AddKind>, name: &str) -> Option<Arc<GpuTexture>> {
+        match (kind?, name) {
+            (AddKind::Point, "_LightTexture0") | (AddKind::Spot, "_LightTextureB0") => {
+                Some(self.atten.clone())
+            }
+            (AddKind::Spot, "_LightTexture0") => Some(self.cookie.clone()),
+            _ => None,
+        }
+    }
+}
+
+/// A linear RGBA8 2D texture without mips.
+fn upload_rgba(gpu: &Gpu, (w, h): (u32, u32), data: &[u8], sampler: SamplerKey) -> GpuTexture {
+    use wgpu::util::DeviceExt;
+    let texture = gpu.device.create_texture_with_data(
+        &gpu.queue,
+        &wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        },
+        Default::default(),
+        data,
+    );
+    GpuTexture {
+        view: texture.create_view(&Default::default()),
+        _texture: texture,
+        size: (w, h),
+        sampler,
+        cube: false,
     }
 }
 
@@ -1160,6 +1312,7 @@ fn build_pass(
         cbuffers,
         textures: views,
         stencil_ref: st.get(&["stencilRef"]) as u32 & 0xff,
+        light: None,
     })
 }
 

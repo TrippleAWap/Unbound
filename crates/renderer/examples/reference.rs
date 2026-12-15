@@ -19,7 +19,8 @@ use renderer::assets::ShaderFiles;
 use renderer::gpu::Gpu;
 use renderer::scene::{Scene, SceneOptions};
 use renderer::shaders::ShaderCompiler;
-use renderer::uniforms::{Camera, Lighting, euler_deg};
+use renderer::uniforms::{Camera, LightKind, Lighting, PixelLight, euler_deg, srgb_to_linear};
+use serde_json::Value as Json;
 use shader_compiler::unity::Environment;
 
 const FOV: f32 = 30.0;
@@ -166,6 +167,7 @@ fn main() {
         0.0,
         front,
     );
+    let rest_front = px.clone();
     score("rest-front", front, px);
     let face = (512, 512);
     let px = scene.render(
@@ -176,6 +178,64 @@ fn main() {
         face,
     );
     score("rest-face", face, px);
+    // Additional pixel lights (lights.json from RefAvatar): score the shot and compare the
+    // light each adds over the rest shot (mean added sRGB value per channel, Unity vs ours).
+    let lights_json: Json = std::fs::read_to_string(unity.join("lights.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Json::Null);
+    let unity_rest = load_png(&unity.join("rest-front.png"));
+    for (name, key) in [("point-front", "point"), ("spot-front", "spot")] {
+        let l = &lights_json[key];
+        if l.is_null() {
+            continue;
+        }
+        let f = |v: &Json| v.as_f64().unwrap_or(0.0) as f32;
+        let arr = |k: &str| -> Vec<f32> {
+            l[k].as_array()
+                .map(|a| a.iter().map(f).collect())
+                .unwrap_or_default()
+        };
+        let (p, c, q) = (arr("position"), arr("color"), arr("rotation"));
+        let intensity = f(&l["intensity"]);
+        let kind = if key == "spot" {
+            LightKind::Spot {
+                angle: f(&l["angle"]),
+            }
+        } else {
+            LightKind::Point
+        };
+        let mut lighting = Lighting::default();
+        lighting.lights.push(PixelLight {
+            kind,
+            position: [p[0], p[1], p[2]],
+            rotation: if q.len() == 4 {
+                [q[0], q[1], q[2], q[3]]
+            } else {
+                [0.0, 0.0, 0.0, 1.0]
+            },
+            color: std::array::from_fn(|k| srgb_to_linear(c[k]) * intensity),
+            range: f(&l["range"]),
+        });
+        let px = scene.render(&gpu, &camera(center, dist), &lighting, 0.0, front);
+        let added = |base: &[u8], lit: &[u8]| -> [f64; 3] {
+            let mut sum = [0.0; 3];
+            for (b, l) in base.chunks(4).zip(lit.chunks(4)) {
+                for k in 0..3 {
+                    sum[k] += (l[k] as f64 - b[k] as f64).max(0.0);
+                }
+            }
+            sum.map(|v| v / (base.len() / 4) as f64)
+        };
+        let ours = added(&rest_front, &px);
+        if let (Some((_, _, ur)), Some((_, _, ul))) =
+            (&unity_rest, load_png(&unity.join(format!("{name}.png"))))
+        {
+            let theirs = added(ur, &ul);
+            println!("{name}: light added (mean sRGB) Unity {theirs:.3?}, ours {ours:.3?}");
+        }
+        score(name, front, px);
+    }
     for (name, ci, t) in &shots {
         let mut s = rest.clone();
         animate::apply(&bindings, &clips[*ci], *t, &mut s);
