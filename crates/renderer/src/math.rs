@@ -174,6 +174,39 @@ pub fn gpu_projection(gl: &Mat4) -> Mat4 {
     m
 }
 
+/// Quaternion product `a * b` (`[x, y, z, w]`).
+pub fn qmul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let [ax, ay, az, aw] = a;
+    let [bx, by, bz, bw] = b;
+    [
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    ]
+}
+
+/// Conjugate (the inverse of a unit quaternion).
+pub fn qconj(q: [f32; 4]) -> [f32; 4] {
+    [-q[0], -q[1], -q[2], q[3]]
+}
+
+/// Normalized quaternion.
+pub fn qnorm(q: [f32; 4]) -> [f32; 4] {
+    let l = q.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if l > 1e-12 {
+        q.map(|x| x / l)
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
+/// Rotates a vector.
+pub fn qrotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let p = qmul(qmul(q, [v[0], v[1], v[2], 0.0]), qconj(q));
+    [p[0], p[1], p[2]]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,6 +224,15 @@ mod tests {
         let n = q.iter().map(|v| v * v).sum::<f32>().sqrt();
         let m = trs([1.0, 2.0, 3.0], q.map(|v| v / n), [2.0, 1.0, 0.5]);
         assert!(close(&mul(&m, &inverse(&m)), &IDENTITY));
+    }
+
+    #[test]
+    fn quaternion_rotation_matches_matrix() {
+        let q = qnorm([0.3, -0.2, 0.5, 0.8]);
+        let m = trs([0.0; 3], q, [1.0; 3]);
+        let v = [0.3, 1.0, -2.0];
+        let (a, b) = (qrotate(q, v), vector(&m, v));
+        assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5));
     }
 
     #[test]

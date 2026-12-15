@@ -1,12 +1,14 @@
-//! Applies generic AnimationClip curves to an avatar: GameObject toggles, renderer enables,
-//! blend shapes, material properties and transforms. Humanoid (muscle) curves are reported,
-//! not applied yet.
+//! Applies AnimationClip curves to an avatar: GameObject toggles, renderer enables, blend
+//! shapes, material properties, transforms, and humanoid muscles (through the Avatar asset's
+//! axes; see [`apply_humanoid`]).
 
 use std::collections::HashMap;
 
 use import::avatar::Avatar;
 use import::clip::Clip;
+use import::humanoid::{Axes, Humanoid, muscle_target};
 
+use crate::math::{qconj, qmul, qnorm, qrotate};
 use crate::pose::Pose;
 use crate::uniforms::euler_deg;
 
@@ -46,6 +48,19 @@ pub struct Bindings {
     renderer_by_node: HashMap<usize, usize>,
     /// Blend-shape channel names and name hashes per renderer.
     channels: Vec<Vec<(String, u32)>>,
+    parents: Vec<Option<usize>>,
+    rig: Option<Rig>,
+}
+
+/// A humanoid definition resolved to avatar nodes.
+struct Rig {
+    /// Node and axes per human bone ([`import::humanoid::BONE_NAMES`] order).
+    bones: Vec<Option<(usize, Option<Axes>)>>,
+    /// Nearest human ancestor per human bone.
+    human_parent: Vec<Option<usize>>,
+    scale: f32,
+    root_t: [f32; 3],
+    root_q: [f32; 4],
 }
 
 impl Bindings {
@@ -90,7 +105,51 @@ impl Bindings {
             node_by_path,
             renderer_by_node,
             channels,
+            parents: av.nodes.iter().map(|n| n.parent).collect(),
+            rig: None,
         }
+    }
+
+    /// Adds the humanoid definition so muscle curves can be applied. Returns the human bone
+    /// names whose transforms were not found.
+    pub fn set_humanoid(&mut self, av: &Avatar, h: &Humanoid) -> Vec<String> {
+        let mut missing = Vec::new();
+        let bones: Vec<Option<(usize, Option<Axes>)>> = h
+            .bones
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let b = b.as_ref()?;
+                match self.node_by_path.get(&b.path) {
+                    Some(&n) => Some((n, b.axes)),
+                    None => {
+                        missing.push(import::humanoid::BONE_NAMES[i].to_string());
+                        None
+                    }
+                }
+            })
+            .collect();
+        let human_parent = bones
+            .iter()
+            .map(|b| {
+                let (mut n, _) = (*b)?;
+                while let Some(p) = av.nodes[n].parent {
+                    if let Some(j) = bones.iter().position(|x| x.is_some_and(|x| x.0 == p)) {
+                        return Some(j);
+                    }
+                    n = p;
+                }
+                None
+            })
+            .collect();
+        self.rig = Some(Rig {
+            bones,
+            human_parent,
+            scale: h.scale,
+            root_t: h.root_t,
+            root_q: h.root_q,
+        });
+        missing
     }
 }
 
@@ -113,7 +172,6 @@ pub fn apply(b: &Bindings, clip: &Clip, t: f32, state: &mut AnimState) -> ApplyR
     let mut rep = ApplyReport::default();
     for (bind, curve) in &clip.floats {
         if bind.class_id == 95 {
-            rep.humanoid += 1;
             continue;
         }
         if !matches!(bind.class_id, 1 | 4 | 137) {
@@ -216,7 +274,150 @@ pub fn apply(b: &Bindings, clip: &Clip, t: f32, state: &mut AnimState) -> ApplyR
             state.pose.scale[n] = c.eval(t);
         }
     }
+    if let Some(rig) = &b.rig {
+        rep.humanoid = apply_humanoid(av_parents(b), rig, clip, t, &mut state.pose);
+    }
     rep
+}
+
+fn av_parents(b: &Bindings) -> &[Option<usize>] {
+    &b.parents
+}
+
+/// World rotation of a node from local rotations (scale ignored).
+fn world_rot(parents: &[Option<usize>], pose: &Pose, mut n: usize) -> [f32; 4] {
+    let mut q = pose.rotation[n];
+    while let Some(p) = parents[n] {
+        q = qmul(pose.rotation[p], q);
+        n = p;
+    }
+    q
+}
+
+/// World position of a node (scale included, through the full matrices).
+fn world_pos(parents: &[Option<usize>], pose: &Pose, n: usize) -> [f32; 3] {
+    let mut chain = vec![n];
+    let mut c = n;
+    while let Some(p) = parents[c] {
+        chain.push(p);
+        c = p;
+    }
+    let mut m = crate::math::IDENTITY;
+    for &i in chain.iter().rev() {
+        m = crate::math::mul(
+            &m,
+            &crate::math::trs(pose.position[i], pose.rotation[i], pose.scale[i]),
+        );
+    }
+    [m[0][3], m[1][3], m[2][3]]
+}
+
+/// Muscle space → local rotation, as Mecanim's axes define it: each muscle in −1…1 scales
+/// the axis limit, the resulting angles (x twist, y, z) become a swing-twist quaternion from
+/// their half-angle tangents, framed by the bone's pre- and post-rotation.
+/// [uncertain] reconstructed from the axes data's structure; not yet checked against Unity.
+pub fn muscle_rotation(a: &Axes, m: [f32; 3]) -> [f32; 4] {
+    let ang: [f32; 3] = std::array::from_fn(|k| {
+        let lim = if m[k] >= 0.0 { a.max[k] } else { -a.min[k] };
+        m[k] * lim * a.sgn[k]
+    });
+    let h = ang.map(|x| (0.5 * x).tan());
+    let q = qnorm([h[0], h[1] + h[0] * h[2], h[2] - h[0] * h[1], 1.0]);
+    qnorm(qmul(qmul(a.pre_q, q), qconj(a.post_q)))
+}
+
+/// Applies the clip's muscle and body (RootT/RootQ) curves. Returns the curves used.
+fn apply_humanoid(
+    parents: &[Option<usize>],
+    rig: &Rig,
+    clip: &Clip,
+    t: f32,
+    pose: &mut Pose,
+) -> usize {
+    let mut muscles = vec![[0.0f32; 3]; rig.bones.len()];
+    let mut root_t = [None; 3];
+    let mut root_q = [None; 4];
+    let mut used = 0;
+    for (bind, curve) in clip.floats.iter().filter(|(b, _)| b.class_id == 95) {
+        let v = curve.eval(t)[0];
+        let a = bind.attribute.as_str();
+        let comp = |s: &str| match s {
+            "x" => Some(0),
+            "y" => Some(1),
+            "z" => Some(2),
+            "w" => Some(3),
+            _ => None,
+        };
+        if let Some(c) = a.strip_prefix("RootT.").and_then(comp) {
+            root_t[c.min(2)] = Some(v);
+            used += 1;
+        } else if let Some(c) = a.strip_prefix("RootQ.").and_then(comp) {
+            root_q[c] = Some(v);
+            used += 1;
+        } else if let Some((bone, axis)) = muscle_target(a) {
+            muscles[bone][axis] = v;
+            used += 1;
+        }
+    }
+    if used == 0 {
+        return 0;
+    }
+    // Body: hips follow the body frame (RootT is in units of the avatar's human scale).
+    if let Some(Some((hips, _))) = rig.bones.first() {
+        let hips = *hips;
+        let q = root_q.map(|x| x.unwrap_or(0.0));
+        let body_q = if root_q.iter().all(Option::is_some) {
+            qnorm(q)
+        } else {
+            rig.root_q
+        };
+        let body_t = if root_t.iter().all(Option::is_some) {
+            root_t.map(|x| x.unwrap_or(0.0) * rig.scale)
+        } else {
+            rig.root_t
+        };
+        let delta = qmul(body_q, qconj(rig.root_q));
+        let rest_rot = world_rot(parents, pose, hips);
+        let rest_pos = world_pos(parents, pose, hips);
+        let rel: [f32; 3] = std::array::from_fn(|k| rest_pos[k] - rig.root_t[k]);
+        let off = qrotate(delta, rel);
+        let want_pos: [f32; 3] = std::array::from_fn(|k| body_t[k] + off[k]);
+        let want_rot = qmul(delta, rest_rot);
+        // Back to hips-local through its parent.
+        match parents[hips] {
+            Some(p) => {
+                let pr = world_rot(parents, pose, p);
+                let pp = world_pos(parents, pose, p);
+                pose.rotation[hips] = qnorm(qmul(qconj(pr), want_rot));
+                let d: [f32; 3] = std::array::from_fn(|k| want_pos[k] - pp[k]);
+                let local = qrotate(qconj(pr), d);
+                let s = pose.scale[p];
+                pose.position[hips] = std::array::from_fn(|k| local[k] / s[k].max(1e-6));
+            }
+            None => {
+                pose.rotation[hips] = want_rot;
+                pose.position[hips] = want_pos;
+            }
+        }
+    }
+    // Limbs, parents first (the bone order already is).
+    for (i, b) in rig.bones.iter().enumerate() {
+        let Some((node, Some(axes))) = b else {
+            continue;
+        };
+        let local_human = muscle_rotation(axes, muscles[i]);
+        let parent_world = match rig.human_parent[i].and_then(|j| rig.bones[j]) {
+            Some((pn, _)) => world_rot(parents, pose, pn),
+            None => [0.0, 0.0, 0.0, 1.0],
+        };
+        let want = qmul(parent_world, local_human);
+        let tp = match parents[*node] {
+            Some(p) => world_rot(parents, pose, p),
+            None => [0.0, 0.0, 0.0, 1.0],
+        };
+        pose.rotation[*node] = qnorm(qmul(qconj(tp), want));
+    }
+    used
 }
 
 /// A blend-shape channel by name, or by the CRC32 in an obfuscated name such as

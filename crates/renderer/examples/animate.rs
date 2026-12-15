@@ -18,7 +18,7 @@ use renderer::shaders::ShaderCompiler;
 use renderer::uniforms::{Camera, Lighting, euler_deg};
 use shader_compiler::unity::Environment;
 
-const FRAMES: usize = 5;
+const FRAMES: usize = 6;
 const FRAME: (u32, u32) = (320, 640);
 
 fn main() {
@@ -30,7 +30,17 @@ fn main() {
     };
     let mut project = Project::open_unitypackage(Path::new(pkg)).unwrap();
     let av = import::avatar::load(&mut project, prefab).unwrap();
-    let bindings = Bindings::new(&av);
+    let mut bindings = Bindings::new(&av);
+    if let Some(g) = &av.animator_avatar {
+        match import::humanoid::Humanoid::load(&mut project, g) {
+            Ok(h) => {
+                let mapped = h.bones.iter().filter(|b| b.is_some()).count();
+                let missing = bindings.set_humanoid(&av, &h);
+                println!("humanoid: {mapped} bones mapped, missing transforms {missing:?}");
+            }
+            Err(e) => println!("humanoid avatar: {e}"),
+        }
+    }
 
     let clip_guids: Vec<(String, String)> = project
         .assets
