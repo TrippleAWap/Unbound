@@ -1,1 +1,8 @@
-//! See PLAN.md.
+//! Imports avatars from Unity project files: `.unitypackage`s and their YAML assets
+//! (prefabs, materials, meshes, animations), into the same [`unity_assets::value::Value`]
+//! trees the bundle reader produces. See PLAN.md Phase 2.
+
+pub mod project;
+pub mod to_value;
+pub mod unitypackage;
+pub mod yaml;

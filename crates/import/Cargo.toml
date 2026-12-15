@@ -6,3 +6,6 @@ license.workspace = true
 publish = false
 
 [dependencies]
+flate2 = "1"
+unity-format = { path = "../unity-format" }
+builder = { path = "../builder" }
