@@ -122,16 +122,25 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   forced as at Ultra. Bone world matrices are bit-exact with Unity's. Geometry and
   tessellation passes are skipped (no such stages in passthrough). Animation: generic
   curves, humanoid muscles, foot IK and animator controllers, checked against Unity's
-  HumanPoseHandler. Clips with `m_UseHighQualityCurve: 0` play as Unity's dense curves
-  (sampled at `m_SampleRate`, linear between samples). Curve segments are Unity's
+  HumanPoseHandler. Clips compile as the editor's `GenerateMuscleClip` compiles them (read
+  from the 2022.3.22f1 editor with its shipped `unity_x64.pdb`): curves with weighted keys
+  become `ConvertToHermiteCurve` (frames strictly between `trunc(t·rate + 0.5)` of the keys,
+  joined by secants, stepped tangents kept; no weighted segment gives an empty curve, which
+  is dropped), then each curve is stored constant / dense (low quality only, by Unity's
+  size and spacing test) / streamed on its own, dense ones on one grid over the clip's
+  range (`GetRange`: all curves, PPtr keys + 1/rate, events). Playback time maps through
+  the playable's `ToFloatRoundUp(t / length)` and `ComputeClipTime`. The editor's float →
+  Vector3/Quaternion `CombineCurve` (which splits curves at each other's keys) is already
+  applied in saved `.anim` YAML. Against the runtime on the clip-weighted fixtures
+  (`crates/import/tests/clip_compile.rs`): positions, scales and constants bit-exact,
+  quaternions within 2 ULP of the Transform's (its normalization not found yet).
+  Curve segments are Unity's
   `CalculateCacheData` cubic in Horner form (what `AnimationCurve.Evaluate`, the streamed
   clip builder and the dense sampler share): bit-exact with the editor's
   `AnimationCurve.Evaluate` on all 2064 fixture samples, and dense playback exact.
   Weighted tangents evaluate through Unity's `BezierInterpolate`/`BezierExtractU` (Cardano
-  via the CRT's logf/exp/atan2f/cosf; editor values exact but for 1-ULP libm misses), and
-  clips play them as the editor compiles them: weighted segments sampled at frames (and
-  the clip's other key times) and joined linearly, the clip kept streamed even at low
-  quality; runtime within 1e-5 on the `RefClipRules` clip-weighted fixtures. Muscles → rotations are Mecanim's
+  via the CRT's logf/exp/atan2f/cosf; editor values exact but for 1-ULP libm misses, which
+  the compiled clips sample around without showing at runtime). Muscles → rotations are Mecanim's
   `FromAxes`/`ToAxes` for every axes `m_Type` (0 tangents, 1 ZY-roll, 2 roll-ZY, 3 Euler),
   with its polynomial half-angle tangent and edge-case limit scaling. Measured in f64 (the
   old f32 metric bottomed out at 0.056°), every pose group matches Unity within 0.0004°,
@@ -150,8 +159,8 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   rest: 0.986 (front) / 0.999 (face); with Unity's own imported texels 0.994 / 0.999 and
   95% / 97% of avatar pixels bit-exact. Clip shots 0.56–0.80 (before the body frame fix): humanoid pose differences
   (≤ 1°, a few mm) move edges. Open for exact parity: Unity's skinning arithmetic (ULP-level
-  vertex differences), the streamed builder's re-basing of every curve at
-  the clip's shared key times (ULP-level), BC7/DXT encoding (bc7e/ISPC), Unity's own
+  vertex differences), the runtime's quaternion normalization (≤ 2 ULP), discrete
+  (int/bool) float bindings compile as Unity's integer curves (not modelled), BC7/DXT encoding (bc7e/ISPC), Unity's own
   screen-space shadow collector. Editor and MCP server not started.
 
 ### Phase 5: Avatar
