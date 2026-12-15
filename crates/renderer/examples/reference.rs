@@ -19,7 +19,9 @@ use renderer::assets::ShaderFiles;
 use renderer::gpu::Gpu;
 use renderer::scene::{Scene, SceneOptions};
 use renderer::shaders::ShaderCompiler;
-use renderer::uniforms::{Camera, LightKind, Lighting, PixelLight, euler_deg, srgb_to_linear};
+use renderer::uniforms::{
+    Camera, LightKind, Lighting, PixelLight, Shadows, euler_deg, srgb_to_linear,
+};
 use serde_json::Value as Json;
 use shader_compiler::unity::Environment;
 
@@ -235,6 +237,25 @@ fn main() {
             println!("{name}: light added (mean sRGB) Unity {theirs:.3?}, ours {ours:.3?}");
         }
         score(name, front, px);
+    }
+    // Directional light shadows (RefAvatar's quality: one cascade, soft, High resolution).
+    let sh = &lights_json["shadow"];
+    if !sh.is_null() {
+        let f = |k: &str, d: f32| sh[k].as_f64().map_or(d, |v| v as f32);
+        let lighting = Lighting {
+            shadows: Some(Shadows {
+                strength: f("strength", 1.0),
+                bias: f("bias", 0.05),
+                normal_bias: f("normal_bias", 0.4),
+                distance: f("distance", 20.0),
+                ..Shadows::default()
+            }),
+            ..Lighting::default()
+        };
+        let px = scene.render(&gpu, &camera(center, dist), &lighting, 0.0, front);
+        score("shadow-front", front, px);
+        let px = scene.render(&gpu, &camera(head, height * 0.35), &lighting, 0.0, face);
+        score("shadow-face", face, px);
     }
     for (name, ci, t) in &shots {
         let mut s = rest.clone();

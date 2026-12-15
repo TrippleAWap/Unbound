@@ -25,7 +25,9 @@ use crate::gpu::{Gpu, SamplerKey};
 use crate::math::{self, Mat4};
 use crate::pose;
 use crate::shaders::{ShaderCompiler, ShaderSource, passes};
-use crate::uniforms::{self, Camera, LightKind, Lighting, MaterialValues, Val};
+use crate::uniforms::{
+    self, Camera, LightKind, Lighting, MaterialValues, PixelLight, ShadowView, Val,
+};
 
 /// What Unity draws for a material whose shader is missing or broken.
 const ERROR_SHADER: &str = r#"Shader "Hidden/InternalErrorShader" {
@@ -45,6 +47,17 @@ SubShader {
 /// Light modes drawn by the forward path.
 fn drawn(mode: Option<&str>) -> bool {
     matches!(mode, None | Some("ALWAYS" | "FORWARDBASE" | "FORWARDADD"))
+}
+
+/// What a compiled pass variant is for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum JobKind {
+    /// Drawn in the forward pass (`ForwardBase`, `Always`, untagged).
+    Main,
+    /// `ForwardAdd`, once per matching pixel light.
+    Add(AddKind),
+    /// `ShadowCaster`: the light's shadow map and the camera depth prepass.
+    Caster,
 }
 
 /// The light kind a `ForwardAdd` variant was compiled for.
@@ -68,7 +81,7 @@ impl AddKind {
             .find(|k| global_keywords.iter().any(|g| g == k.keyword()))
     }
 
-    fn matches(self, l: &uniforms::PixelLight) -> bool {
+    fn matches(self, l: &PixelLight) -> bool {
         matches!(
             (self, l.kind),
             (AddKind::Point, LightKind::Point) | (AddKind::Spot, LightKind::Spot { .. })
@@ -91,6 +104,9 @@ pub struct SceneOptions {
     pub compile_threads: usize,
     /// Compile `ForwardAdd` passes (point and spot variants) for [`Lighting::lights`].
     pub forward_add: bool,
+    /// Compile `ShadowCaster` passes and ForwardBase `SHADOWS_SCREEN` variants for
+    /// [`Lighting::shadows`].
+    pub shadows: bool,
 }
 
 impl Default for SceneOptions {
@@ -99,6 +115,7 @@ impl Default for SceneOptions {
             forward_base_keywords: vec!["DIRECTIONAL".into(), "LIGHTPROBE_SH".into()],
             compile_threads: 3,
             forward_add: true,
+            shadows: true,
         }
     }
 }
@@ -120,6 +137,8 @@ struct PassGpu {
     stencil_ref: u32,
     /// `ForwardAdd` passes: the light kind; drawn once per matching pixel light.
     light: Option<AddKind>,
+    /// Shader names of `textures` (screen textures are rebound when the targets change).
+    texture_names: Vec<String>,
 }
 
 struct MaterialGpu {
@@ -127,6 +146,10 @@ struct MaterialGpu {
     values: MaterialValues,
     queue: i32,
     passes: Vec<PassGpu>,
+    /// `ShadowCaster` passes.
+    casters: Vec<PassGpu>,
+    /// GrabPasses: (index in `passes` they precede, texture name, grabbed per object).
+    grabs: Vec<(usize, String, bool)>,
 }
 
 struct RendererGpu {
@@ -162,6 +185,14 @@ struct Targets {
     color: wgpu::Texture,
     resolve: wgpu::Texture,
     depth: wgpu::Texture,
+    /// Single-sample camera depth from the `ShadowCaster` prepass.
+    depth1: wgpu::Texture,
+    /// Screen-space shadows, stored bottom-up like Unity's flipped render textures.
+    screen_shadow: wgpu::Texture,
+    /// GrabPass textures by name.
+    grabs: HashMap<String, wgpu::Texture>,
+    /// Views of screen textures by shader name (`_ShadowMapTexture`, grab names).
+    views: HashMap<String, wgpu::TextureView>,
 }
 
 /// An avatar ready to draw.
@@ -170,7 +201,11 @@ pub struct Scene {
     materials: Vec<MaterialGpu>,
     material_index: HashMap<String, usize>,
     draws: Vec<DrawItem>,
+    /// `ShadowCaster` draws: [into the light's map, into the camera depth].
+    casters: [Vec<DrawItem>; 2],
     targets: Option<Targets>,
+    grab_names: Vec<String>,
+    shadow: Option<ShadowGpu>,
     /// Problems found while building (missing shaders, unsupported features…).
     pub warnings: Vec<String>,
 }
@@ -218,24 +253,33 @@ impl Scene {
         }
         let jobs_for = |src: &ShaderSource,
                         m: Option<&MaterialAsset>|
-         -> Vec<(usize, Vec<String>, Vec<String>)> {
+         -> Vec<(usize, Vec<String>, Vec<String>, JobKind)> {
             let sub = src.subshader().expect("checked");
             let mk = m
                 .map(|m| m.material.valid_keywords.clone())
                 .unwrap_or_default();
+            // Unity only gives screen-space shadows to opaque queues.
+            let receives = opts.shadows && material_queue(sub, m) <= 2500;
             let mut out = Vec::new();
             for (i, _, mode) in passes(sub) {
                 match mode.as_deref() {
                     Some("FORWARDBASE") => {
-                        out.push((i, mk.clone(), opts.forward_base_keywords.clone()))
+                        let mut gk = opts.forward_base_keywords.clone();
+                        if receives {
+                            gk.push("SHADOWS_SCREEN".into());
+                        }
+                        out.push((i, mk.clone(), gk, JobKind::Main))
                     }
                     Some("FORWARDADD") if opts.forward_add => {
                         for k in [AddKind::Point, AddKind::Spot] {
-                            out.push((i, mk.clone(), vec![k.keyword().to_string()]));
+                            out.push((i, mk.clone(), vec![k.keyword().into()], JobKind::Add(k)));
                         }
                     }
+                    Some("SHADOWCASTER") if opts.shadows => {
+                        out.push((i, mk.clone(), vec!["SHADOWS_DEPTH".into()], JobKind::Caster))
+                    }
                     m if drawn(m) && m != Some("FORWARDADD") => {
-                        out.push((i, mk.clone(), Vec::new()))
+                        out.push((i, mk.clone(), Vec::new(), JobKind::Main))
                     }
                     _ => {}
                 }
@@ -245,14 +289,14 @@ impl Scene {
         let mut jobs: Vec<CompileJob> = Vec::new();
         for (guid, src, err) in &mat_src {
             let m = (!err).then(|| &av.materials[guid]);
-            for (i, mk, gk) in jobs_for(src, m) {
+            for (i, mk, gk, _) in jobs_for(src, m) {
                 let key = (src.text.clone(), i, [mk.clone(), gk.clone()].concat());
                 if !jobs.iter().any(|j| j.0 == key) {
                     jobs.push((key, src.clone(), i, mk, gk));
                 }
             }
         }
-        for (i, mk, gk) in jobs_for(&error_src, None) {
+        for (i, mk, gk, _) in jobs_for(&error_src, None) {
             jobs.push((
                 (error_src.text.clone(), i, [mk.clone(), gk.clone()].concat()),
                 error_src.clone(),
@@ -308,6 +352,7 @@ impl Scene {
         // Materials.
         let mut materials = Vec::new();
         let mut material_index: HashMap<String, usize> = HashMap::new();
+        let mut grab_names: Vec<String> = Vec::new();
         let error_material = |gpu: &Gpu, defaults: &mut Defaults, warnings: &mut Vec<String>| {
             let shader = &error_src.shader;
             let empty = MaterialAsset {
@@ -321,12 +366,18 @@ impl Scene {
                 values,
                 queue: 2000,
                 passes: Vec::new(),
+                casters: Vec::new(),
+                grabs: Vec::new(),
             };
-            for (i, mk, gk) in jobs_for(&error_src, None) {
+            for (i, mk, gk, kind) in jobs_for(&error_src, None) {
+                if kind != JobKind::Main {
+                    continue;
+                }
                 let key = (error_src.text.clone(), i, [mk, gk].concat());
                 match results.get(&key) {
                     Some(Ok(v)) => {
-                        match build_pass(gpu, v, &out.values, &|_, _| None, defaults, shader) {
+                        let none: TextureLookup = &|_, _| None;
+                        match build_pass(gpu, v, &out.values, none, defaults, shader, false) {
                             Ok(p) => out.passes.push(p),
                             Err(e) => warnings.push(format!("error shader: {e}")),
                         }
@@ -351,20 +402,21 @@ impl Scene {
             };
             let values = MaterialValues::new(&src.shader, m, &|p| tex_of(p).map(|t| t.size));
             let sub = src.subshader().expect("checked");
-            let queue = if m.material.custom_render_queue >= 0 {
-                m.material.custom_render_queue
-            } else {
-                queue_from_tags(&sub.tags)
-            };
+            let queue = material_queue(sub, Some(m));
             let mut mg = MaterialGpu {
                 name: m.material.name.clone(),
                 values,
                 queue,
                 passes: Vec::new(),
+                casters: Vec::new(),
+                grabs: Vec::new(),
             };
             let mut failed = false;
-            for (i, mk, gk) in jobs_for(src, Some(m)) {
+            // Subshader pass index of each entry in `mg.passes`, to place GrabPasses.
+            let mut pass_src: Vec<usize> = Vec::new();
+            for (i, mk, gk, kind) in jobs_for(src, Some(m)) {
                 let add = AddKind::of(&gk);
+                let caster = kind == JobKind::Caster;
                 let key = (src.text.clone(), i, [mk, gk].concat());
                 let r = match results.get(&key) {
                     Some(Ok(v)) => build_pass(
@@ -383,13 +435,22 @@ impl Scene {
                         },
                         &mut defaults,
                         &src.shader,
+                        caster,
                     )
                     .map(|p| PassGpu { light: add, ..p }),
                     Some(Err(e)) => Err(e.clone()),
                     None => Err("not compiled".into()),
                 };
                 match r {
-                    Ok(p) => mg.passes.push(p),
+                    Ok(p) if caster => mg.casters.push(p),
+                    Ok(p) => {
+                        mg.passes.push(p);
+                        pass_src.push(i);
+                    }
+                    // Without a caster the material just casts no shadow.
+                    Err(e) if caster => {
+                        warnings.push(format!("{} shadow caster {i}: {e}", m.material.name));
+                    }
                     // A stage wgpu can't run (geometry, tessellation) drops just that pass:
                     // the shader is valid in Unity, so the error shader would be further off.
                     Err(e) if e.contains("not supported yet") => {
@@ -399,6 +460,16 @@ impl Scene {
                         warnings.push(format!("{} pass {i}: {e}", m.material.name));
                         failed = true;
                     }
+                }
+            }
+            for (gi, p) in sub.passes.iter().enumerate() {
+                if let shaderlab::Pass::Grab { texture, .. } = p {
+                    let at = pass_src.iter().filter(|&&i| i < gi).count();
+                    let name = texture.clone().unwrap_or_else(|| "_GrabTexture".into());
+                    if !grab_names.contains(&name) {
+                        grab_names.push(name.clone());
+                    }
+                    mg.grabs.push((at, name, texture.is_none()));
                 }
             }
             if failed {
@@ -415,7 +486,10 @@ impl Scene {
             materials,
             material_index,
             draws: Vec::new(),
+            casters: [Vec::new(), Vec::new()],
             targets: None,
+            grab_names,
+            shadow: None,
             warnings,
         };
         for (ri, r) in av.renderers.iter().enumerate() {
@@ -460,18 +534,9 @@ impl Scene {
         {
             return;
         }
-        let slots_of = |p: &PassGpu| -> Vec<Option<usize>> {
-            match p.light {
-                Some(_) => (0..uniforms::MAX_PIXEL_LIGHTS).map(Some).collect(),
-                None => vec![None],
-            }
-        };
-        for (pi, p, light) in self.materials[mi]
-            .passes
-            .iter()
-            .enumerate()
-            .flat_map(|(pi, p)| slots_of(p).into_iter().map(move |l| (pi, p, l)))
-        {
+        let m = &self.materials[mi];
+        let targets = self.targets.as_ref();
+        let item = |pi: usize, p: &PassGpu, light: Option<usize>| -> DrawItem {
             let buffers: Vec<wgpu::Buffer> = p
                 .cbuffers
                 .iter()
@@ -484,30 +549,8 @@ impl Scene {
                     })
                 })
                 .collect();
-            let mut entries: Vec<wgpu::BindGroupEntry> = buffers
-                .iter()
-                .enumerate()
-                .map(|(i, b)| wgpu::BindGroupEntry {
-                    binding: i as u32,
-                    resource: b.as_entire_binding(),
-                })
-                .collect();
-            for (j, v) in p.textures.iter().enumerate() {
-                entries.push(wgpu::BindGroupEntry {
-                    binding: (buffers.len() + j) as u32,
-                    resource: wgpu::BindingResource::TextureView(v),
-                });
-            }
-            entries.push(wgpu::BindGroupEntry {
-                binding: (buffers.len() + p.textures.len()) as u32,
-                resource: wgpu::BindingResource::Sampler(&gpu.samplers.samplers[0]),
-            });
-            let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &p.bgl,
-                entries: &entries,
-            });
-            self.draws.push(DrawItem {
+            let bind_group = bind_group(gpu, p, &buffers, targets);
+            DrawItem {
                 renderer: gi,
                 slot,
                 submesh,
@@ -516,7 +559,22 @@ impl Scene {
                 light,
                 buffers,
                 bind_group,
-            });
+            }
+        };
+        for (pi, p) in m.passes.iter().enumerate() {
+            match p.light {
+                Some(_) => {
+                    for k in 0..uniforms::MAX_PIXEL_LIGHTS {
+                        self.draws.push(item(pi, p, Some(k)));
+                    }
+                }
+                None => self.draws.push(item(pi, p, None)),
+            }
+        }
+        for (pi, p) in m.casters.iter().enumerate() {
+            for list in &mut self.casters {
+                list.push(item(pi, p, None));
+            }
         }
     }
 
@@ -610,9 +668,27 @@ impl Scene {
     ) -> Vec<u8> {
         let (w, h) = size;
         if self.targets.as_ref().is_none_or(|t| t.size != size) {
-            self.targets = Some(make_targets(gpu, size));
+            self.targets = Some(make_targets(gpu, size, &self.grab_names));
+            // Screen textures changed: rebind them.
+            let targets = self.targets.as_ref();
+            for d in &mut self.draws {
+                let p = &self.materials[d.material].passes[d.pass];
+                if p.texture_names
+                    .iter()
+                    .any(|n| targets.is_some_and(|t| t.views.contains_key(n)))
+                {
+                    d.bind_group = bind_group(gpu, p, &d.buffers, targets);
+                }
+            }
         }
         let frame = uniforms::frame_values(camera, light, time, w, h);
+        let shadow_view = light
+            .shadows
+            .map(|s| ShadowView::new(camera, w as f32 / h as f32, light, &s));
+        let current = |d: &DrawItem| {
+            let r = &self.renderers[d.renderer];
+            r.visible && r.slots[d.slot].is_some_and(|(_, m)| m == d.material)
+        };
         // Unity's order: render queue, then (transparent queues) back to front.
         let cam = camera.position;
         let dist = |r: &RendererGpu| {
@@ -622,12 +698,11 @@ impl Scene {
         let mut order: Vec<usize> = (0..self.draws.len())
             .filter(|&i| {
                 let d = &self.draws[i];
-                let r = &self.renderers[d.renderer];
                 let lit = match (d.light, self.materials[d.material].passes[d.pass].light) {
                     (Some(k), Some(kind)) => light.lights.get(k).is_some_and(|l| kind.matches(l)),
                     _ => true,
                 };
-                lit && r.visible && r.slots[d.slot].is_some_and(|(_, m)| m == d.material)
+                lit && current(d)
             })
             .collect();
         order.sort_by(|&a, &b| {
@@ -646,8 +721,7 @@ impl Scene {
                 }
             })
         });
-        for &i in &order {
-            let d = &self.draws[i];
+        let write = |d: &DrawItem, p: &PassGpu, view: Option<&HashMap<&'static str, Val>>| {
             let r = &self.renderers[d.renderer];
             let m = &self.materials[d.material];
             let per_draw = uniforms::draw_values(&r.object_to_world);
@@ -658,6 +732,7 @@ impl Scene {
             let look = |name: &str| -> Option<Val> {
                 per_light
                     .get(name)
+                    .or_else(|| view.and_then(|v| v.get(name)))
                     .or_else(|| per_draw.get(name))
                     .or_else(|| frame.get(name))
                     .cloned()
@@ -668,37 +743,55 @@ impl Scene {
                     })
                     .or_else(|| m.values.values.get(name).map(|v| Val::V(v.clone())))
             };
-            for (cb, buf) in m.passes[d.pass].cbuffers.iter().zip(&d.buffers) {
+            for (cb, buf) in p.cbuffers.iter().zip(&d.buffers) {
                 gpu.queue.write_buffer(buf, 0, &uniforms::fill(cb, &look));
             }
+        };
+        for &i in &order {
+            let d = &self.draws[i];
+            write(d, &self.materials[d.material].passes[d.pass], None);
         }
-        let t = self.targets.as_ref().expect("made above");
-        let color_view = t.color.create_view(&Default::default());
-        let resolve_view = t.resolve.create_view(&Default::default());
-        let depth_view = t.depth.create_view(&Default::default());
+        // Casters: every current one into the light's map; opaque ones into the camera depth.
+        let casters: [Vec<usize>; 2] = std::array::from_fn(|v| {
+            (0..self.casters[v].len())
+                .filter(|&i| {
+                    let d = &self.casters[v][i];
+                    current(d) && (v == 0 || self.materials[d.material].queue <= 2500)
+                })
+                .collect()
+        });
+        if let Some(sv) = &shadow_view {
+            let light_values = sv.caster_values();
+            for (v, list) in casters.iter().enumerate() {
+                for &i in list {
+                    let d = &self.casters[v][i];
+                    let p = &self.materials[d.material].casters[d.pass];
+                    write(d, p, (v == 0).then_some(&light_values));
+                }
+            }
+        }
+
         let mut enc = gpu.device.create_command_encoder(&Default::default());
-        {
+        let draw = |pass: &mut wgpu::RenderPass, d: &DrawItem, p: &PassGpu| {
+            let r = &self.renderers[d.renderer];
+            let (first, count, base) = r.submeshes[d.submesh];
+            pass.set_pipeline(&p.pipeline);
+            pass.set_bind_group(0, &d.bind_group, &[]);
+            pass.set_vertex_buffer(0, r.dynamic.slice(..));
+            pass.set_vertex_buffer(1, r._static.slice(..));
+            pass.set_index_buffer(r.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_stencil_reference(p.stencil_ref);
+            pass.draw_indexed(first..first + count, base, 0..1);
+        };
+        let depth_pass = |enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, v: usize| {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("forward"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &color_view,
-                    depth_slice: None,
-                    resolve_target: Some(&resolve_view),
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.19,
-                            g: 0.30,
-                            b: 0.47,
-                            a: 0.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
+                label: Some("shadow casters"),
+                color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &depth_view,
+                    view,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(0.0),
-                        store: wgpu::StoreOp::Discard,
+                        store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(0),
@@ -707,18 +800,136 @@ impl Scene {
                 }),
                 ..Default::default()
             });
-            for &i in &order {
-                let d = &self.draws[i];
-                let r = &self.renderers[d.renderer];
-                let p = &self.materials[d.material].passes[d.pass];
-                let (first, count, base) = r.submeshes[d.submesh];
-                pass.set_pipeline(&p.pipeline);
-                pass.set_bind_group(0, &d.bind_group, &[]);
-                pass.set_vertex_buffer(0, r.dynamic.slice(..));
-                pass.set_vertex_buffer(1, r._static.slice(..));
-                pass.set_index_buffer(r.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.set_stencil_reference(p.stencil_ref);
-                pass.draw_indexed(first..first + count, base, 0..1);
+            for &i in &casters[v] {
+                let d = &self.casters[v][i];
+                draw(&mut pass, d, &self.materials[d.material].casters[d.pass]);
+            }
+        };
+        let t = self.targets.as_ref().expect("made above");
+        let shadow_target = t.screen_shadow.create_view(&Default::default());
+        if let (Some(sv), Some(s)) = (&shadow_view, light.shadows) {
+            if self
+                .shadow
+                .as_ref()
+                .is_none_or(|g| g.resolution != s.resolution)
+            {
+                self.shadow = Some(ShadowGpu::new(gpu, s.resolution));
+            }
+            let g = self.shadow.as_ref().expect("made above");
+            let map_view = g.map.create_view(&Default::default());
+            let depth1_view = t.depth1.create_view(&Default::default());
+            depth_pass(&mut enc, &map_view, 0);
+            depth_pass(&mut enc, &depth1_view, 1);
+            let inv_vp = match frame.get("unity_MatrixVP") {
+                Some(Val::M(m)) => math::inverse(m),
+                _ => math::IDENTITY,
+            };
+            g.collect(gpu, &mut enc, t, &shadow_target, &inv_vp, &sv.vp, &s);
+        } else {
+            // No shadows: fully lit.
+            enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("no shadows"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &shadow_target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+        }
+
+        let color_view = t.color.create_view(&Default::default());
+        let resolve_view = t.resolve.create_view(&Default::default());
+        let depth_view = t.depth.create_view(&Default::default());
+        // Forward passes, split where a GrabPass copies the frame so far.
+        let grab_at = |k: usize, grabbed: &[String]| -> Option<&str> {
+            let d = &self.draws[order[k]];
+            if d.light.is_some_and(|l| l > 0) {
+                return None;
+            }
+            self.materials[d.material]
+                .grabs
+                .iter()
+                .find(|(at, name, per_object)| {
+                    *at == d.pass && (*per_object || !grabbed.contains(name))
+                })
+                .map(|(_, name, _)| name.as_str())
+        };
+        let mut grabbed: Vec<String> = Vec::new();
+        let mut k = 0;
+        let mut first = true;
+        let mut grab_done = usize::MAX;
+        while first || k < order.len() {
+            {
+                let load = |clear| {
+                    if first {
+                        wgpu::LoadOp::Clear(clear)
+                    } else {
+                        wgpu::LoadOp::Load
+                    }
+                };
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("forward"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &color_view,
+                        depth_slice: None,
+                        resolve_target: Some(&resolve_view),
+                        ops: wgpu::Operations {
+                            load: if first {
+                                wgpu::LoadOp::Clear(wgpu::Color {
+                                    r: 0.19,
+                                    g: 0.30,
+                                    b: 0.47,
+                                    a: 0.0,
+                                })
+                            } else {
+                                wgpu::LoadOp::Load
+                            },
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: load(0.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: Some(wgpu::Operations {
+                            load: if first {
+                                wgpu::LoadOp::Clear(0)
+                            } else {
+                                wgpu::LoadOp::Load
+                            },
+                            store: wgpu::StoreOp::Store,
+                        }),
+                    }),
+                    ..Default::default()
+                });
+                first = false;
+                while k < order.len() {
+                    if grab_done != k && grab_at(k, &grabbed).is_some() {
+                        break;
+                    }
+                    let d = &self.draws[order[k]];
+                    draw(&mut pass, d, &self.materials[d.material].passes[d.pass]);
+                    k += 1;
+                }
+            }
+            if k < order.len() {
+                let name = grab_at(k, &grabbed)
+                    .expect("stopped for a grab")
+                    .to_string();
+                enc.copy_texture_to_texture(
+                    t.resolve.as_image_copy(),
+                    t.grabs[&name].as_image_copy(),
+                    t.resolve.size(),
+                );
+                grabbed.push(name);
+                grab_done = k;
             }
         }
         let row = (w * 4).div_ceil(256) * 256;
@@ -763,6 +974,14 @@ impl Scene {
     }
 }
 
+/// A material's render queue: its custom queue, else the subshader's `Queue` tag.
+fn material_queue(sub: &shaderlab::SubShader, m: Option<&MaterialAsset>) -> i32 {
+    match m {
+        Some(m) if m.material.custom_render_queue >= 0 => m.material.custom_render_queue,
+        _ => queue_from_tags(&sub.tags),
+    }
+}
+
 fn queue_from_tags(tags: &[(String, String)]) -> i32 {
     let Some((_, q)) = tags.iter().find(|(k, _)| k.eq_ignore_ascii_case("Queue")) else {
         return 2000;
@@ -782,7 +1001,7 @@ fn queue_from_tags(tags: &[(String, String)]) -> i32 {
     base + off
 }
 
-fn make_targets(gpu: &Gpu, (w, h): (u32, u32)) -> Targets {
+fn make_targets(gpu: &Gpu, (w, h): (u32, u32), grab_names: &[String]) -> Targets {
     let tex = |format, samples, usage| {
         gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
@@ -800,23 +1019,316 @@ fn make_targets(gpu: &Gpu, (w, h): (u32, u32)) -> Targets {
             texture_binding_view_dimension: None,
         })
     };
+    use wgpu::TextureUsages as U;
+    let screen_shadow = tex(
+        wgpu::TextureFormat::Rgba8Unorm,
+        1,
+        U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+    );
+    let grabs: HashMap<String, wgpu::Texture> = grab_names
+        .iter()
+        .map(|n| {
+            (
+                n.clone(),
+                tex(COLOR_FORMAT, 1, U::TEXTURE_BINDING | U::COPY_DST),
+            )
+        })
+        .collect();
+    let mut views: HashMap<String, wgpu::TextureView> = grabs
+        .iter()
+        .map(|(n, t)| (n.clone(), t.create_view(&Default::default())))
+        .collect();
+    views.insert(
+        "_ShadowMapTexture".into(),
+        screen_shadow.create_view(&Default::default()),
+    );
     Targets {
         size: (w, h),
-        color: tex(
-            COLOR_FORMAT,
-            SAMPLES,
-            wgpu::TextureUsages::RENDER_ATTACHMENT,
-        ),
-        resolve: tex(
-            COLOR_FORMAT,
-            1,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        ),
-        depth: tex(
-            DEPTH_FORMAT,
-            SAMPLES,
-            wgpu::TextureUsages::RENDER_ATTACHMENT,
-        ),
+        color: tex(COLOR_FORMAT, SAMPLES, U::RENDER_ATTACHMENT),
+        resolve: tex(COLOR_FORMAT, 1, U::RENDER_ATTACHMENT | U::COPY_SRC),
+        depth: tex(DEPTH_FORMAT, SAMPLES, U::RENDER_ATTACHMENT),
+        depth1: tex(DEPTH_FORMAT, 1, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING),
+        screen_shadow,
+        grabs,
+        views,
+    }
+}
+
+/// A draw's bind group: its constant buffers, its textures (screen textures from `targets`
+/// when they exist) and the placeholder sampler.
+fn bind_group(
+    gpu: &Gpu,
+    p: &PassGpu,
+    buffers: &[wgpu::Buffer],
+    targets: Option<&Targets>,
+) -> wgpu::BindGroup {
+    let mut entries: Vec<wgpu::BindGroupEntry> = buffers
+        .iter()
+        .enumerate()
+        .map(|(i, b)| wgpu::BindGroupEntry {
+            binding: i as u32,
+            resource: b.as_entire_binding(),
+        })
+        .collect();
+    for (j, (v, name)) in p.textures.iter().zip(&p.texture_names).enumerate() {
+        let v = targets.and_then(|t| t.views.get(name)).unwrap_or(v);
+        entries.push(wgpu::BindGroupEntry {
+            binding: (buffers.len() + j) as u32,
+            resource: wgpu::BindingResource::TextureView(v),
+        });
+    }
+    entries.push(wgpu::BindGroupEntry {
+        binding: (buffers.len() + p.textures.len()) as u32,
+        resource: wgpu::BindingResource::Sampler(&gpu.samplers.samplers[0]),
+    });
+    gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &p.bgl,
+        entries: &entries,
+    })
+}
+
+/// The directional light's shadow map and Unity's screen-space shadow collector (our own
+/// WGSL: Unity's collector shader is internal), which turns camera depth into the
+/// `_ShadowMapTexture` ForwardBase passes sample.
+struct ShadowGpu {
+    resolution: u32,
+    map: wgpu::Texture,
+    pipeline: wgpu::RenderPipeline,
+    bgl: wgpu::BindGroupLayout,
+    uniforms: wgpu::Buffer,
+    sampler: wgpu::Sampler,
+}
+
+const COLLECTOR_WGSL: &str = r#"
+struct U { inv_vp: mat4x4<f32>, light_vp: mat4x4<f32>, p: vec4<f32>, size: vec4<f32> };
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var depth_tex: texture_depth_2d;
+@group(0) @binding(2) var shadow_tex: texture_depth_2d;
+@group(0) @binding(3) var cmp: sampler_comparison;
+
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let xy = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(xy * 2.0 - 1.0, 0.0, 1.0);
+}
+
+// Matrices arrive row-major, so `v * M` applies them.
+@fragment fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    // Stored bottom-up: output row r holds screen row (height - 1 - r).
+    let sp = vec2<i32>(i32(pos.x), i32(u.size.y) - 1 - i32(pos.y));
+    let d = textureLoad(depth_tex, sp, 0);
+    if (d <= 0.0) {
+        return vec4<f32>(1.0);
+    }
+    let ndc = vec2<f32>(
+        (f32(sp.x) + 0.5) / u.size.x * 2.0 - 1.0,
+        1.0 - (f32(sp.y) + 0.5) / u.size.y * 2.0,
+    );
+    let w4 = vec4<f32>(ndc, d, 1.0) * u.inv_vp;
+    let l = vec4<f32>(w4.xyz / w4.w, 1.0) * u.light_vp;
+    let uv = vec2<f32>(l.x * 0.5 + 0.5, 0.5 - l.y * 0.5);
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || l.z <= 0.0 || l.z >= 1.0) {
+        return vec4<f32>(1.0);
+    }
+    var s = 0.0;
+    if (u.p.z > 0.5) {
+        // Soft: 4×4 bilinear compare taps, a 5×5 texel tent like Unity's PCF5x5.
+        for (var y = 0; y < 4; y++) {
+            for (var x = 0; x < 4; x++) {
+                let o = (vec2<f32>(f32(x), f32(y)) - 1.5) * u.p.y;
+                s += textureSampleCompareLevel(shadow_tex, cmp, uv + o, l.z);
+            }
+        }
+        s /= 16.0;
+    } else {
+        s = textureSampleCompareLevel(shadow_tex, cmp, uv, l.z);
+    }
+    let a = mix(1.0 - u.p.x, 1.0, s);
+    return vec4<f32>(a);
+}
+"#;
+
+impl ShadowGpu {
+    fn new(gpu: &Gpu, resolution: u32) -> Self {
+        let map = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("shadow map"),
+            size: wgpu::Extent3d {
+                width: resolution,
+                height: resolution,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let module = gpu
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("shadow collector"),
+                source: wgpu::ShaderSource::Wgsl(COLLECTOR_WGSL.into()),
+            });
+        let depth_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let bgl = gpu
+            .device
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("shadow collector"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    depth_entry(1),
+                    depth_entry(2),
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                        count: None,
+                    },
+                ],
+            });
+        let layout = gpu
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: &[Some(&bgl)],
+                immediate_size: 0,
+            });
+        let pipeline = gpu
+            .device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("shadow collector"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+        let uniforms = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shadow collector"),
+            size: 160,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // Reversed Z: a receiver is lit when it is at least as near the light as the caster.
+        let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("shadow compare"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::GreaterEqual),
+            ..Default::default()
+        });
+        ShadowGpu {
+            resolution,
+            map,
+            pipeline,
+            bgl,
+            uniforms,
+            sampler,
+        }
+    }
+
+    /// Renders screen-space shadows from the camera depth and the light's map.
+    #[allow(clippy::too_many_arguments)]
+    fn collect(
+        &self,
+        gpu: &Gpu,
+        enc: &mut wgpu::CommandEncoder,
+        t: &Targets,
+        out: &wgpu::TextureView,
+        inv_vp: &Mat4,
+        light_vp: &Mat4,
+        s: &uniforms::Shadows,
+    ) {
+        let mut data: Vec<f32> = Vec::with_capacity(40);
+        data.extend(inv_vp.iter().flatten());
+        data.extend(light_vp.iter().flatten());
+        data.extend([
+            s.strength,
+            1.0 / s.resolution as f32,
+            if s.soft { 1.0 } else { 0.0 },
+            0.0,
+        ]);
+        data.extend([t.size.0 as f32, t.size.1 as f32, 0.0, 0.0]);
+        let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
+        gpu.queue.write_buffer(&self.uniforms, 0, &bytes);
+        let depth_only = |tex: &wgpu::Texture| {
+            tex.create_view(&wgpu::TextureViewDescriptor {
+                aspect: wgpu::TextureAspect::DepthOnly,
+                ..Default::default()
+            })
+        };
+        let (camera_depth, map) = (depth_only(&t.depth1), depth_only(&self.map));
+        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniforms.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&camera_depth),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&map),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("shadow collector"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: out,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
     }
 }
 
@@ -1058,6 +1570,7 @@ fn build_pass(
     texture: TextureLookup<'_>,
     defaults: &mut Defaults,
     shader: &shaderlab::Shader,
+    caster: bool,
 ) -> Result<PassGpu, String> {
     let stages = [&v.vertex, &v.fragment];
     let mut cbuffers: Vec<ConstantBuffer> = Vec::new();
@@ -1122,6 +1635,8 @@ fn build_pass(
                 default_color(&p.default_texture)
             }
             _ if name.starts_with("unity_SpecCube") => [51, 51, 56, 255],
+            // Unshadowed until the frame's screen-space shadows are bound.
+            _ if name == "_ShadowMapTexture" => [255, 255, 255, 255],
             _ => [0, 0, 0, 0],
         };
         views.push(defaults.get(gpu, rgba, *dim));
@@ -1255,6 +1770,11 @@ fn build_pass(
     }
 
     let st = RenderState { json: &v.state, mv };
+    let color_target = [Some(wgpu::ColorTargetState {
+        format: COLOR_FORMAT,
+        blend: st.blend(),
+        write_mask: st.write_mask(),
+    })];
     let pipeline = gpu
         .device
         .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1281,11 +1801,8 @@ fn build_pass(
                 module: &ps_mod,
                 entry_point: Some("main"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: COLOR_FORMAT,
-                    blend: st.blend(),
-                    write_mask: st.write_mask(),
-                })],
+                // Casters write depth only; their color output is dropped.
+                targets: if caster { &[] } else { &color_target },
             }),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
@@ -1299,9 +1816,9 @@ fn build_pass(
             },
             depth_stencil: Some(st.depth_stencil()),
             multisample: wgpu::MultisampleState {
-                count: SAMPLES,
+                count: if caster { 1 } else { SAMPLES },
                 mask: !0,
-                alpha_to_coverage_enabled: st.get(&["alphaToMask"]) > 0.5,
+                alpha_to_coverage_enabled: !caster && st.get(&["alphaToMask"]) > 0.5,
             },
             multiview_mask: None,
             cache: None,
@@ -1313,6 +1830,7 @@ fn build_pass(
         textures: views,
         stencil_ref: st.get(&["stencilRef"]) as u32 & 0xff,
         light: None,
+        texture_names: tex_names.into_iter().map(|(n, _)| n).collect(),
     })
 }
 

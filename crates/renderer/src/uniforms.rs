@@ -289,6 +289,115 @@ impl PixelLight {
     }
 }
 
+/// Directional light shadows (Unity's screen-space shadows, one cascade, stable fit).
+#[derive(Debug, Clone, Copy)]
+pub struct Shadows {
+    /// `Light.shadowStrength`.
+    pub strength: f32,
+    /// `Light.shadowBias`.
+    pub bias: f32,
+    /// `Light.shadowNormalBias`.
+    pub normal_bias: f32,
+    /// `QualitySettings.shadowDistance`.
+    pub distance: f32,
+    /// Shadow map size in texels.
+    pub resolution: u32,
+    /// Soft shadows (PCF) rather than hard.
+    pub soft: bool,
+}
+
+impl Default for Shadows {
+    /// A new scene's directional light at the High quality level, distance 20.
+    fn default() -> Self {
+        Shadows {
+            strength: 1.0,
+            bias: 0.05,
+            normal_bias: 0.4,
+            distance: 20.0,
+            resolution: 2048,
+            soft: true,
+        }
+    }
+}
+
+/// The directional light's shadow camera for one frame.
+#[derive(Debug, Clone, Copy)]
+pub struct ShadowView {
+    /// World to light view (light looks along its +Z; right-handed view like `unity_MatrixV`).
+    pub view: Mat4,
+    /// Orthographic GPU projection (reversed Z).
+    pub proj: Mat4,
+    /// `proj · view`.
+    pub vp: Mat4,
+    /// `unity_LightShadowBias`.
+    pub bias: [f32; 4],
+}
+
+impl ShadowView {
+    /// Unity's stable fit for one cascade: a sphere around the camera frustum from the near
+    /// plane to the shadow distance, viewed orthographically from the light and snapped to
+    /// whole texels so the map doesn't swim.
+    pub fn new(cam: &Camera, aspect: f32, light: &Lighting, s: &Shadows) -> Self {
+        let (n, f) = (cam.near, s.distance.min(cam.far));
+        let ty = (cam.fov_y.to_radians() / 2.0).tan();
+        let k2 = ty * ty * (1.0 + aspect * aspect);
+        let z = ((f + n) * (1.0 + k2) / 2.0).min(f);
+        let r = ((f - z).powi(2) + f * f * k2).sqrt();
+        let cam_fwd = math::vector(
+            &math::trs([0.0; 3], cam.rotation, [1.0; 3]),
+            [0.0, 0.0, 1.0],
+        );
+        let center: [f32; 3] = std::array::from_fn(|i| cam.position[i] + cam_fwd[i] * z);
+        // Light space with the center snapped to texels.
+        let rot = math::trs([0.0; 3], light.rotation, [1.0; 3]);
+        let to_light = math::inverse(&rot);
+        let texel = 2.0 * r / s.resolution as f32;
+        let c = math::point(&to_light, center).map(|v| (v / texel).floor() * texel);
+        // [uncertain] Unity pulls the near plane back toward the light
+        // (`QualitySettings.shadowNearPlaneOffset`, 3) so casters outside the sphere still count.
+        let (zn, zf) = (c[2] - r - 3.0, c[2] + r);
+        let mut view = to_light;
+        for x in &mut view[2] {
+            *x = -*x;
+        }
+        // View space is right-handed (looks down −Z): z_view = −z_light.
+        let proj = [
+            [1.0 / r, 0.0, 0.0, -c[0] / r],
+            [0.0, 1.0 / r, 0.0, -c[1] / r],
+            // Reversed Z: z_light = zn → 1, zf → 0, from z_view = −z_light.
+            [0.0, 0.0, 1.0 / (zf - zn), zf / (zf - zn)],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let vp = math::mul(&proj, &view);
+        // [uncertain] Unity scales both biases by the texel size: depth bias in clip units of
+        // the light's depth range, normal bias in world units along the normal.
+        let bias = [
+            -s.bias * texel / (zf - zn),
+            1.0,
+            s.normal_bias * texel * std::f32::consts::SQRT_2,
+            0.0,
+        ];
+        ShadowView {
+            view,
+            proj,
+            vp,
+            bias,
+        }
+    }
+
+    /// Values a `ShadowCaster` draw into the light's map overrides.
+    pub fn caster_values(&self) -> HashMap<&'static str, Val> {
+        let mut m = HashMap::new();
+        m.insert("unity_MatrixV", Val::M(self.view));
+        m.insert("unity_MatrixInvV", Val::M(math::inverse(&self.view)));
+        m.insert("glstate_matrix_projection", Val::M(self.proj));
+        m.insert("unity_MatrixVP", Val::M(self.vp));
+        m.insert("unity_MatrixInvVP", Val::M(math::inverse(&self.vp)));
+        m.insert("unity_LightShadowBias", Val::V(self.bias.to_vec()));
+        m
+    }
+}
+
 /// One directional light plus flat ambient and optional per-pixel lights.
 #[derive(Debug, Clone)]
 pub struct Lighting {
@@ -300,6 +409,8 @@ pub struct Lighting {
     pub ambient: [f32; 3],
     /// Additional per-pixel lights (at most [`MAX_PIXEL_LIGHTS`] are drawn).
     pub lights: Vec<PixelLight>,
+    /// Directional light shadows; `None` = off.
+    pub shadows: Option<Shadows>,
 }
 
 impl Default for Lighting {
@@ -311,6 +422,7 @@ impl Default for Lighting {
             color: [1.0, 0.9568627, 0.8392157].map(srgb_to_linear),
             ambient: [0.25, 0.25, 0.27],
             lights: Vec::new(),
+            shadows: None,
         }
     }
 }
@@ -415,7 +527,10 @@ pub fn frame_values(
     m.insert("unity_SpecCube0_BoxMax", v(&[1e9, 1e9, 1e9, 0.0]));
     m.insert("unity_LightmapST", v(&[1.0, 1.0, 0.0, 0.0]));
     m.insert("unity_DynamicLightmapST", v(&[1.0, 1.0, 0.0, 0.0]));
-    m.insert("_LightShadowData", v(&[0.0, 0.0, 0.0, 0.0]));
+    let strength = light.shadows.map_or(1.0, |s| s.strength);
+    // x: 1 − strength; z, w: the distance fade (UnityComputeShadowFade), here never fading.
+    m.insert("_LightShadowData", v(&[1.0 - strength, 1.0, 0.0, 0.0]));
+    m.insert("unity_LightShadowBias", v(&[0.0, 0.0, 0.0, 0.0]));
     m.insert(
         "unity_ColorSpaceDielectricSpec",
         v(&[0.04, 0.04, 0.04, 1.0 - 0.04]),
