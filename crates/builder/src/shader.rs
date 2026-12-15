@@ -14,14 +14,14 @@ use std::path::PathBuf;
 use serde_json::{Value as Json, json};
 use shader_compiler::entries::{BlobBuilder, CompiledVariant, VariantParams};
 use shader_compiler::unity::{
-    BlockKind, Environment, Stage, VariantRequest, compile_variant, off_platform_keywords,
+    BlockKind, Environment, Program, Stage, VariantRequest, compile_variant, off_platform_keywords,
 };
 use shaderlab::{Arg, NormalPass, Pass, Property, PropertyKind, StateCommand, SubShader};
 use unity_assets::typehash::Md4;
 
 use crate::shader_keywords::{
-    KeywordTable, KwStage, STEREO_KEYWORDS, has_instancing, shadow_support, stage_variants,
-    variant_target,
+    KeywordTable, KwStage, STEREO_KEYWORDS, StageVariants, Variant, has_instancing, shadow_support,
+    stage_variants, variant_target,
 };
 
 /// Options for [`build_shader`].
@@ -469,6 +469,165 @@ fn hash128(bytes: &[u8]) -> [u8; 16] {
     h.finish()
 }
 
+/// What compiling a variant of a pass needs besides the variant.
+struct PassUnit<'a> {
+    opts: &'a ShaderOptions,
+    source: &'a str,
+    kind: BlockKind,
+    pass_target: u32,
+    pass_define: Option<&'a str>,
+    has_sets: bool,
+}
+
+impl PassUnit<'_> {
+    /// Compiles variant `v` of a stage the way Unity does.
+    fn compile(
+        &self,
+        stage: Stage,
+        entry: &str,
+        sv: &StageVariants,
+        v: &Variant,
+        table: &KeywordTable,
+    ) -> Result<Program, String> {
+        let target = variant_target(self.pass_target, &v.keywords);
+        let defines: Vec<String> = self
+            .pass_define
+            .map(String::from)
+            .into_iter()
+            .chain(v.keywords.iter().cloned())
+            .collect();
+        // Keywords the stage declares that are off here (stereo ones never listed), then the
+        // platform's off keywords.
+        let off: Vec<String> = sv
+            .mask
+            .iter()
+            .filter(|&&i| i >= STEREO_KEYWORDS.len() && !v.indices.contains(&i))
+            .map(|&i| table.names[i].clone())
+            .chain(off_platform_keywords(&self.opts.env).map(String::from))
+            .collect();
+        compile_variant(
+            &self.opts.env,
+            &VariantRequest {
+                source: self.source,
+                source_dir: self.opts.source_dir.clone(),
+                kind: self.kind,
+                stage,
+                entry,
+                target,
+                keywords: &defines,
+                off_keywords: self.has_sets.then_some(&off[..]),
+            },
+        )
+    }
+}
+
+/// The light mode of a pass (pass tags, then subshader tags), uppercased.
+fn light_mode(sub: &SubShader, pass: &NormalPass) -> Option<String> {
+    pass.tags
+        .iter()
+        .chain(&sub.tags)
+        .find(|(k, _)| k.eq_ignore_ascii_case("LightMode"))
+        .map(|(_, v)| v.to_ascii_uppercase())
+}
+
+/// One variant of a pass, compiled for running (the preview renderer).
+#[derive(Debug, Clone)]
+pub struct PassVariant {
+    /// Vertex program.
+    pub vertex: Program,
+    /// Fragment program.
+    pub fragment: Program,
+    /// Keywords of the chosen vertex and fragment variants.
+    pub keywords: [Vec<String>; 2],
+    /// `m_State` JSON (blend, depth, cull, stencil; `[_Prop]` arguments carry their name).
+    pub state: Json,
+    /// Light mode (`FORWARDBASE`, ...), uppercased.
+    pub light_mode: Option<String>,
+}
+
+/// Picks the variant Unity would run with `enabled` keywords on: among the variants whose
+/// keywords are all enabled, the one with the most. [uncertain] Unity's exact tie-breaking
+/// between equally good variants is not checked.
+fn select_variant<'v>(sv: &'v StageVariants, enabled: &[String]) -> Option<&'v Variant> {
+    sv.variants
+        .iter()
+        .filter(|v| v.keywords.iter().all(|k| enabled.contains(k)))
+        .max_by_key(|v| v.keywords.len())
+}
+
+/// Compiles the variant of `pass` that runs with `enabled` keywords (material and global),
+/// through the same path as [`build_shader`].
+pub fn compile_pass_variant(
+    shader: &shaderlab::Shader,
+    sub: &SubShader,
+    pass: &NormalPass,
+    opts: &ShaderOptions,
+    enabled: &[String],
+) -> Result<PassVariant, String> {
+    let program = pass
+        .program
+        .as_ref()
+        .ok_or("fixed-function passes not supported yet")?;
+    let source = shader.program_source(sub, pass).expect("program present");
+    let pragmas = shaderlab::pragmas::parse(&source);
+    if pragmas.surface.is_some() || pragmas.geometry.is_some() || pragmas.hull.is_some() {
+        return Err("surface/geometry/tessellation programs not supported yet".into());
+    }
+    let light_mode = light_mode(sub, pass);
+    let pass_define = light_mode.as_deref().and_then(|m| {
+        matches!(
+            m,
+            "FORWARDBASE"
+                | "FORWARDADD"
+                | "DEFERRED"
+                | "SHADOWCASTER"
+                | "META"
+                | "PREPASSBASE"
+                | "PREPASSFINAL"
+        )
+        .then(|| format!("UNITY_PASS_{m}"))
+    });
+    let unit = PassUnit {
+        opts,
+        source: &source,
+        kind: if program.hlsl {
+            BlockKind::Hlsl
+        } else {
+            BlockKind::Cg
+        },
+        pass_target: pragmas.target.unwrap_or(25),
+        pass_define: pass_define.as_deref(),
+        has_sets: !pragmas.keyword_sets.is_empty() || !pragmas.builtin_sets.is_empty(),
+    };
+    let mut table = KeywordTable::default();
+    let mut compiled = Vec::new();
+    for (stage, kw_stage, entry) in [
+        (Stage::Vertex, KwStage::Vertex, &pragmas.vertex),
+        (Stage::Fragment, KwStage::Fragment, &pragmas.fragment),
+    ] {
+        let entry = entry.as_deref().ok_or("no #pragma entry point")?;
+        let sv = stage_variants(&pragmas, kw_stage, &opts.material_keywords, &mut table)?;
+        let v = select_variant(&sv, enabled).ok_or("no variant matches the keywords")?;
+        compiled.push((
+            unit.compile(stage, entry, &sv, v, &table)?,
+            v.keywords.clone(),
+        ));
+    }
+    let mut state = default_state();
+    for c in sub.state.iter().chain(&pass.state) {
+        apply_state(&mut state, c)?;
+    }
+    let (fragment, fk) = compiled.pop().expect("two stages");
+    let (vertex, vk) = compiled.pop().expect("two stages");
+    Ok(PassVariant {
+        vertex,
+        fragment,
+        keywords: [vk, fk],
+        state,
+        light_mode,
+    })
+}
+
 /// Compiles one pass and returns its JSON.
 fn build_pass(
     shader: &shaderlab::Shader,
@@ -496,12 +655,7 @@ fn build_pass(
     };
     // Unity defines UNITY_PASS_<LIGHTMODE> for passes with a known LightMode (the surface
     // generator relies on it: Ref/Surface's DEFERRED pass skips reflection probes with it).
-    let light_mode = pass
-        .tags
-        .iter()
-        .chain(&sub.tags)
-        .find(|(k, _)| k.eq_ignore_ascii_case("LightMode"))
-        .map(|(_, v)| v.to_ascii_uppercase());
+    let light_mode = light_mode(sub, pass);
     let pass_define = light_mode.as_deref().and_then(|m| {
         matches!(
             m,
@@ -540,35 +694,18 @@ fn build_pass(
             .ok_or_else(|| format!("{key}: no #pragma entry point"))?;
         mask |= bit;
         let sv = stage_variants(&pragmas, kw_stage, &opts.material_keywords, table)?;
+        let unit = PassUnit {
+            opts,
+            source: &source,
+            kind,
+            pass_target,
+            pass_define: pass_define.as_deref(),
+            has_sets,
+        };
         let programs = sv
             .variants
             .iter()
-            .map(|v| {
-                let target = variant_target(pass_target, &v.keywords);
-                let defines: Vec<String> = pass_define.iter().chain(&v.keywords).cloned().collect();
-                // Keywords the stage declares that are off here (stereo ones never listed),
-                // then the platform's off keywords.
-                let off: Vec<String> = sv
-                    .mask
-                    .iter()
-                    .filter(|&&i| i >= STEREO_KEYWORDS.len() && !v.indices.contains(&i))
-                    .map(|&i| table.names[i].clone())
-                    .chain(off_platform_keywords(&opts.env).map(String::from))
-                    .collect();
-                compile_variant(
-                    &opts.env,
-                    &VariantRequest {
-                        source: &source,
-                        source_dir: opts.source_dir.clone(),
-                        kind,
-                        stage,
-                        entry,
-                        target,
-                        keywords: &defines,
-                        off_keywords: has_sets.then_some(&off[..]),
-                    },
-                )
-            })
+            .map(|v| unit.compile(stage, entry, &sv, v, table))
             .collect::<Result<Vec<_>, _>>()?;
         let blob_keywords: Vec<Vec<String>> =
             sv.variants.iter().map(|v| v.blob_keywords()).collect();
