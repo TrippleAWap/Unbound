@@ -1,0 +1,33 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Unbound icon check</title><style>
+body{margin:0;width:1200px;height:1200px;background:#16181c;color:#e6e8eb;font:13px/1.4 "Segoe UI",system-ui,sans-serif;padding:28px;box-sizing:border-box}
+h1{font-size:20px;margin:0 0 4px} p{margin:0 0 18px;color:#9aa1ac}
+.row{display:flex;gap:16px;align-items:end;padding:16px;border-radius:8px;margin-bottom:14px}
+.d{background:#1e2127}.l{background:#f3f4f6;color:#1d2026}.w{background:#ffffff}
+.c{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:11px;color:#9aa1ac}
+.px img{image-rendering:pixelated}
+.mk{display:flex;gap:28px;align-items:center}
+.tb{display:flex;align-items:center;gap:10px;height:40px;padding:0 12px;background:#1e2127;border-radius:6px;width:520px;font-weight:600}
+.tb small{font-weight:400;color:#9aa1ac}
+.task{display:flex;gap:6px;background:#202020;padding:6px 10px;border-radius:6px}
+.task div{width:40px;height:40px;border-radius:4px;display:flex;align-items:center;justify-content:center}
+.task .on{background:#2d2d2d}
+.ghost{width:24px;height:24px;border-radius:5px;background:#3a3a3a}
+</style></head><body>
+<h1>Unbound: final icon check</h1>
+<p>The exported PNGs at 1x (what Windows shows), the small sizes zoomed 4x with no smoothing, and the one-colour marks. Sizes 16 to 24 use the small master.</p>
+<div class="row d" id="r1"></div>
+<div class="row l" id="r2"></div>
+<div class="row d px" id="r3"></div>
+<div class="row d mk">
+  <img src="mark-white.svg" width="96"><img src="mark-accent.svg" width="96"><img src="mark-white.svg" width="32"><img src="mark-white.svg" width="16">
+  <div class="tb"><img src="mark-accent.svg" width="18">Unbound<small>Mellow v3 · saved</small></div>
+</div>
+<div class="row l mk">
+  <img src="mark-dark.svg" width="96"><img src="mark-dark.svg" width="32"><img src="mark-dark.svg" width="16">
+  <div class="task"><div><span class="ghost"></span></div><div class="on"><img src="png/unbound-24.png"></div><div><span class="ghost"></span></div><div><span class="ghost"></span></div></div>
+</div>
+<script>
+const S=[256,128,64,48,32,24,20,16];
+for (const id of ['r1','r2']) document.getElementById(id).innerHTML=S.map(n=>`<div class="c"><img src="png/unbound-${n}.png" width="${n}" height="${n}">${n}</div>`).join('');
+document.getElementById('r3').innerHTML=[32,24,20,16].map(n=>`<div class="c"><img src="png/unbound-${n}.png" width="${n*4}" height="${n*4}">${n} at 4x</div>`).join('');
+</script></body></html>

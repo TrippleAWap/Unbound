@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Identity concepts</title>
+<style>
+:root { --bg: #16181c; --bg2: #1e2127; --line: #2c3038; --fg: #e6e8eb; --mute: #9aa1ac; --accent: #4c8dff; }
+* { box-sizing: border-box; margin: 0; }
+html, body { width: 1200px; height: 470px; overflow: hidden; }
+body { background: var(--bg); color: var(--fg); font: 14px/1.4 "Segoe UI", system-ui, sans-serif; padding: 36px 40px; display: flex; flex-direction: column; gap: 26px; }
+.head { display: flex; align-items: baseline; gap: 18px; }
+.name { font: 600 44px/1 "Segoe UI Variable Display", "Segoe UI", sans-serif; letter-spacing: -.01em; }
+.tag { color: var(--mute); font-size: 16px; }
+.why { color: var(--mute); max-width: 1000px; margin-top: -14px; }
+.row { display: flex; gap: 22px; align-items: stretch; }
+.tile { width: 200px; height: 200px; border-radius: 44px; display: flex; align-items: center; justify-content: center; flex: none; }
+.tile svg { width: 120px; height: 120px; }
+.t-accent { background: var(--accent); color: #fff; }
+.t-dark { background: #0d0e10; color: #fff; outline: 1px solid var(--line); }
+.t-light { background: #f4f5f7; color: #111; }
+.rails { flex: 1; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.rail { flex: 1; border-radius: 10px; display: flex; align-items: center; gap: 26px; padding: 0 22px; }
+.rail.dark { background: #0d0e10; color: #fff; outline: 1px solid var(--line); }
+.rail.light { background: #f4f5f7; color: #111; }
+.rail small { margin-left: auto; font-size: 12px; opacity: .55; }
+.ctx { display: flex; gap: 22px; align-items: center; }
+.titlebar { flex: 1; height: 40px; border-radius: 8px 8px 0 0; background: #1e2127; border: 1px solid var(--line); border-bottom: none; display: flex; align-items: center; gap: 10px; padding-left: 12px; font-size: 13px; }
+.titlebar .t { font-weight: 600; }
+.titlebar .s { color: var(--mute); }
+.titlebar .grow { flex: 1; }
+.cap { display: flex; align-self: stretch; }
+.cap span { width: 46px; display: flex; align-items: center; justify-content: center; color: #b4bac4; }
+.task { width: 220px; height: 48px; border-radius: 6px; background: #202020; display: flex; align-items: center; justify-content: center; gap: 4px; flex: none; }
+.task div { width: 40px; height: 40px; border-radius: 4px; display: flex; align-items: center; justify-content: center; }
+.task div.on { background: #2d2d2d; position: relative; }
+.task div.on::after { content: ""; position: absolute; bottom: 2px; left: 15px; width: 10px; height: 3px; border-radius: 2px; background: #4cc2ff; }
+.ghost { width: 22px; height: 22px; border-radius: 4px; background: #3a3a3a; }
+</style>
+</head>
+<body>
+<script>
+const MARKS = {
+  base: { name: 'Avatar Editor', tag: 'current placeholder', why: 'The working name and mark from the mockups: a rounded square with a dot. Generic: it could be any app.',
+    svg: '<rect x="8" y="8" width="32" height="32" rx="9" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="24" cy="24" r="6" fill="currentColor"/>' },
+  plinth: { name: 'Plinth', tag: 'put your avatar on a pedestal', why: 'VRChat avatars are picked from pedestals; a plinth is what a figure stands on while you work on it. Mark: a figure on a two-step plinth.',
+    svg: '<circle cx="24" cy="10" r="5.5" fill="currentColor"/><path d="M16.5 18.5h15l-2.5 12h-10z" fill="currentColor"/><rect x="10" y="33" width="28" height="4.5" rx="1.2" fill="currentColor"/><rect x="14" y="39.5" width="20" height="5.5" rx="1.2" fill="currentColor"/>' },
+  marionette: { name: 'Marionette', tag: 'pull the strings', why: 'An avatar is a puppet you rig and drive with toggles and gestures. Mark: the control cross of a marionette with its strings.',
+    svg: '<g stroke="currentColor" stroke-width="3.6" stroke-linecap="round" fill="none"><path d="M9 11h30M24 4v16"/><path d="M12 11v19M36 11v19M24 20v6"/></g><circle cx="12" cy="33" r="3" fill="currentColor"/><circle cx="36" cy="33" r="3" fill="currentColor"/><circle cx="24" cy="31" r="4.5" fill="currentColor"/><path d="M18 44c0-5 2.7-7.5 6-7.5s6 2.5 6 7.5z" fill="currentColor"/>' },
+  seam: { name: 'Seam', tag: 'outfits that fit, no Unity in between', why: 'Clothing is stitched onto bases; the build is seamless from import to upload. Mark: a circle split by a stitched seam.',
+    svg: '<circle cx="24" cy="24" r="18" fill="none" stroke="currentColor" stroke-width="3.6"/><path d="M24 6v36" stroke="currentColor" stroke-width="3.6"/><g stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M19 13h10M18 21h12M18 29h12M19 37h10"/></g>' },
+  mirror: { name: 'Mirrorlight', tag: 'see it as others will', why: 'The VRChat mirror is where everyone checks their avatar; the preview renders it exactly as the game does. Mark: a tall mirror with a reflection streak.',
+    svg: '<rect x="12" y="3.5" width="24" height="41" rx="12" fill="none" stroke="currentColor" stroke-width="3.6"/><g stroke="currentColor" stroke-width="3.6" stroke-linecap="round"><path d="M19 21l8-8M19 30l11-11"/></g>' },
+  aviary: { name: 'Aviary', tag: 'a home for your avis', why: 'Players call avatars "avis"; an aviary is where you keep them. Mark: an arched cage, reading also as a doorway.',
+    svg: '<g fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round"><path d="M11 42V23a13 13 0 0 1 26 0v19"/><path d="M19.5 11.5V42M28.5 11.5V42"/><path d="M7 42h34"/></g><circle cx="24" cy="5.5" r="2.8" fill="currentColor"/>' },
+  rig: { name: 'Rigwright', tag: 'bones, physics, done right', why: 'A wright is a maker; rigging and PhysBones are the hard part of avatars. Mark: a three-joint bone chain bending like a tail.',
+    svg: '<g stroke="currentColor" stroke-width="4.5" stroke-linecap="round" fill="none"><path d="M11 38L21 24L36 15"/></g><circle cx="11" cy="38" r="6" fill="currentColor"/><circle cx="21" cy="24" r="5" fill="currentColor"/><circle cx="36" cy="15" r="4" fill="currentColor"/>' },
+  dressform: { name: 'Dressform', tag: 'fit anything to anyone', why: 'A tailor’s dress form: the body you fit clothes on. Mark: a dress form on its stand.',
+    svg: '<circle cx="24" cy="6.5" r="3" fill="currentColor"/><path d="M14.5 11h19c0 6.5-3.5 9.5-3.5 14.5 0 4 4 6 4 10.5h-20c0-4.5 4-6.5 4-10.5 0-5-3.5-8-3.5-14.5z" fill="currentColor"/><g stroke="currentColor" stroke-width="3.4" stroke-linecap="round"><path d="M24 36v8M16 44h16"/></g>' },
+  unbound: { name: 'Unbound', tag: 'avatars without Unity', why: 'The point of the project: build and upload with no Unity in the loop. Mark: a chain link with the next one broken off.',
+    svg: '<rect x="4" y="17" width="24" height="14" rx="7" fill="none" stroke="currentColor" stroke-width="4"/><path d="M31.5 15.5H37a7 7 0 0 1 0 14h-5.5" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" transform="rotate(-14 37 22)"/>' },
+  u1: { name: 'Unbound', tag: "Split ring", why: '', svg: "<path d=\"M37.77 23.4A15 15 0 1 1 25.6 11.23\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"4.5\" stroke-linecap=\"round\"/><path d=\"M33.13 6.9A15 15 0 0 1 42.1 15.87\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"4.5\" stroke-linecap=\"round\"/>" },
+  u2: { name: 'Unbound', tag: "Open U", why: '', svg: "<path d=\"M12 9V28a12 12 0 0 0 24 0V23\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"4.5\" stroke-linecap=\"round\"/><path d=\"M39 5V13\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"4.5\" stroke-linecap=\"round\"/>" },
+  u3: { name: 'Unbound', tag: "Out of the box", why: '', svg: "<circle cx=\"24\" cy=\"9\" r=\"5.5\" fill=\"currentColor\"/><path d=\"M15 33c0-9 4-14 9-14s9 5 9 14z\" fill=\"currentColor\"/><path d=\"M7 23V41h34V23\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"4\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>" },
+  u4: { name: 'Unbound', tag: "Cut strings", why: '', svg: "<circle cx=\"24\" cy=\"25\" r=\"5.5\" fill=\"currentColor\"/><path d=\"M15 45c0-8 4-12.5 9-12.5s9 4.5 9 12.5z\" fill=\"currentColor\"/><g stroke=\"currentColor\" stroke-width=\"3.6\" stroke-linecap=\"round\" fill=\"none\"><path d=\"M18.5 34L12.5 24M29.5 34l6-10\"/><path d=\"M12.5 3v8M35.5 3v8\"/></g>" },
+  u6: { name: 'Unbound', tag: "Broken corner", why: '', svg: "<path d=\"M30 8H14a6 6 0 0 0-6 6v20a6 6 0 0 0 6 6h20a6 6 0 0 0 6-6V18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"4.5\" stroke-linecap=\"round\"/><path d=\"M35 4h3a6 6 0 0 1 6 6v3\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"4.5\" stroke-linecap=\"round\"/>" },
+  u7: { name: 'Unbound', tag: "Portal step", why: '', svg: "<path d=\"M8 44V20a11 11 0 0 1 22 0v24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"4\" stroke-linecap=\"round\"/><circle cx=\"33\" cy=\"17\" r=\"5\" fill=\"currentColor\"/><path d=\"M24 44c0-11 4-17 9-17s9 6 9 17z\" fill=\"currentColor\"/>" },
+  u8: { name: 'Unbound', tag: "Rising from the U", why: '', svg: "<path d=\"M9 14V27a15 15 0 0 0 30 0V14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"5\" stroke-linecap=\"round\"/><circle cx=\"24\" cy=\"10\" r=\"5.5\" fill=\"currentColor\"/>" },
+};
+const k = new URLSearchParams(location.search).get('v') || 'base';
+const m = MARKS[k];
+const svg = (px) => `<svg width="${px}" height="${px}" viewBox="0 0 48 48" aria-hidden="true">${m.svg}</svg>`;
+const sizes = [64, 32, 24, 20, 16];
+document.body.innerHTML = `
+<div class="head"><div class="name">${m.name}</div><div class="tag">${m.tag}</div></div>
+<div class="why">${m.why}</div>
+<div class="row">
+  <div class="tile t-accent">${svg(120)}</div>
+  <div class="tile t-dark">${svg(120)}</div>
+  <div class="tile t-light">${svg(120)}</div>
+  <div class="rails">
+    <div class="rail dark">${sizes.map(svg).join('')}<small>64 · 32 · 24 · 20 · 16 px</small></div>
+    <div class="rail light">${sizes.map(svg).join('')}<small>one colour, light</small></div>
+  </div>
+</div>
+<div class="ctx">
+  <div class="titlebar"><span style="color:var(--accent);display:flex">${svg(18)}</span><span class="t">${m.name}</span><span class="s">Mellow v3 · saved</span><span class="grow"></span>
+    <div class="cap"><span><svg width="10" height="10" viewBox="0 0 10 10"><path d="M0 5h10" stroke="currentColor"/></svg></span><span><svg width="10" height="10" viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9" rx="1.5" fill="none" stroke="currentColor"/></svg></span><span><svg width="10" height="10" viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10" stroke="currentColor"/></svg></span></div></div>
+  <div class="task"><div><span class="ghost"></span></div><div class="on"><span style="width:24px;height:24px;border-radius:6px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center">${svg(18)}</span></div><div><span class="ghost"></span></div><div><span class="ghost"></span></div></div>
+</div>`;
+</script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+{
+  "title": "Avatar editor: name and icon, round 1",
+  "subtitle": "Eight name and mark directions against the current placeholder. Each panel: the app-icon tile, one-colour marks on dark and light, a 64 to 16 px size rail, and the name in the title bar and on a Windows taskbar button. Marks are drawn monochrome; colour comes from the app accent. Trademark clearance not yet checked for any name.",
+  "columns": 3,
+  "viewport": { "width": 1200, "height": 470, "scale": 2 },
+  "sheetWidth": 3200,
+  "sheetScale": 2,
+  "theme": "dark",
+  "items": [
+    { "label": "N0 Avatar Editor", "file": "app.html?v=base", "shot": "N0-base", "caption": "The current placeholder, as the baseline." },
+    { "label": "N1 Plinth", "file": "app.html?v=plinth", "shot": "N1-plinth", "caption": "A figure on a pedestal, after VRChat's avatar pedestals. Short, ownable name; the mark reads as a person at every size." },
+    { "label": "N2 Marionette", "file": "app.html?v=marionette", "shot": "N2-marionette", "caption": "The puppet's control cross: rigging and driving an avatar. Distinct silhouette; long name." },
+    { "label": "N3 Seam", "file": "app.html?v=seam", "shot": "N3-seam", "caption": "A stitched seam through a circle: outfits and a seamless pipeline. Simple, but it can read as a spine or ribcage, and the stitches blur below 20 px." },
+    { "label": "N4 Mirrorlight", "file": "app.html?v=mirror", "shot": "N4-mirror", "caption": "The VRChat mirror: you see your avatar exactly as others will. Warm name, very simple mark." },
+    { "label": "N5 Aviary", "file": "app.html?v=aviary", "shot": "N5-aviary", "caption": "Where you keep your avis. Community slang in the name; the cage mark could read as a building." },
+    { "label": "N6 Rigwright", "file": "app.html?v=rig", "shot": "N6-rig", "caption": "A bending bone chain: rigging and PhysBones, the hard part, done right." },
+    { "label": "N7 Dressform", "file": "app.html?v=dressform", "shot": "N7-dressform", "caption": "A tailor's dress form: fitting clothes to bodies. Strong silhouette, but at small sizes it can pass for a chess piece; says outfits more than avatars." },
+    { "label": "N8 Unbound", "file": "app.html?v=unbound", "shot": "N8-unbound", "caption": "A chain with one link broken off: avatars without Unity. Says the mission, not the craft. Weak mark: it reads as the hyperlink icon (an earlier opened ring read as refresh)." }
+  ]
+}

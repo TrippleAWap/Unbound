@@ -1,0 +1,19 @@
+{
+  "title": "Unbound: icon, round 2",
+  "subtitle": "The name is picked; these are icons for it. The first panel is round 1's broken chain, which reads as a hyperlink icon. The others try to say \"free of Unity\" without reading as refresh, link, power or logout. Each shows the app tile, one-colour forms and a 64 to 16 px size rail.",
+  "columns": 3,
+  "viewport": { "width": 1200, "height": 470, "scale": 2 },
+  "sheetWidth": 3200,
+  "sheetScale": 2,
+  "theme": "dark",
+  "items": [
+    { "label": "U0 Broken chain (round 1)", "file": "../app.html?v=unbound", "shot": "U0-chain", "caption": "The round 1 mark, as the baseline: reads as the hyperlink icon." },
+    { "label": "U1 Split ring", "file": "../app.html?v=u1", "shot": "U1-ring", "caption": "A ring with a piece pushed out of it. Abstract and clean; still a little close to a refresh arrow." },
+    { "label": "U2 Open U", "file": "../app.html?v=u2", "shot": "U2-u", "caption": "A U whose right arm has broken off: the initial, coming apart. Simple at 16 px; letter-based." },
+    { "label": "U3 Out of the box", "file": "../app.html?v=u3", "shot": "U3-box", "caption": "A figure rising out of an open box: your avatar, out of the toolbox it was stuck in." },
+    { "label": "U4 Cut strings", "file": "../app.html?v=u4", "shot": "U4-strings", "caption": "A figure with arms up and its strings cut: no strings attached. Most narrative; busiest at 16 px." },
+    { "label": "U6 Broken corner", "file": "../app.html?v=u6", "shot": "U6-corner", "caption": "A frame with its corner broken off: out of the frame. Clean, but says little about avatars." },
+    { "label": "U7 Portal step", "file": "../app.html?v=u7", "shot": "U7-portal", "caption": "A figure stepping out of a VRChat-style portal arch. Ties to VRChat; could be mistaken for an exit icon." },
+    { "label": "U8 Rising from the U", "file": "../app.html?v=u8", "shot": "U8-rise", "caption": "A figure's head rising out of a U: the initial and a person in one shape. Can read as a magnet." }
+  ]
+}
