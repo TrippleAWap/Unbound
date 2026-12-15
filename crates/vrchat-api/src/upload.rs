@@ -1,17 +1,21 @@
 //! Uploading an avatar asset bundle (`.vrca`) to VRChat's file API.
 //!
-//! The flow (confirmed against the community API reference; the S3 request headers are marked
-//! `[uncertain]` below and need a live capture to confirm):
+//! The flow, confirmed by reading the VRChat SDK's own source (`com.vrchat.base` 3.10.7,
+//! `VRCApi.cs` and `ApiFileHelper.cs`):
 //!
 //! 1. `POST /file` `{ name, mimeType, extension }` → a file object with an `id` (only when
 //!    creating a new file; an existing avatar already has one, parsed from its `assetUrl`).
 //! 2. `POST /file/{fileId}` `{ fileMd5, fileSizeInBytes, signatureMd5, signatureSizeInBytes }`
-//!    → a new version (`signature*` are required; `file*` are optional).
+//!    → a new version (`signature*` required; `file*` present for a full upload).
 //! 3. For `fileType` = `file`, then again for `signature`:
 //!    - `PUT /file/{fileId}/{versionId}/{fileType}/start` → `{ url }`, a presigned S3 URL.
-//!    - `PUT <url>` with the bytes (`Content-MD5: base64(md5)` — `[uncertain]`), returning an ETag.
-//!    - `PUT /file/{fileId}/{versionId}/{fileType}/finish` `{ etags, maxParts, nextPartNumber }`.
-//!      ETags are omitted for the `signature`.
+//!    - `PUT <url>` with the bytes. The SDK sets `Content-Type` to the file's mime and
+//!      `Content-MD5` to the raw MD5 bytes (serialized base64), and reads the `ETag` from the
+//!      response.
+//!    - `PUT /file/{fileId}/{versionId}/{fileType}/finish`. A single-part (simple) upload sends
+//!      no body; a multipart upload sends `{ etags: [...] }` (plus deprecated `maxParts` /
+//!      `nextPartNumber` = `"0"`). The SDK chooses simple vs multipart by size, so a small part
+//!      (the signature, usually) finishes with no etags and a large one (the bundle) with them.
 //! 4. Create or update the avatar record so its `assetUrl` points at the new file version. (Out
 //!    of scope here; the caller owns the avatar record.)
 //!
@@ -23,12 +27,12 @@
 use crate::digest::{base64, md5};
 use crate::signature::{self, Signature};
 
-/// `mimeType` for an avatar asset bundle in `POST /file` (the closest value in the API's enum;
-/// `[uncertain]` — not explicitly tied to `.vrca` in the reference).
+/// `mimeType` for an avatar asset bundle in `POST /file` (`GetMimeTypeFromExtension(".vrca")` in
+/// the SDK).
 pub const AVATAR_MIME: &str = "application/x-avatar";
 /// The bundle file extension.
 pub const VRCA_EXTENSION: &str = ".vrca";
-/// `Content-Type` guessed for the signature part (`[uncertain]`).
+/// `Content-Type` for the signature part (`.sig` in the SDK's mime map).
 pub const SIGNATURE_MIME: &str = "application/x-rsync-signature";
 
 /// What to upload against.
@@ -65,7 +69,7 @@ pub struct UploadPlan {
 pub fn plan(bundle: &[u8], target: &UploadTarget) -> UploadPlan {
     let file_md5_base64 = base64(&md5(bundle));
     let file_size = bundle.len();
-    let signature = signature::md4_signature(bundle);
+    let signature = signature::vrchat_signature(bundle);
     let signature_md5_base64 = base64(&md5(&signature.bytes));
     let signature_size = signature.size();
 
@@ -98,7 +102,9 @@ pub fn plan(bundle: &[u8], target: &UploadTarget) -> UploadPlan {
         note: "create a new version; response gives the version number".into(),
     });
 
-    for (kind, mime, send_etags) in [
+    // The bundle is large (multipart: finish carries ETags); the signature is small (simple:
+    // finish has no body). The SDK actually decides by size, but this is the usual split.
+    for (kind, mime, multipart) in [
         ("file", AVATAR_MIME, true),
         ("signature", SIGNATURE_MIME, false),
     ] {
@@ -113,18 +119,18 @@ pub fn plan(bundle: &[u8], target: &UploadTarget) -> UploadPlan {
             url: "<presigned S3 url from start>".into(),
             body: None,
             note: format!(
-                "PUT the {kind} bytes to S3; Content-MD5: base64(md5) [uncertain], \
-                 Content-Type: {mime} [uncertain]; response ETag feeds finish"
+                "PUT the {kind} bytes to S3; Content-Type: {mime}, \
+                 Content-MD5: base64(md5 of the bytes); response ETag feeds finish"
             ),
         });
         steps.push(PlannedRequest {
             method: "PUT",
             url: format!("/file/{file_id}/{{versionId}}/{kind}/finish"),
-            body: Some(if send_etags {
-                serde_json::json!({ "etags": ["<etag>"], "maxParts": "0", "nextPartNumber": "0" })
+            body: if multipart {
+                Some(serde_json::json!({ "etags": ["<etag>"] }))
             } else {
-                serde_json::json!({ "maxParts": "0", "nextPartNumber": "0" })
-            }),
+                None
+            },
             note: "complete the upload".into(),
         });
     }
@@ -158,10 +164,10 @@ mod tests {
         assert_eq!(p.file_md5_base64, base64(&md5(&bundle)));
         assert_eq!(p.signature_size, p.signature.bytes.len());
         assert_eq!(p.signature_md5_base64, base64(&md5(&p.signature.bytes)));
-        // The signature carries the MD4 header.
+        // The signature carries the BLAKE2 header, as the VRChat SDK writes.
         assert_eq!(
             &p.signature.bytes[0..4],
-            &signature::MD4_MAGIC.to_be_bytes()
+            &signature::BLAKE2_MAGIC.to_be_bytes()
         );
     }
 
@@ -200,14 +206,14 @@ mod tests {
     }
 
     #[test]
-    fn signature_finish_omits_etags() {
+    fn simple_signature_finish_has_no_body_multipart_file_finish_has_etags() {
         let p = plan(b"bundle", &target());
         let sig_finish = p
             .steps
             .iter()
             .find(|s| s.url.ends_with("/signature/finish"))
             .unwrap();
-        assert!(sig_finish.body.as_ref().unwrap().get("etags").is_none());
+        assert!(sig_finish.body.is_none());
         let file_finish = p
             .steps
             .iter()

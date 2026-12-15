@@ -6,34 +6,33 @@
 //! Big-endian. A 12-byte header, then one entry per fixed-size block of the file:
 //!
 //! ```text
-//! u32  magic            0x72730136 = RS_MD4_SIG_MAGIC (MD4 strong sums)
+//! u32  magic            0x72730137 = RS_BLAKE2_SIG_MAGIC (BLAKE2b strong sums)
 //! u32  block_len        bytes per block (2048)
-//! u32  strong_sum_len   strong-sum bytes kept per block (16 = full MD4)
+//! u32  strong_sum_len   strong-sum bytes kept per block (32 = full BLAKE2b-256)
 //! per block (the file split into block_len chunks; the last may be shorter):
 //!   u32            weak_sum     rolling checksum (Adler-like), big-endian
-//!   u8[strong_len] strong_sum   MD4 of the block, truncated to strong_sum_len
+//!   u8[strong_len] strong_sum   BLAKE2b-256 of the block, truncated to strong_sum_len
 //! ```
 //!
 //! The weak (rolling) sum uses librsync's `RS_CHAR_OFFSET` of 31:
 //! `s1 = Σ (byte_i + 31)`, `s2 = Σ s1ᵢ`, both mod 2¹⁶, and `weak = (s2 << 16) | s1`.
 //!
-//! ## [uncertain] Which strong sum VRChat expects
-//!
-//! Modern librsync defaults to BLAKE2 strong sums (magic `0x72730137`); older releases default to
-//! MD4 (`0x72730136`). The VRChat client embeds librsync (both `MD4` and `BLAKE2` appear in it),
-//! and which magic it writes is **not yet confirmed against a captured signature**. This module
-//! implements the MD4 variant; switching to BLAKE2 means only swapping [`strong_sum`] and the
-//! magic (the header and block framing are identical). Until a real upload is captured, treat the
-//! produced signature as structurally correct but not byte-verified against VRChat.
+//! These values are the defaults the VRChat SDK uses: it calls `librsync.net`'s
+//! `Librsync.ComputeSignature` with `MagicNumber.Blake2Signature`, `BlockLength = 2048`,
+//! `StrongSumLength = 32` (confirmed by reading the SDK's bundled source and `librsync.net.dll`,
+//! `com.vrchat.base` 3.10.7). An MD4 variant (`0x72730136`) also exists and is selectable via
+//! [`sign`], but VRChat does not use it.
 
-use crate::digest::md4;
+use crate::digest::{blake2b256, md4};
 
-/// `RS_MD4_SIG_MAGIC`: a signature whose strong sums are MD4.
-pub const MD4_MAGIC: u32 = 0x7273_0136;
-/// `RS_BLAKE2_SIG_MAGIC`: strong sums are BLAKE2b (not implemented here; see the module note).
+/// `RS_BLAKE2_SIG_MAGIC`: strong sums are BLAKE2b-256. This is what the VRChat SDK writes.
 pub const BLAKE2_MAGIC: u32 = 0x7273_0137;
+/// `RS_MD4_SIG_MAGIC`: strong sums are MD4 (not used by VRChat; kept for completeness).
+pub const MD4_MAGIC: u32 = 0x7273_0136;
 /// librsync's default block length.
 pub const BLOCK_LEN: u32 = 2048;
+/// Full BLAKE2b-256 strong-sum length, in bytes.
+pub const BLAKE2_STRONG_LEN: u32 = 32;
 /// Full MD4 strong-sum length, in bytes.
 pub const MD4_STRONG_LEN: u32 = 16;
 /// librsync's `RS_CHAR_OFFSET`, added to every byte in the rolling sum.
@@ -65,19 +64,24 @@ pub fn weak_sum(block: &[u8]) -> u32 {
     ((s2 & 0xffff) << 16) | (s1 & 0xffff)
 }
 
-/// The strong sum of one block: MD4, truncated to `len` bytes.
-pub fn strong_sum(block: &[u8], len: usize) -> Vec<u8> {
-    md4(block)[..len.min(16)].to_vec()
+/// The strong sum of one block for the given magic: BLAKE2b-256 or MD4, truncated to `len` bytes.
+pub fn strong_sum(block: &[u8], magic: u32, len: usize) -> Vec<u8> {
+    if magic == MD4_MAGIC {
+        md4(block)[..len.min(16)].to_vec()
+    } else {
+        blake2b256(block)[..len.min(32)].to_vec()
+    }
 }
 
-/// Computes the MD4 signature of `data` with librsync's default block length.
-pub fn md4_signature(data: &[u8]) -> Signature {
-    sign(data, MD4_MAGIC, BLOCK_LEN, MD4_STRONG_LEN)
+/// Computes the signature of `data` the way the VRChat SDK does: BLAKE2b, 2048-byte blocks.
+pub fn vrchat_signature(data: &[u8]) -> Signature {
+    sign(data, BLAKE2_MAGIC, BLOCK_LEN, BLAKE2_STRONG_LEN)
 }
 
 /// Computes a signature with explicit parameters.
 pub fn sign(data: &[u8], magic: u32, block_len: u32, strong_sum_len: u32) -> Signature {
-    let strong = strong_sum_len.min(16) as usize;
+    let cap = if magic == MD4_MAGIC { 16 } else { 32 };
+    let strong = (strong_sum_len as usize).min(cap);
     let block = block_len.max(1) as usize;
     let blocks = data.chunks(block);
     let mut bytes = Vec::with_capacity(12 + data.len().div_ceil(block) * (4 + strong));
@@ -86,7 +90,7 @@ pub fn sign(data: &[u8], magic: u32, block_len: u32, strong_sum_len: u32) -> Sig
     bytes.extend_from_slice(&strong_sum_len.to_be_bytes());
     for chunk in blocks {
         bytes.extend_from_slice(&weak_sum(chunk).to_be_bytes());
-        bytes.extend_from_slice(&strong_sum(chunk, strong));
+        bytes.extend_from_slice(&strong_sum(chunk, magic, strong));
     }
     Signature {
         bytes,
@@ -99,14 +103,14 @@ pub fn sign(data: &[u8], magic: u32, block_len: u32, strong_sum_len: u32) -> Sig
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::digest::hex;
+    use crate::digest::{blake2b256, hex};
 
     #[test]
-    fn header_is_md4_magic_block_and_strong_len() {
-        let sig = md4_signature(b"hello");
-        assert_eq!(&sig.bytes[0..4], &MD4_MAGIC.to_be_bytes());
+    fn header_is_blake2_magic_block_and_strong_len() {
+        let sig = vrchat_signature(b"hello");
+        assert_eq!(&sig.bytes[0..4], &BLAKE2_MAGIC.to_be_bytes());
         assert_eq!(&sig.bytes[4..8], &BLOCK_LEN.to_be_bytes());
-        assert_eq!(&sig.bytes[8..12], &MD4_STRONG_LEN.to_be_bytes());
+        assert_eq!(&sig.bytes[8..12], &BLAKE2_STRONG_LEN.to_be_bytes());
         assert_eq!(sig.size(), sig.bytes.len());
     }
 
@@ -114,18 +118,18 @@ mod tests {
     fn one_entry_per_block_with_short_last_block() {
         // 2048*2 + 10 bytes => 3 blocks (two full, one short).
         let data = vec![7u8; 2048 * 2 + 10];
-        let sig = md4_signature(&data);
-        let entry = 4 + MD4_STRONG_LEN as usize;
+        let sig = vrchat_signature(&data);
+        let entry = 4 + BLAKE2_STRONG_LEN as usize;
         assert_eq!(sig.bytes.len(), 12 + 3 * entry);
     }
 
     #[test]
-    fn block_entry_is_weak_then_md4_strong_sum() {
-        // Single short block: the entry's weak sum and strong sum are computed independently here.
+    fn block_entry_is_weak_then_blake2_strong_sum() {
+        // Single short block: the entry's weak and strong sums are computed independently here.
         let block = b"the quick brown fox";
-        let sig = md4_signature(block);
+        let sig = vrchat_signature(block);
         assert_eq!(&sig.bytes[12..16], &weak_sum(block).to_be_bytes());
-        assert_eq!(&sig.bytes[16..32], &md4(block));
+        assert_eq!(&sig.bytes[16..48], &blake2b256(block));
     }
 
     #[test]
@@ -142,14 +146,16 @@ mod tests {
 
     #[test]
     fn empty_input_is_header_only() {
-        let sig = md4_signature(b"");
+        let sig = vrchat_signature(b"");
         assert_eq!(sig.bytes.len(), 12);
     }
 
     #[test]
-    fn strong_sum_truncates() {
-        let s = strong_sum(b"abc", 8);
-        assert_eq!(s.len(), 8);
-        assert_eq!(hex(&s), &hex(&md4(b"abc"))[..16]);
+    fn strong_sum_blake2_and_md4_truncate() {
+        let b2 = strong_sum(b"abc", BLAKE2_MAGIC, 8);
+        assert_eq!(b2.len(), 8);
+        assert_eq!(hex(&b2), &hex(&blake2b256(b"abc"))[..16]);
+        let m4 = strong_sum(b"abc", MD4_MAGIC, 8);
+        assert_eq!(hex(&m4), &hex(&md4(b"abc"))[..16]);
     }
 }

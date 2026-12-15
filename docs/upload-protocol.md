@@ -6,8 +6,10 @@ avatar record (so its `assetUrl` points at the new file version) is the caller's
 
 Status: **login is implemented and verified live**; the upload flow below is implemented as a
 **dry-run planner only** (`crates/vrchat-api/src/upload.rs::plan`) that computes every value and
-lays out the request sequence without sending. No live upload has been performed. Items that a
-live capture still needs to confirm are marked `[uncertain]`.
+lays out the request sequence without sending. No live upload has been performed. The protocol
+and the signature format are confirmed from the **VRChat SDK's own source** (`com.vrchat.base`
+3.10.7: `Editor/.../API/VRCApi.cs`, `Runtime/.../Scripts/ApiFileHelper.cs`, and the bundled
+`Runtime/.../librsync/librsync.net.dll`), not guessed.
 
 ## 1. Authentication
 
@@ -41,22 +43,20 @@ For an avatar, upload the bundle as a file, then its rsync signature.
 1. `POST /file` `{ name, mimeType, extension }` → a File object with an `id` (`file_…`). Only when
    creating a **new** file; an existing avatar already has one (parse it from the avatar's
    `assetUrl`, `…/file/{fileId}/{version}/file`). `mimeType` is `application/x-avatar`
-   `[uncertain: closest value in the API enum, not explicitly tied to .vrca]`; `extension` is
-   `.vrca`.
+   (`GetMimeTypeFromExtension(".vrca")` in the SDK); `extension` is `.vrca`.
 2. `POST /file/{fileId}` `{ signatureMd5, signatureSizeInBytes, fileMd5, fileSizeInBytes }` → a
-   new version. `signature*` required, `file*` optional. All MD5s are **base64**, not hex (the
-   reference's `"…=="` examples; same encoding as the S3 `Content-MD5`).
+   new version. `signature*` required; `file*` present for a full (non-delta) upload. All MD5s are
+   **base64** of the raw digest bytes (`Convert.ToBase64String`), same as the S3 `Content-MD5`.
 3. For `fileType` = `file`, then `signature`:
    - `PUT /file/{fileId}/{versionId}/{fileType}/start` → `{ url }`, a presigned AWS S3 URL
-     (carries `AWSAccessKeyId`, `Expires`, `Signature`, `partNumber`, `uploadId`). `partNumber`
-     query param is deprecated; the first part starts by default.
-   - `PUT <url>` with the part bytes. `Content-MD5: base64(md5(bytes))` and
-     `Content-Type` = the file's mime (`application/x-avatar` / `application/x-rsync-signature`)
-     `[uncertain: the reference documents no S3 request headers]`. The response `ETag` feeds
-     finish.
-   - `PUT /file/{fileId}/{versionId}/{fileType}/finish`
-     `{ etags: [...], maxParts: "0", nextPartNumber: "0" }`. **Omit `etags` for the
-     `signature`.** `maxParts`/`nextPartNumber` are deprecated and always `"0"`.
+     (carries `AWSAccessKeyId`, `Expires`, `Signature`, `partNumber`, `uploadId`).
+   - `PUT <url>` with the part bytes. The SDK sets `Content-Type` to the file's mime
+     (`application/x-avatar` / `application/x-rsync-signature`) and `Content-MD5` to the raw MD5
+     bytes (HttpContent serializes it base64). It reads the `ETag` from the response.
+   - `PUT /file/{fileId}/{versionId}/{fileType}/finish`. A **simple** (single-part) upload sends
+     **no body**; a **multipart** upload sends `{ etags: [...] }`. The SDK picks simple vs
+     multipart by size, so the signature (small) finishes with no body and the bundle (large)
+     with ETags.
 4. Create or update the avatar record referencing the new file version. Out of scope here.
 
 `versionId` is an integer ≥ 1. `fileType` ∈ `file | signature | delta` (we use `file` and
@@ -64,36 +64,37 @@ For an avatar, upload the bundle as a file, then its rsync signature.
 
 ## 3. The rsync signature
 
-VRChat uploads a librsync signature of the bundle so later versions can be deltas. Format
-(`crates/vrchat-api/src/signature.rs`), big-endian:
+VRChat uploads a librsync signature of the bundle so later versions can be deltas. The SDK calls
+`librsync.net`'s `Librsync.ComputeSignature` with `MagicNumber.Blake2Signature`,
+`BlockLength = 2048`, `StrongSumLength = 32`. Format (`crates/vrchat-api/src/signature.rs`),
+big-endian:
 
 ```text
-u32  magic            0x72730136 = RS_MD4_SIG_MAGIC   [uncertain: may be BLAKE2 0x72730137]
+u32  magic            0x72730137 = RS_BLAKE2_SIG_MAGIC
 u32  block_len        2048
-u32  strong_sum_len   16 (full MD4)
+u32  strong_sum_len   32 (full BLAKE2b-256)
 per block (file split into block_len chunks; last may be shorter):
   u32            weak_sum     rolling checksum, big-endian
-  u8[strong_len] strong_sum   MD4(block)[..strong_len]
+  u8[strong_len] strong_sum   BLAKE2b-256(block)[..strong_len]
 ```
 
-Weak sum (librsync, `RS_CHAR_OFFSET` = 31): `s1 = Σ (byteᵢ + 31)`, `s2 = Σ s1ᵢ`, both mod 2¹⁶,
-`weak = (s2 << 16) | s1`.
+Weak sum (`librsync.net`'s `Rollsum`, `RS_CHAR_OFFSET` = 31): `s1 = Σ (byteᵢ + 31)`,
+`s2 = Σ s1ᵢ`, and `weak = (s2 << 16) | (s1 & 0xFFFF)` as a 32-bit value. Strong sum is unkeyed
+BLAKE2b with a 32-byte digest (`Blake2BConfig { OutputSizeInBytes = 32 }`).
 
-MD4 and the weak-sum recurrence are unit-tested (RFC 1320 vectors; a hand-computed rollsum). The
-strong-sum **algorithm choice** is the open question: modern librsync defaults to BLAKE2, older to
-MD4, and the VRChat client embeds both. Confirm against a captured signature; switching to BLAKE2
-is only a different `magic` and strong-sum function — the framing is identical.
+Every piece is unit-tested against an authoritative source: BLAKE2b-256 vs Python `hashlib`, the
+rollsum vs `librsync.net`'s exact recurrence, and the framing read straight from the library's
+`WriteHeader` / `WriteBlock` / `SignatureStream`. The MD4 variant (`0x72730136`) is also
+implemented and selectable but is not what VRChat uses.
 
 ## 4. Open questions
 
-- [uncertain] Strong sum: MD4 (`0x72730136`) vs BLAKE2 (`0x72730137`), and the `strong_sum_len`
-  VRChat uses. Needs a captured `.sig`.
-- [uncertain] S3 PUT headers: whether `Content-MD5` (base64) is required and the exact
-  `Content-Type` the presigned URL was signed with.
-- [uncertain] `POST /file` `mimeType`/`name` for an avatar bundle (observed enum value vs. what
-  the SDK sends).
-- The avatar record create/update step (`POST /avatars` / `PUT /avatars/{id}`) is not documented
-  here yet.
+- The multipart threshold and per-part mechanics for a very large bundle (the `partNumber` loop,
+  resuming from an existing version's ETags). The simple single-part path is fully mapped.
+- The avatar record create/update step (`VRCApi.CreateNewAvatar` / update, i.e.
+  `POST /avatars` / `PUT /avatars/{id}`) is not documented here yet.
+- No live upload has been performed, so the end-to-end round trip against the real API is
+  unverified even though each component is.
 
 ## Implementation map
 
