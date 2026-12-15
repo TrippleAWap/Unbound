@@ -609,17 +609,53 @@ public static class RefAvatar
         for (int i = 0; i < HumanTrait.MuscleCount; i++)
             json.Append(i > 0 ? "," : "").Append('"').Append(HumanTrait.MuscleName[i]).Append('"');
         json.Append("],\"human_scale\":").Append(F(animator.humanScale)).Append(",\"set\":[");
-        for (int p = 0; p < 400; p++)
+        // REF_SWEEP=1: instead of random poses, grids over muscle pairs (others 0, body at the
+        // origin, unrotated), to isolate how the body frame depends on single muscles.
+        var sweep = new List<float[]>();
+        if (Environment.GetEnvironmentVariable("REF_SWEEP") == "1")
+        {
+            Func<string, int> mi = n => Array.IndexOf(HumanTrait.MuscleName, n);
+            string[][] pairs =
+            {
+                new[] { "Spine Twist Left-Right", "Left Arm Down-Up" },
+                new[] { "Spine Twist Left-Right", "Left Arm Front-Back" },
+                new[] { "Spine Twist Left-Right", "Left Shoulder Down-Up" },
+                new[] { "Spine Twist Left-Right", "Spine Front-Back" },
+                new[] { "Spine Twist Left-Right", "Chest Twist Left-Right" },
+                new[] { "Spine Twist Left-Right", "Spine Left-Right" },
+                new[] { "Left Upper Leg Twist In-Out", "Spine Twist Left-Right" },
+            };
+            foreach (var pr in pairs)
+                for (int a = -4; a <= 4; a++)
+                    for (int b = -4; b <= 4; b++)
+                    {
+                        var m = new float[HumanTrait.MuscleCount];
+                        m[mi(pr[0])] = a / 4f;
+                        m[mi(pr[1])] = b / 4f;
+                        sweep.Add(m);
+                    }
+        }
+        int setCount = sweep.Count > 0 ? sweep.Count : 400;
+        for (int p = 0; p < setCount; p++)
         {
             Restore(root.transform, rest);
             var pose = new HumanPose();
             handler.GetHumanPose(ref pose);
-            // Every third pose moves only a random subset of muscles.
-            bool sparse = p % 3 == 2;
-            for (int m = 0; m < pose.muscles.Length; m++)
-                pose.muscles[m] = sparse && rng.NextDouble() < 0.7 ? 0f : uni(-1f, 1f);
-            pose.bodyPosition = new Vector3(uni(-0.5f, 0.5f), uni(0.5f, 1.5f), uni(-0.5f, 0.5f));
-            pose.bodyRotation = Quaternion.Euler(uni(-60f, 60f), uni(-180f, 180f), uni(-60f, 60f));
+            if (sweep.Count > 0)
+            {
+                Array.Copy(sweep[p], pose.muscles, pose.muscles.Length);
+                pose.bodyPosition = new Vector3(0f, 1f, 0f);
+                pose.bodyRotation = Quaternion.identity;
+            }
+            else
+            {
+                // Every third pose moves only a random subset of muscles.
+                bool sparse = p % 3 == 2;
+                for (int m = 0; m < pose.muscles.Length; m++)
+                    pose.muscles[m] = sparse && rng.NextDouble() < 0.7 ? 0f : uni(-1f, 1f);
+                pose.bodyPosition = new Vector3(uni(-0.5f, 0.5f), uni(0.5f, 1.5f), uni(-0.5f, 0.5f));
+                pose.bodyRotation = Quaternion.Euler(uni(-60f, 60f), uni(-180f, 180f), uni(-60f, 60f));
+            }
             var muscles = (float[])pose.muscles.Clone();
             var bp = pose.bodyPosition;
             var br = pose.bodyRotation;

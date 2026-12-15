@@ -23,6 +23,7 @@ param(
     [string] $Hide = '',                          # REF_HIDE: ';'-separated renderer names to disable (RefAvatar)
     [string] $Only = '',                          # REF_ONLY: ';'-separated renderer names, the only ones drawn (RefAvatar)
     [switch] $NoHdr,                              # REF_NO_HDR: camera.allowHDR = false (RefAvatar)
+    [switch] $Sweep,                              # REF_SWEEP: muscle-pair grids instead of random poses (RefAvatar.Humanoid)
     [switch] $Graphics                            # keep a GPU device (screenshots); default -nographics
 )
 $ErrorActionPreference = 'Stop'
@@ -63,6 +64,7 @@ $env:REF_TEXTURES = $Textures
 $env:REF_HIDE = $Hide
 $env:REF_ONLY = $Only
 $env:REF_NO_HDR = if ($NoHdr) { '1' } else { '' }
+$env:REF_SWEEP = if ($Sweep) { '1' } else { '' }
 $env:REF_SKIN = if ($Skin) { '1' } else { '' }
 $env:REF_RAW_TEXTURES = if ($RawTextures) { '1' } else { '' }
 $log = Join-Path $Out "$Name-unity.log"
