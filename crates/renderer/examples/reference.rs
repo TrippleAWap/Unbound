@@ -4,6 +4,7 @@
 //! usage: cargo run --release -p renderer --example reference -- <package> <prefab path>
 //!        <builtin_shaders dir> <unity ref dir> <out dir> [--unity-textures]
 //!
+//! `--only <a;b>` draws only those renderers (RefAvatar `-Only`).
 //! `--unity-textures` draws with Unity's own imported texel data (RefAvatar `-RawTextures`
 //! dump in the ref dir) to tell texture import differences from rendering ones.
 //!
@@ -37,6 +38,15 @@ fn main() {
         .iter()
         .position(|x| x == "--unity-textures")
         .map(|i| a.remove(i));
+    // --only <a;b;..>: draw only these renderers (framing still uses all of them), to compare
+    // with RefAvatar's REF_ONLY shots.
+    let only: Vec<String> = match a.iter().position(|x| x == "--only") {
+        Some(i) => {
+            a.remove(i);
+            a.remove(i).split(';').map(str::to_string).collect()
+        }
+        None => Vec::new(),
+    };
     let [pkg, prefab, builtin, unity, out] = &a[..] else {
         panic!(
             "usage: reference [--unity-textures] <package> <prefab path> <builtin_shaders dir> \
@@ -128,9 +138,17 @@ fn main() {
     }
 
     // RefAvatar frames the rest pose by its renderers' bounds.
-    let rest = AnimState::rest(&av);
+    let mut rest = AnimState::rest(&av);
     scene.update(&gpu, &av, &rest);
     let (lo, hi) = scene.bounds();
+    if !only.is_empty() {
+        for (i, r) in av.renderers.iter().enumerate() {
+            if !only.contains(&av.nodes[r.node].name) {
+                rest.renderer_enabled[i] = false;
+            }
+        }
+        scene.update(&gpu, &av, &rest);
+    }
     let center: [f32; 3] = std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0);
     let height = hi[1] - lo[1];
     let dist = height * 0.55 / (FOV.to_radians() / 2.0).tan();
