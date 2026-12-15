@@ -9,8 +9,14 @@ publish = false
 wgpu = { version = "31", default-features = false, features = ["dx12", "wgsl"] }
 pollster = "0.4"
 
+serde_json = "1"
+shaderlab = { path = "../shaderlab" }
+unity-format = { path = "../unity-format" }
+import = { path = "../import" }
+
 [target.'cfg(windows)'.dependencies]
 shader-compiler = { path = "../shader-compiler" }
+builder = { path = "../builder" }
 
 [features]
 # GPU tests (PLAN §8): run with --features gpu-tests -- --test-threads=1.
