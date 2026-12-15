@@ -381,7 +381,7 @@ impl Mesh {
         let mut out = Vec::new();
         match sm.topology {
             Topology::Triangles => {
-                for t in idx.chunks_exact(3) {
+                for t in idx.as_chunks::<3>().0 {
                     out.push([b(t[0]), b(t[1]), b(t[2])]);
                 }
             }
@@ -399,7 +399,7 @@ impl Mesh {
                 }
             }
             Topology::Quads => {
-                for q in idx.chunks_exact(4) {
+                for q in idx.as_chunks::<4>().0 {
                     out.push([b(q[0]), b(q[1]), b(q[2])]);
                     out.push([b(q[0]), b(q[2]), b(q[3])]);
                 }
@@ -497,7 +497,9 @@ fn parse_blend_shapes(s: &Value) -> BlendShapeData {
 pub fn decode_index_buffer(ib: &[u8], format: IndexFormat, endian: Endian) -> Vec<u32> {
     match format {
         IndexFormat::UInt16 => ib
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| {
                 u32::from(match endian {
                     Endian::Little => u16::from_le_bytes([c[0], c[1]]),
@@ -506,7 +508,9 @@ pub fn decode_index_buffer(ib: &[u8], format: IndexFormat, endian: Endian) -> Ve
             })
             .collect(),
         IndexFormat::UInt32 => ib
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| {
                 let a = [c[0], c[1], c[2], c[3]];
                 match endian {
@@ -850,7 +854,7 @@ fn decompress_compressed_mesh(cm: &Value, index_format: IndexFormat, m: &mut Mes
     let vertex_count = verts.num_items / 3;
     if vertex_count > 0 {
         let f = verts.unpack_floats(0, vertex_count * 3)?;
-        m.positions = f.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        m.positions = f.as_chunks::<3>().0.to_vec();
         m.vertex_count = vertex_count;
     }
     let vc = m.vertex_count;
@@ -930,7 +934,9 @@ fn decompress_compressed_mesh(cm: &Value, index_format: IndexFormat, m: &mut Mes
         let n = colors.num_items / 4;
         let f = colors.unpack_floats(0, n * 4)?;
         m.colors = f
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| [c[0], c[1], c[2], c[3]])
             .collect();
     }
@@ -979,7 +985,9 @@ fn decompress_compressed_mesh(cm: &Value, index_format: IndexFormat, m: &mut Mes
             // AS-fork special case (AssetStudioMod #147): raw u32 values in m_Data.
             m.indices = tris
                 .data
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                 .collect();
         } else {

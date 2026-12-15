@@ -16,10 +16,10 @@ Building (the user said "build"). **PLAN.md is the source of truth**: read it be
 
 ## Commands
 
-`cargo` may not be on PATH on this machine (rustup's `.cargo\bin` is missing). If so, prefix it in PowerShell:
+`cargo` may not be on PATH on this machine (rustup's `.cargo\bin` is missing). If so, prefix the pinned toolchain (`rust-toolchain.toml`: 1.99.0; the old `stable` there is 1.92, too old for egui) in PowerShell:
 
 ```powershell
-$env:PATH = "$env:USERPROFILE\.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin;$env:PATH"
+$env:PATH = "$env:USERPROFILE\.rustup\toolchains\1.99.0-x86_64-pc-windows-msvc\bin;$env:PATH"
 ```
 
 ```powershell

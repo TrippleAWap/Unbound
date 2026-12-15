@@ -22,7 +22,7 @@ pub fn checksum(dxbc: &[u8]) -> [u8; 16] {
     let bits = (data.len() as u32).wrapping_mul(8);
     let mut s = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476];
     let full = data.len() - data.len() % 64;
-    for block in data[..full].chunks_exact(64) {
+    for block in data[..full].as_chunks::<64>().0 {
         md5_block(&mut s, block);
     }
     let rest = &data[full..];
@@ -56,7 +56,9 @@ fn md5_block(s: &mut [u32; 4], block: &[u8]) {
     ];
     let k = |i: usize| ((i as f64 + 1.0).sin().abs() * 4294967296.0) as u32;
     let m: Vec<u32> = block
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect();
     let [mut a, mut b, mut c, mut d] = *s;
@@ -268,7 +270,9 @@ fn operand(code: &mut [u32], mut pos: usize, remap: Remap<'_>) -> Result<usize, 
 /// Renumbers sampler registers in a SHDR/SHEX chunk.
 fn remap_registers(shex: &[u8], remap: Remap<'_>) -> Result<Vec<u8>, String> {
     let mut code: Vec<u32> = shex
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect();
     // Version token, length token, then instructions.

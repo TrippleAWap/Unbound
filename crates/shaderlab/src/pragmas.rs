@@ -119,15 +119,13 @@ const STAGES: &[&str] = &[
 ];
 
 fn parse_set(directive: &str, args: &[&str], position: usize) -> Option<KeywordSet> {
-    let (kind, mut rest) = if let Some(r) = directive.strip_prefix("multi_compile") {
-        (SetKind::MultiCompile, r)
-    } else if let Some(r) = directive.strip_prefix("shader_feature") {
-        (SetKind::ShaderFeature, r)
-    } else if let Some(r) = directive.strip_prefix("dynamic_branch") {
-        (SetKind::DynamicBranch, r)
-    } else {
-        return None;
-    };
+    let (kind, mut rest) = [
+        ("multi_compile", SetKind::MultiCompile),
+        ("shader_feature", SetKind::ShaderFeature),
+        ("dynamic_branch", SetKind::DynamicBranch),
+    ]
+    .into_iter()
+    .find_map(|(prefix, kind)| directive.strip_prefix(prefix).map(|r| (kind, r)))?;
     let mut local = false;
     if let Some(r) = rest.strip_prefix("_local") {
         local = true;

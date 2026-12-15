@@ -67,7 +67,9 @@ fn hex(text: &str) -> Option<Vec<u8>> {
         b'A'..=b'F' => Some(c - b'A' + 10),
         _ => None,
     };
-    b.chunks_exact(2)
+    b.as_chunks::<2>()
+        .0
+        .iter()
         .map(|p| Some(digit(p[0])? << 4 | digit(p[1])?))
         .collect()
 }

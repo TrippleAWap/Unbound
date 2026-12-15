@@ -124,11 +124,15 @@ pub fn decode_png(bytes: &[u8]) -> Result<Image, String> {
     let rgba = match info.color_type {
         png::ColorType::Rgba => src.to_vec(),
         png::ColorType::Rgb => src
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|c| [c[0], c[1], c[2], 255])
             .collect(),
         png::ColorType::GrayscaleAlpha => src
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .flat_map(|c| [c[0], c[0], c[0], c[1]])
             .collect(),
         png::ColorType::Grayscale => src.iter().flat_map(|&g| [g, g, g, 255]).collect(),
@@ -158,7 +162,7 @@ pub fn apply_import(mut img: Image, s: &ImportSettings) -> Image {
         // Unity's DXT5nm ("AG") layout, which its BC7 and DXT5 normal maps use on PC:
         // (1, y, y, x). Measured from Unity 2022.3's imported texels; `UnpackNormal` reads
         // x as `r · a`, so shaders see the same normal as from (x, y, ·, 1).
-        for p in img.rgba.chunks_exact_mut(4) {
+        for p in img.rgba.as_chunks_mut::<4>().0 {
             let (x, y) = (p[0], p[1]);
             p.copy_from_slice(&[255, y, y, x]);
         }
@@ -187,7 +191,13 @@ pub fn dilate_transparent(img: &mut Image) {
     if w >= 0xffff || h >= 0xffff {
         return;
     }
-    let opaque: Vec<bool> = img.rgba.chunks_exact(4).map(|p| p[3] != 0).collect();
+    let opaque: Vec<bool> = img
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| p[3] != 0)
+        .collect();
     let mut seeds: Vec<u32> = (0..(w * h) as usize)
         .map(|i| {
             let (x, y) = (i as i32 % w, i as i32 / w);
@@ -343,7 +353,9 @@ pub fn mip_chain(base: Image, srgb: bool) -> Vec<Image> {
     let (mut w, mut h) = (base.width, base.height);
     let mut cur: Vec<f32> = base
         .rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| {
             [
                 to_float[p[0] as usize],
@@ -371,7 +383,9 @@ pub fn mip_chain(base: Image, srgb: bool) -> Vec<Image> {
             }
         }
         let rgba = next
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|p| [encode(p[0]), encode(p[1]), encode(p[2]), alpha(p[3])])
             .collect();
         chain.push(Image {

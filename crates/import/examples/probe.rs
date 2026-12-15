@@ -80,7 +80,7 @@ fn main() {
         println!("  {e}");
     }
     let mut w: Vec<_> = warnings.into_iter().collect();
-    w.sort_by(|a, b| b.1.cmp(&a.1));
+    w.sort_by_key(|a| std::cmp::Reverse(a.1));
     println!("\nwarnings: {} kinds", w.len());
     for (k, n) in w.iter().take(40) {
         println!("  {n:>6} {k}");
