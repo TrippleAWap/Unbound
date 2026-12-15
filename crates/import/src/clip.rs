@@ -17,7 +17,16 @@ pub struct Key<const N: usize> {
     pub in_slope: [f32; N],
     /// Outgoing tangent.
     pub out_slope: [f32; N],
+    /// `weightedMode`: bit 0 the incoming tangent is weighted, bit 1 the outgoing one.
+    pub weighted: u8,
+    /// `inWeight` (used when bit 0 of `weighted` is set; 1/3 is the unweighted Hermite).
+    pub in_weight: [f32; N],
+    /// `outWeight`.
+    pub out_weight: [f32; N],
 }
+
+/// Unity's default key weight (a weighted segment with both weights 1/3 is the Hermite).
+pub const DEFAULT_WEIGHT: f32 = 1.0 / 3.0;
 
 /// An animation curve.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -55,6 +64,9 @@ impl<const N: usize> Curve<N> {
             return last.value;
         }
         let (a, b) = (&self.keys[i - 1], &self.keys[i]);
+        if a.weighted & 2 != 0 || b.weighted & 1 != 0 {
+            return weighted_segment(a, b, t);
+        }
         // Unity's segment cubic (`AnimationCurve::CalculateCacheData`, shared by
         // `AnimationCurve.Evaluate` and the streamed clip builder), evaluated by Horner's rule
         // on the time since the left key. An infinite slope steps: +∞ holds the left value,
@@ -65,11 +77,8 @@ impl<const N: usize> Curve<N> {
         let inv2 = inv * inv;
         std::array::from_fn(|c| {
             let (out, inn) = (a.out_slope[c], b.in_slope[c]);
-            if out == f32::INFINITY || inn == f32::INFINITY {
-                return a.value[c];
-            }
-            if out == f32::NEG_INFINITY || inn == f32::NEG_INFINITY {
-                return b.value[c];
+            if let Some(v) = step(a, b, c) {
+                return v;
             }
             let dy = b.value[c] - a.value[c];
             let (m1, m2) = (out * dx, dx * inn);
@@ -77,6 +86,78 @@ impl<const N: usize> Curve<N> {
             let c1 = (dy + dy + dy - m1 - m1 - m2) * inv2;
             ((c0 * x + c1) * x + out) * x + a.value[c]
         })
+    }
+
+    /// Whether any segment has a weighted tangent.
+    pub fn is_weighted(&self) -> bool {
+        self.keys
+            .windows(2)
+            .any(|w| w[0].weighted & 2 != 0 || w[1].weighted & 1 != 0)
+    }
+
+    /// What the editor compiles a curve with weighted tangents to (measured on 2022.3's
+    /// compiled clips, `RefClipRules` clip-weighted): each weighted segment is sampled at the
+    /// clip's frames strictly between the frames its keys round to (half up) and at any of
+    /// `times` (every curve's key times in the clip) inside it, and the samples are joined by
+    /// straight lines (both tangents the secant). Other segments stay as they are.
+    pub fn bake_weighted(&mut self, rate: f32, times: &[f32]) {
+        if !self.is_weighted() {
+            return;
+        }
+        let frame = |t: f32| (t * rate + 0.5).floor();
+        let secant = |a: &Key<N>, t: f32, v: [f32; N]| -> [f32; N] {
+            std::array::from_fn(|c| (v[c] - a.value[c]) / (t - a.time))
+        };
+        let mut out: Vec<Key<N>> = Vec::with_capacity(self.keys.len());
+        let mut linear_in = None;
+        for (i, k) in self.keys.iter().enumerate() {
+            let mut k = Key { weighted: 0, ..*k };
+            if let Some(s) = linear_in.take() {
+                k.in_slope = s;
+            }
+            out.push(k);
+            let Some(next) = self.keys.get(i + 1) else {
+                break;
+            };
+            if self.keys[i].weighted & 2 == 0 && next.weighted & 1 == 0 {
+                continue;
+            }
+            let start = out.len() - 1;
+            let mut at: Vec<f32> = times
+                .iter()
+                .copied()
+                .filter(|&t| t > k.time && t < next.time)
+                .collect();
+            let (mut f, last) = (frame(k.time) + 1.0, frame(next.time));
+            while f < last {
+                at.push(f / rate);
+                f += 1.0;
+            }
+            at.sort_by(f32::total_cmp);
+            at.dedup();
+            for t in at {
+                out.push(Key {
+                    time: t,
+                    value: self.eval(t),
+                    weighted: 0,
+                    ..*next
+                });
+            }
+            let n = out.len();
+            for j in start..n {
+                let (t, v) = match out.get(j + 1) {
+                    Some(b) => (b.time, b.value),
+                    None => (next.time, next.value),
+                };
+                let s = secant(&out[j], t, v);
+                out[j].out_slope = s;
+                match out.get_mut(j + 1) {
+                    Some(b) => b.in_slope = s,
+                    None => linear_in = Some(s),
+                }
+            }
+        }
+        self.keys = out;
     }
 
     /// Value at `t` as Unity plays a clip compiled to dense curves (`m_UseHighQualityCurve: 0`):
@@ -105,6 +186,113 @@ impl<const N: usize> Curve<N> {
     /// Time of the last key.
     pub fn end(&self) -> f32 {
         self.keys.last().map_or(0.0, |k| k.time)
+    }
+}
+
+/// Unity's step for an infinite tangent on segment `a`–`b`, component `c`: +∞ holds the
+/// left value, −∞ jumps to the right one.
+fn step<const N: usize>(a: &Key<N>, b: &Key<N>, c: usize) -> Option<f32> {
+    let (out, inn) = (a.out_slope[c], b.in_slope[c]);
+    if out == f32::INFINITY || inn == f32::INFINITY {
+        Some(a.value[c])
+    } else if out == f32::NEG_INFINITY || inn == f32::NEG_INFINITY {
+        Some(b.value[c])
+    } else {
+        None
+    }
+}
+
+/// A segment with a weighted tangent, as `AnimationCurve::InterpolateKeyframe` evaluates it:
+/// a cubic Bézier whose control points sit at the weights (1/3 where a side isn't weighted)
+/// along the tangents, solved for the curve parameter at `t`.
+fn weighted_segment<const N: usize>(a: &Key<N>, b: &Key<N>, t: f32) -> [f32; N] {
+    let dx = b.time - a.time;
+    std::array::from_fn(|c| {
+        let v = if dx == 0.0 {
+            a.value[c]
+        } else {
+            let w1 = if a.weighted & 2 != 0 {
+                a.out_weight[c]
+            } else {
+                DEFAULT_WEIGHT
+            };
+            let w2 = if b.weighted & 1 != 0 {
+                b.in_weight[c]
+            } else {
+                DEFAULT_WEIGHT
+            };
+            bezier(
+                (t - a.time) / dx,
+                a.value[c],
+                dx * a.out_slope[c],
+                w1,
+                b.value[c],
+                dx * b.in_slope[c],
+                w2,
+            )
+        };
+        step(a, b, c).unwrap_or(v)
+    })
+}
+
+/// Unity's `BezierInterpolate`: the Bézier value at the parameter where its time is `t`.
+fn bezier(t: f32, v1: f32, m1: f32, w1: f32, v2: f32, m2: f32, w2: f32) -> f32 {
+    let u = bezier_u(t, w1, 1.0 - w2);
+    let nu = 1.0 - u;
+    let p1 = m1 * w1 + v1;
+    let x = p1 * ((u * 3.0) * (nu * nu)) + (nu * nu) * nu * v1;
+    let x = x + (v2 - m2 * w2) * ((u * u) * 3.0 * nu);
+    x + (u * u) * u * v2
+}
+
+/// Unity's `BezierExtractU`: the parameter u in 0…1 where the Bézier's time,
+/// a·u³ + b·u² + c·u, equals `t` (control times `w1` and `w2`), by Cardano's formula through
+/// the C runtime's logf/exp/atan2f/cosf, as the player does. Degenerate cubics fall back to
+/// the quadratic or linear root; no root in range gives 0 or 1.
+fn bezier_u(t: f32, w1: f32, w2: f32) -> f32 {
+    let a = (3.0 * w1 - 3.0 * w2) + 1.0;
+    let b = 3.0 * w2 - w1 * 6.0;
+    let c = 3.0 * w1;
+    let d = -t;
+    let fallback = if 0.5 > t { 0.0 } else { 1.0 };
+    let pick = |roots: &[f32]| {
+        roots
+            .iter()
+            .copied()
+            .find(|r| (0.0..=1.0).contains(r))
+            .unwrap_or(fallback)
+    };
+    if a.abs() > 1e-3 {
+        let a3 = a * 3.0;
+        let p = -b / a3;
+        let r0 = (c * b - a3 * d) / ((a * 6.0) * a);
+        let q = c / a3 - p * p;
+        let r = r0 + (p * p) * p;
+        let disc = (q * q) * q + r * r;
+        let cbrt = |x: f32| ((f64::from(x.ln())) / 3.0).exp();
+        if disc < 0.0 {
+            let m = cbrt((r * r - disc).sqrt()) as f32;
+            let th = (-disc).sqrt().atan2(r) / 3.0;
+            let m2 = m + m;
+            let th2 = 2.094_395_2;
+            pick(&[
+                th.cos() * m2 + p,
+                (th + th2).cos() * m2 + p,
+                (th - th2).cos() * m2 + p,
+            ])
+        } else {
+            let s = disc.sqrt();
+            let signed = |x: f32| if 0.0 > x { -cbrt(-x) } else { cbrt(x) };
+            pick(&[(signed(r - s) as f32 + signed(s + r) as f32) + p])
+        }
+    } else if b.abs() > 1e-3 {
+        let sq = (c * c - (b * 4.0) * d).sqrt();
+        let b2 = b + b;
+        pick(&[(-c - sq) / b2, (sq - c) / b2])
+    } else if c.abs() > 1e-3 {
+        t / c
+    } else {
+        0.0
     }
 }
 
@@ -361,7 +549,44 @@ impl Clip {
             .get("m_SampleRate")
             .and_then(|n| n.as_str()?.trim().parse::<f32>().ok())
             .unwrap_or(60.0);
-        self.dense_rate = (!hq).then_some(rate);
+        // The editor bakes weighted tangents (see [`Curve::bake_weighted`]), and a clip with
+        // any keeps every curve streamed, low quality or not (RefClipRules clip-weighted).
+        let times = self.key_times();
+        let mut weighted = false;
+        for c in self.floats.iter_mut().map(|x| &mut x.1) {
+            weighted |= c.is_weighted();
+            c.bake_weighted(rate, &times);
+        }
+        for c in self
+            .positions
+            .iter_mut()
+            .chain(&mut self.eulers)
+            .chain(&mut self.scales)
+        {
+            weighted |= c.1.is_weighted();
+            c.1.bake_weighted(rate, &times);
+        }
+        for c in &mut self.rotations {
+            weighted |= c.1.is_weighted();
+            c.1.bake_weighted(rate, &times);
+        }
+        self.dense_rate = (!hq && !weighted).then_some(rate);
+    }
+
+    /// Every key time of the clip's curves, sorted and deduplicated.
+    fn key_times(&self) -> Vec<f32> {
+        fn of<const N: usize>(c: &Curve<N>) -> impl Iterator<Item = f32> + '_ {
+            c.keys.iter().map(|k| k.time)
+        }
+        let mut t: Vec<f32> = (self.floats.iter().flat_map(|c| of(&c.1)))
+            .chain(self.positions.iter().flat_map(|c| of(&c.1)))
+            .chain(self.eulers.iter().flat_map(|c| of(&c.1)))
+            .chain(self.scales.iter().flat_map(|c| of(&c.1)))
+            .chain(self.rotations.iter().flat_map(|c| of(&c.1)))
+            .collect();
+        t.sort_by(f32::total_cmp);
+        t.dedup();
+        t
     }
 
     /// Value of one of this clip's curves at clip-local time `t`, as Unity's runtime plays it.
@@ -439,6 +664,9 @@ fn curve<const N: usize>(e: &Value) -> Result<Curve<N>, String> {
             value: get("value").ok_or("key value missing")?,
             in_slope: get("inSlope").unwrap_or([0.0; N]),
             out_slope: get("outSlope").unwrap_or([0.0; N]),
+            weighted: k.get("weightedMode").and_then(Value::as_i64).unwrap_or(0) as u8,
+            in_weight: get("inWeight").unwrap_or([DEFAULT_WEIGHT; N]),
+            out_weight: get("outWeight").unwrap_or([DEFAULT_WEIGHT; N]),
         });
     }
     out.keys.sort_by(|a, b| a.time.total_cmp(&b.time));
@@ -455,6 +683,9 @@ mod tests {
             value: [value],
             in_slope: [slope],
             out_slope: [slope],
+            weighted: 0,
+            in_weight: [DEFAULT_WEIGHT],
+            out_weight: [DEFAULT_WEIGHT],
         }
     }
 
@@ -535,6 +766,165 @@ mod tests {
             post: 2,
         };
         assert_eq!(c.eval(0.01), [1.0]);
+    }
+
+    fn weighted_curve(keys: &[[f32; 7]]) -> Curve<1> {
+        Curve {
+            keys: keys
+                .iter()
+                .map(|k| Key {
+                    time: k[0],
+                    value: [k[1]],
+                    in_slope: [k[2]],
+                    out_slope: [k[3]],
+                    in_weight: [k[4]],
+                    out_weight: [k[5]],
+                    weighted: k[6] as u8,
+                })
+                .collect(),
+            pre: 2,
+            post: 2,
+        }
+    }
+
+    /// A curve with weighted tangents (both sides, `RefClipRules` clip-weighted, 30 fps
+    /// high-quality clip): the editor's `AnimationCurve.Evaluate`, and what the compiled clip
+    /// played (the weighted segments baked to frame samples). Key 2→3 has both weights 1/3
+    /// (the solver's linear case), 3→4 out + in = 2/3 (its quadratic case).
+    #[test]
+    fn weighted_keys_match_unity() {
+        let mut c = weighted_curve(&[
+            [
+                0.013_333_334,
+                0.3643961,
+                -1.049_338_3,
+                2.258_392_3,
+                0.189_177_77,
+                0.090_505_73,
+                3.0,
+            ],
+            [
+                0.190_000_01,
+                -0.460059,
+                -0.656_382_3,
+                1.653_784_8,
+                0.434_881_06,
+                0.892_643_75,
+                3.0,
+            ],
+            [
+                0.366_666_68,
+                -0.205_206_1,
+                3.416_524_4,
+                1.020_282_7,
+                0.421_977_55,
+                DEFAULT_WEIGHT,
+                3.0,
+            ],
+            [
+                0.543_333_35,
+                -0.269_079_5,
+                3.983_533_9,
+                -2.525_541_5,
+                DEFAULT_WEIGHT,
+                0.166_666_67,
+                3.0,
+            ],
+            [
+                0.72,
+                0.771_143_8,
+                3.463_998_3,
+                -1.621_585_8,
+                0.5,
+                0.579_948,
+                3.0,
+            ],
+            [
+                0.896_666_7,
+                -0.502545,
+                3.859_165_2,
+                1.859_745_5,
+                0.885_149_1,
+                0.056_213_528,
+                3.0,
+            ],
+        ]);
+        let samples = [
+            (0.017_933_333, 0.3592677, 0.344_997_38),
+            (0.134_500_01, -0.314_650_74, -0.313_638_4),
+            (0.25555, -0.364_888_67, -0.366_317_96),
+            (0.345_216_7, -0.275_337_22, -0.271_384_66),
+            (0.452_816_7, -0.298_627_97, -0.296_968_16),
+            (0.538_000_05, -0.288_731_1, -0.278_986_5),
+            (0.717_333_4, 0.761_723_04, 0.760_541_1),
+            (0.892_183_36, -0.519_455_6, -0.516_782_46),
+        ];
+        for (t, editor, _) in samples {
+            // Within a float step: the solver goes through the C runtime's logf/cosf.
+            let v = c.eval(t)[0];
+            assert!(
+                (v - editor).abs() <= 1.2e-7,
+                "t={t}: {v} vs editor {editor}"
+            );
+        }
+        c.bake_weighted(30.0, &[]);
+        for (t, _, runtime) in samples {
+            let v = c.eval(t)[0];
+            assert!(
+                (v - runtime).abs() < 2e-6,
+                "t={t}: {v} vs runtime {runtime}"
+            );
+        }
+    }
+
+    /// Where the bake samples: frames strictly between the frames the keys round to, half up
+    /// (a key on frame 22.5 takes frame 23's place, frame 22 stays).
+    #[test]
+    fn weighted_bake_frames() {
+        let mut c = weighted_curve(&[
+            [
+                0.566_666_7,
+                0.366_994_02,
+                -1.504_731_4,
+                -2.867_858_4,
+                DEFAULT_WEIGHT,
+                0.166_666_67,
+                3.0,
+            ],
+            [
+                0.75,
+                -0.559_892_9,
+                -0.370_558_5,
+                0.919_625_3,
+                0.5,
+                0.758_145_8,
+                3.0,
+            ],
+            [
+                0.933_333_34,
+                0.829_779_86,
+                -2.373_315_3,
+                3.33049,
+                0.041_815_2,
+                0.881_901_86,
+                3.0,
+            ],
+        ]);
+        // Another curve's key at frame 18.3 is sampled too.
+        c.bake_weighted(30.0, &[0.61]);
+        let frames: Vec<f32> = c.keys.iter().map(|k| k.time * 30.0).collect();
+        let want = [
+            17.0, 18.0, 18.3, 19.0, 20.0, 21.0, 22.0, 22.5, 24.0, 25.0, 26.0, 27.0, 28.0,
+        ];
+        assert_eq!(frames.len(), want.len(), "{frames:?}");
+        for (f, w) in frames.iter().zip(want) {
+            assert!((f - w).abs() < 1e-4, "{frames:?}");
+        }
+        // Straight lines: both tangents of a baked key are the secants around it.
+        assert!(c.keys.iter().all(|k| k.weighted == 0));
+        let k = &c.keys[2];
+        let s = (c.keys[3].value[0] - k.value[0]) / (c.keys[3].time - k.time);
+        assert_eq!((k.out_slope[0], c.keys[3].in_slope[0]), (s, s));
     }
 
     #[test]

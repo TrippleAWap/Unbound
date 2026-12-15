@@ -126,7 +126,12 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   (sampled at `m_SampleRate`, linear between samples). Curve segments are Unity's
   `CalculateCacheData` cubic in Horner form (what `AnimationCurve.Evaluate`, the streamed
   clip builder and the dense sampler share): bit-exact with the editor's
-  `AnimationCurve.Evaluate` on all 2064 fixture samples, and dense playback exact. Muscles → rotations are Mecanim's
+  `AnimationCurve.Evaluate` on all 2064 fixture samples, and dense playback exact.
+  Weighted tangents evaluate through Unity's `BezierInterpolate`/`BezierExtractU` (Cardano
+  via the CRT's logf/exp/atan2f/cosf; editor values exact but for 1-ULP libm misses), and
+  clips play them as the editor compiles them: weighted segments sampled at frames (and
+  the clip's other key times) and joined linearly, the clip kept streamed even at low
+  quality; runtime within 1e-5 on the `RefClipRules` clip-weighted fixtures. Muscles → rotations are Mecanim's
   `FromAxes`/`ToAxes` for every axes `m_Type` (0 tangents, 1 ZY-roll, 2 roll-ZY, 3 Euler),
   with its polynomial half-angle tangent and edge-case limit scaling. Measured in f64 (the
   old f32 metric bottomed out at 0.056°), every pose group matches Unity within 0.0004°,
@@ -145,8 +150,8 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   rest: 0.986 (front) / 0.999 (face); with Unity's own imported texels 0.994 / 0.999 and
   95% / 97% of avatar pixels bit-exact. Clip shots 0.56–0.80 (before the body frame fix): humanoid pose differences
   (≤ 1°, a few mm) move edges. Open for exact parity: Unity's skinning arithmetic (ULP-level
-  vertex differences), weighted key tangents (`m_WeightedMode`, Unity's
-  `InterpolateKeyframe`; not read yet), BC7/DXT encoding (bc7e/ISPC), Unity's own
+  vertex differences), the streamed builder's re-basing of every curve at
+  the clip's shared key times (ULP-level), BC7/DXT encoding (bc7e/ISPC), Unity's own
   screen-space shadow collector. Editor and MCP server not started.
 
 ### Phase 5: Avatar
