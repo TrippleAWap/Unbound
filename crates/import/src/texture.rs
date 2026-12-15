@@ -144,9 +144,13 @@ pub fn decode_png(bytes: &[u8]) -> Result<Image, String> {
     })
 }
 
-/// Applies import settings that change texel values: the size limit (box-filtered halving,
-/// as a stand-in for Unity's resampler) and the BC5 layout of normal maps.
+/// Applies import settings that change texel values: color dilation under transparent pixels,
+/// the size limit (box-filtered halving, as a stand-in for Unity's resampler) and the BC5
+/// layout of normal maps.
 pub fn apply_import(mut img: Image, s: &ImportSettings) -> Image {
+    if s.alpha_is_transparency && !s.normal_map {
+        dilate_transparent(&mut img);
+    }
     while img.width.max(img.height) > s.max_size.max(1) && img.width > 1 && img.height > 1 {
         img = half(&img);
     }
@@ -157,6 +161,60 @@ pub fn apply_import(mut img: Image, s: &ImportSettings) -> Image {
         }
     }
     img
+}
+
+/// How far [`dilate_transparent`] spreads color, in 4-neighbour steps.
+pub const DILATE_STEPS: u8 = 31;
+
+/// `alphaIsTransparency`: Unity's importer fills the color of fully transparent texels from
+/// opaque ones (alpha > 0) so filtering doesn't pull in the hidden color. Measured against
+/// Unity 2022.3's imported pixels: [`DILATE_STEPS`] rounds of 4-neighbour growth, each new
+/// texel copying its first already-filled neighbour in the order x−1, x+1, row−1, row+1
+/// [uncertain: the order only changes a few texels]. Texels further away keep their color.
+/// Alpha is unchanged.
+pub fn dilate_transparent(img: &mut Image) {
+    const UNFILLED: u8 = u8::MAX;
+    let (w, h) = (img.width as usize, img.height as usize);
+    let mut at: Vec<u8> = img
+        .rgba
+        .chunks_exact(4)
+        .map(|p| if p[3] > 0 { 0 } else { UNFILLED })
+        .collect();
+    let mut frontier: Vec<usize> = (0..w * h).filter(|&i| at[i] == 0).collect();
+    if frontier.len() == w * h {
+        return;
+    }
+    let neighbours = |i: usize| {
+        let (x, y) = (i % w, i / w);
+        [
+            (x > 0).then(|| i - 1),
+            (x + 1 < w).then(|| i + 1),
+            (y > 0).then(|| i - w),
+            (y + 1 < h).then(|| i + w),
+        ]
+    };
+    for step in 1..=DILATE_STEPS {
+        let mut next = Vec::new();
+        for &f in &frontier {
+            for t in neighbours(f).into_iter().flatten() {
+                if at[t] != UNFILLED {
+                    continue;
+                }
+                let src = neighbours(t)
+                    .into_iter()
+                    .flatten()
+                    .find(|&n| at[n] < step)
+                    .expect("t borders the frontier");
+                at[t] = step;
+                img.rgba.copy_within(src * 4..src * 4 + 3, t * 4);
+                next.push(t);
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
 }
 
 /// Cubemap faces (+X, −X, +Y, −Y, +Z, −Z) of a strip layout: six square faces stacked
@@ -281,6 +339,37 @@ pub fn mip_chain(base: Image, srgb: bool) -> Vec<Image> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dilates_color_under_transparent_texels() {
+        // 40×1: one opaque red texel at x = 0, then transparent black.
+        let mut rgba = vec![0u8; 40 * 4];
+        rgba[..4].copy_from_slice(&[255, 0, 0, 255]);
+        let mut img = super::Image {
+            width: 40,
+            height: 1,
+            rgba,
+        };
+        super::dilate_transparent(&mut img);
+        let px = |x: usize| &img.rgba[x * 4..x * 4 + 4];
+        assert_eq!(px(1), [255, 0, 0, 0]);
+        assert_eq!(px(31), [255, 0, 0, 0]);
+        assert_eq!(
+            px(32),
+            [0, 0, 0, 0],
+            "stops after {} steps",
+            super::DILATE_STEPS
+        );
+
+        // Ties go to x−1 before x+1: texel 1 sits between red (0) and green (2).
+        let mut img = super::Image {
+            width: 3,
+            height: 1,
+            rgba: vec![255, 0, 0, 255, 0, 0, 0, 0, 0, 255, 0, 255],
+        };
+        super::dilate_transparent(&mut img);
+        assert_eq!(&img.rgba[4..8], [255, 0, 0, 0]);
+    }
+
     use super::*;
 
     #[test]
