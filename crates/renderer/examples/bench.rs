@@ -29,7 +29,13 @@ fn main() {
     let mut project = Project::open_unitypackage(Path::new(pkg)).unwrap();
     println!("open package: {:.1} s", t0.elapsed().as_secs_f32());
     let t0 = Instant::now();
-    let av = import::avatar::load(&mut project, prefab).unwrap();
+    let compress = std::env::var_os("BENCH_COMPRESS").is_some();
+    let av = import::avatar::load_cached(
+        &mut project,
+        prefab,
+        compress.then(|| Path::new("target/mesh-cache")),
+    )
+    .unwrap();
     println!("import avatar: {:.1} s", t0.elapsed().as_secs_f32());
     let gpu = Gpu::new().unwrap();
     println!("adapter: {}", gpu.adapter);
@@ -55,7 +61,12 @@ fn main() {
         &project,
         &mut files,
         &compiler,
-        &SceneOptions::default(),
+        // BENCH_COMPRESS: as the editor loads (BC textures and meshes, cached).
+        &SceneOptions {
+            compress_textures: compress,
+            texture_cache: Some(target.join("texture-cache")),
+            ..SceneOptions::default()
+        },
     )
     .unwrap();
     println!(
@@ -67,7 +78,11 @@ fn main() {
     let c: [f32; 3] = std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0);
     let dist = (hi[1] - lo[1]) * 0.62 / 15f32.to_radians().tan();
 
-    for (label, shadows) in [("shadows", true), ("no shadows", false)] {
+    for (label, shadows, draft) in [
+        ("shadows", true, false),
+        ("no shadows", false, false),
+        ("draft", false, true),
+    ] {
         let light = Lighting {
             shadows: shadows.then(Shadows::default),
             ..Lighting::default()
@@ -85,12 +100,26 @@ fn main() {
                 depth_texture: false,
             };
             let t = Instant::now();
-            scene.render_texture(&gpu, &camera, &light, 0.0, (w, h));
+            if draft {
+                scene.render_draft_texture(&gpu, &camera, &light, (w, h));
+            } else {
+                scene.render_texture(&gpu, &camera, &light, 0.0, (w, h));
+            }
             let t1 = t.elapsed();
             gpu.device
                 .poll(wgpu::PollType::wait_indefinitely())
                 .unwrap();
             let t2 = t.elapsed() - t1;
+            if f == 0
+                && let Ok(dir) = std::env::var("BENCH_SAVE")
+            {
+                let tex = if draft {
+                    scene.render_draft_texture(&gpu, &camera, &light, (w, h))
+                } else {
+                    scene.render_texture(&gpu, &camera, &light, 0.0, (w, h))
+                };
+                save(&gpu, tex, &Path::new(&dir).join(format!("{label}.png")));
+            }
             if f > 1 {
                 cpu.push(t1.as_secs_f64() * 1e3);
                 gpu_wait.push(t2.as_secs_f64() * 1e3);
@@ -104,4 +133,45 @@ fn main() {
             cpu.len()
         );
     }
+}
+
+/// Writes an `Rgba8UnormSrgb` render texture (upside down) to a PNG, top row first.
+fn save(gpu: &Gpu, tex: &wgpu::Texture, path: &Path) {
+    let (w, h) = (tex.width(), tex.height());
+    let row = (w * 4).div_ceil(256) * 256;
+    let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(row * h),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(
+        tex.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: None,
+            },
+        },
+        tex.size(),
+    );
+    gpu.queue.submit([enc.finish()]);
+    buf.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
+    gpu.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .unwrap();
+    let data = buf.get_mapped_range(..).unwrap();
+    let mut out = Vec::new();
+    for y in (0..h).rev() {
+        let s = (y * row) as usize;
+        out.extend_from_slice(&data[s..s + (w * 4) as usize]);
+    }
+    let file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+    let mut e = png::Encoder::new(file, w, h);
+    e.set_color(png::ColorType::Rgba);
+    e.set_depth(png::BitDepth::Eight);
+    e.write_header().unwrap().write_image_data(&out).unwrap();
 }

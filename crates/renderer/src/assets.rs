@@ -294,6 +294,129 @@ pub fn load_texture(project: &Project, guid: &str) -> Result<TextureData, String
     })
 }
 
+/// Bump when the compressed texture cache's contents or format change.
+const TEXTURE_CACHE_VERSION: &[u8] = b"unbound-tex-1";
+
+/// [`load_texture`], block-compressed (see [`crate::bc`]) when it is a 2D texture whose size
+/// allows it, and cached in `cache` (keyed by the texture's bytes and `.meta`) so later loads
+/// skip decoding, importing, mipmapping and compressing.
+pub fn load_texture_compressed(
+    project: &Project,
+    guid: &str,
+    cache: Option<&Path>,
+) -> Result<TextureData, String> {
+    use unity_assets::typehash::Md4;
+    let a = project
+        .assets
+        .get(guid)
+        .ok_or_else(|| format!("texture {guid} is not in the package"))?;
+    let path = match (cache, a.meta.as_deref(), a.data.as_deref()) {
+        (Some(dir), Some(meta), Some(data)) => {
+            let mut h = Md4::new();
+            for part in [TEXTURE_CACHE_VERSION, meta, data] {
+                h.update(part);
+                h.update(&[0]);
+            }
+            let hex: String = h.finish().iter().map(|b| format!("{b:02x}")).collect();
+            Some(dir.join(format!("{hex}.tex")))
+        }
+        _ => None,
+    };
+    if let Some(p) = &path
+        && let Ok(bytes) = std::fs::read(p)
+        && let Some(encoded) = decode_cached(&bytes)
+    {
+        let meta = a.meta.as_deref().ok_or("texture has no .meta")?;
+        return Ok(TextureData {
+            settings: ImportSettings::from_meta(meta)?,
+            layers: Vec::new(),
+            encoded: Some(encoded),
+        });
+    }
+    let t = load_texture(project, guid)?;
+    let [mips] = &t.layers[..] else {
+        return Ok(t);
+    };
+    let base = &mips[0];
+    if t.is_cube() || base.width % 4 != 0 || base.height % 4 != 0 {
+        return Ok(t);
+    }
+    let alpha = mips.iter().any(|m| crate::bc::has_alpha(&m.rgba));
+    use wgpu::TextureFormat as F;
+    let format = match (alpha, t.settings.srgb) {
+        (false, false) => F::Bc1RgbaUnorm,
+        (false, true) => F::Bc1RgbaUnormSrgb,
+        (true, false) => F::Bc3RgbaUnorm,
+        (true, true) => F::Bc3RgbaUnormSrgb,
+    };
+    let encoded = Encoded {
+        format,
+        size: (base.width, base.height),
+        levels: mips
+            .iter()
+            .map(|m| crate::bc::compress(&m.rgba, m.width, m.height, alpha))
+            .collect(),
+    };
+    if let (Some(p), Some(dir)) = (&path, cache) {
+        // A failed cache write only costs a recompress next time.
+        let _ = std::fs::create_dir_all(dir);
+        let tmp = p.with_extension("tmp");
+        if std::fs::write(&tmp, encode_cached(&encoded)).is_ok() {
+            let _ = std::fs::rename(&tmp, p);
+        }
+    }
+    Ok(TextureData {
+        settings: t.settings,
+        layers: Vec::new(),
+        encoded: Some(encoded),
+    })
+}
+
+const CACHED_FORMATS: [wgpu::TextureFormat; 4] = [
+    wgpu::TextureFormat::Bc1RgbaUnorm,
+    wgpu::TextureFormat::Bc1RgbaUnormSrgb,
+    wgpu::TextureFormat::Bc3RgbaUnorm,
+    wgpu::TextureFormat::Bc3RgbaUnormSrgb,
+];
+
+fn encode_cached(e: &Encoded) -> Vec<u8> {
+    let code = CACHED_FORMATS
+        .iter()
+        .position(|f| *f == e.format)
+        .expect("only BC1/BC3 are cached") as u32;
+    let mut out = Vec::new();
+    for v in [code, e.size.0, e.size.1, e.levels.len() as u32] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for l in &e.levels {
+        out.extend_from_slice(&(l.len() as u32).to_le_bytes());
+        out.extend_from_slice(l);
+    }
+    out
+}
+
+fn decode_cached(mut b: &[u8]) -> Option<Encoded> {
+    let u32_at = |b: &mut &[u8]| -> Option<u32> {
+        let v = u32::from_le_bytes(b.get(..4)?.try_into().ok()?);
+        *b = &b[4..];
+        Some(v)
+    };
+    let format = *CACHED_FORMATS.get(u32_at(&mut b)? as usize)?;
+    let size = (u32_at(&mut b)?, u32_at(&mut b)?);
+    let n = u32_at(&mut b)?;
+    let mut levels = Vec::new();
+    for _ in 0..n {
+        let len = u32_at(&mut b)? as usize;
+        levels.push(b.get(..len)?.to_vec());
+        b = &b[len..];
+    }
+    b.is_empty().then_some(Encoded {
+        format,
+        size,
+        levels,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

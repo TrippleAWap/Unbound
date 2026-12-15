@@ -22,6 +22,8 @@ use unity_assets::mesh::{IndexFormat, Mesh, Topology};
 
 use crate::animate::AnimState;
 use crate::assets::{ShaderFiles, TextureData, load_texture};
+
+mod draft;
 use crate::gpu::{Anisotropic, Gpu, SamplerKey};
 use crate::math::{self, Mat4};
 use crate::pose;
@@ -115,6 +117,12 @@ pub struct SceneOptions {
     pub unity_textures: Option<std::path::PathBuf>,
     /// The buffer the camera renders into.
     pub camera: CameraTarget,
+    /// Block-compress 2D textures (BC1/BC3, as Unity's default PC import): 1/4 to 1/8 of the
+    /// GPU memory, but texels no longer exactly those of an uncompressed import. Off for
+    /// reference comparisons.
+    pub compress_textures: bool,
+    /// Where compressed textures are cached between runs (with `compress_textures`).
+    pub texture_cache: Option<std::path::PathBuf>,
 }
 
 /// The buffer Unity's Built-in pipeline renders a camera into, on D3D.
@@ -172,6 +180,8 @@ impl Default for SceneOptions {
             anisotropic: Anisotropic::default(),
             unity_textures: None,
             camera: CameraTarget::default(),
+            compress_textures: false,
+            texture_cache: None,
         }
     }
 }
@@ -278,6 +288,8 @@ pub struct Scene {
     blit: Option<Blit>,
     /// Constant buffer bytes of a frame, copied from here into each draw's buffers.
     staging: Option<wgpu::Buffer>,
+    /// Draft rendering, made on first use.
+    draft: Option<draft::Draft>,
     camera: CameraTarget,
     /// Problems found while building (missing shaders, unsupported features…).
     pub warnings: Vec<String>,
@@ -428,7 +440,18 @@ impl Scene {
                         let Some((guid, _)) = guids.get(j) else {
                             break;
                         };
-                        let loaded = load_texture(project, guid).and_then(|t| {
+                        let load = |p: &Project, g: &str| {
+                            if opts.compress_textures && opts.unity_textures.is_none() {
+                                crate::assets::load_texture_compressed(
+                                    p,
+                                    g,
+                                    opts.texture_cache.as_deref(),
+                                )
+                            } else {
+                                load_texture(p, g)
+                            }
+                        };
+                        let loaded = load(project, guid).and_then(|t| {
                             let Some(dir) = &opts.unity_textures else {
                                 return Ok(t);
                             };
@@ -618,6 +641,7 @@ impl Scene {
             depth_copy: None,
             blit: None,
             staging: None,
+            draft: None,
             camera: opts.camera,
             warnings,
             background: [0.19, 0.30, 0.47, 0.0],
