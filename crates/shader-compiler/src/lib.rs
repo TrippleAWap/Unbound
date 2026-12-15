@@ -5,12 +5,14 @@
 //! - [`blob`]: Unity's platform blob entries (encode/decode, portable).
 //! - [`dxbc`]: DXBC container, signature, STAT and RDEF reader (portable).
 //! - [`entries`]: builds blob entries from compiled variants the way Unity does (portable).
+//! - [`patch`]: adapts compiled DXBC to wgpu's D3D12 binding model (portable).
 //! - [`d3d`] (Windows): `d3dcompiler_47.dll` bindings.
 //! - [`unity`] (Windows): Unity's per-variant compile (preamble, defines, flags, strip).
 
 pub mod blob;
 pub mod dxbc;
 pub mod entries;
+pub mod patch;
 
 #[cfg(windows)]
 pub mod d3d;

@@ -119,7 +119,7 @@ pub struct SignatureElement {
     pub rw_mask: u8,
 }
 
-fn parse_signature(c: &[u8]) -> Result<Vec<SignatureElement>, String> {
+pub(crate) fn parse_signature(c: &[u8]) -> Result<Vec<SignatureElement>, String> {
     let n = u32_at(c, 0)? as usize;
     (0..n)
         .map(|i| {
