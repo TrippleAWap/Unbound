@@ -134,6 +134,33 @@ pub fn parse(text: &str) -> Result<Vec<Document>> {
     Ok(docs)
 }
 
+/// Parses a header-less YAML mapping, such as a `.meta` file.
+pub fn parse_mapping(text: &str) -> Result<Node> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = Vec::new();
+    for (i, raw) in text.lines().enumerate() {
+        if raw.starts_with('%') || raw.starts_with("---") {
+            continue;
+        }
+        let trimmed = raw.trim_end();
+        let content = trimmed.trim_start_matches(' ');
+        if content.is_empty() {
+            continue;
+        }
+        lines.push(Line {
+            no: i + 1,
+            indent: trimmed.len() - content.len(),
+            text: content,
+        });
+    }
+    let mut p = Parser { lines, pos: 0 };
+    let node = p.block(0)?;
+    if let Some(l) = p.peek() {
+        return err(l.no, "unexpected text after the mapping");
+    }
+    Ok(node)
+}
+
 fn err<T>(line: usize, message: impl Into<String>) -> Result<T> {
     Err(Error {
         line,
@@ -569,6 +596,19 @@ Material:
   - 1
   - -Infinity
 ";
+
+    #[test]
+    fn parses_meta_files() {
+        let meta = "fileFormatVersion: 2\nguid: 8ad3\nTextureImporter:\n  mipmaps:\n    sRGBTexture: 1\n  platformSettings:\n  - buildTarget: Standalone\n";
+        let m = parse_mapping(meta).unwrap();
+        assert_eq!(m.get("guid"), Some(&s("8ad3")));
+        let ti = m.get("TextureImporter").unwrap();
+        assert_eq!(ti.get("mipmaps").unwrap().get("sRGBTexture"), Some(&s("1")));
+        assert_eq!(
+            ti.get("platformSettings").unwrap().items()[0].get("buildTarget"),
+            Some(&s("Standalone"))
+        );
+    }
 
     #[test]
     fn parses_unity_documents() {
