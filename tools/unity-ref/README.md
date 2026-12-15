@@ -44,9 +44,16 @@ Run rules (enforced by `run-ref.ps1`):
 # per synthetic clip), clip-samples.json (runtime values through a PlayableGraph) and
 # clip-weighted.json + clip-weighted.unity3d (weighted-tangent curves: editor Evaluate, runtime
 # values and the compiled clips; read the bundle with
-# `cargo run -p unity-format --example inspect -- <bundle> --values 74 --all`).
+# `cargo run -p unity-format --example inspect -- <bundle> --values 74 --all`), and
+# clip-weighted/*.anim (each of those clips as the editor saved it).
 ./run-ref.ps1 ... -Method RefClipRules.Run -Out <dir>
 ```
+
+`fixtures/unity-ref/clip-weighted/` holds four of those clips with their runtime samples as
+`<clip>.tsv` (the raw floats from clip-weighted.json, one row per sample: t, editor Evaluate of
+c.x, then the runtime c.x, c.y, d.x, e.x, r.xyzw), which `crates/import/tests/clip_compile.rs`
+plays. Point `CLIP_COMPILE_DIR` at a full `<dir>/clip-weighted` (after converting its samples
+the same way) to check all twelve.
 
 Compare our renders with a capture (SSIM per shot, side-by-side `cmp-*.png`) and our humanoid
 solver with its poses (per-bone rotation and hips position error):

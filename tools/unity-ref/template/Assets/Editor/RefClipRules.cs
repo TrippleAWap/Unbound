@@ -139,7 +139,8 @@ public static class RefClipRules
     }
 
     // Weighted-tangent keys: the editor's AnimationCurve.Evaluate and the runtime value of the
-    // same curve in a low- and a high-quality clip, at many times.
+    // same curve in a low- and a high-quality clip, at many times, plus each clip's saved .anim
+    // (the editor merges float curves into Vector3/Quaternion curves before saving).
     static string Weighted()
     {
         var rng = new System.Random(91);
@@ -147,8 +148,15 @@ public static class RefClipRules
         var root = new GameObject("root");
         var animator = root.AddComponent<Animator>();
         animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
-        var child = new GameObject("c").transform;
-        child.SetParent(root.transform, false);
+        Func<string, Transform> child = n =>
+        {
+            var t = new GameObject(n).transform;
+            t.SetParent(root.transform, false);
+            return t;
+        };
+        Transform c = child("c"), d = child("d"), e = child("e"), q = child("r");
+        var outDir = Path.Combine(Environment.GetEnvironmentVariable("REF_OUT"), "clip-weighted");
+        Directory.CreateDirectory(outDir);
         var sb = new StringBuilder("[");
         int ci = 0;
         var paths = new List<string>();
@@ -162,9 +170,10 @@ public static class RefClipRules
             ("mixed", WeightedMode.Out, i => i == 2, 5.3f, 0.4f),
             // Keys on half frames: which way a key and a frame half a frame apart resolve.
             ("half", WeightedMode.Both, i => true, 5.5f, 0.5f),
+            // Only the first key's in tangent weighted: no weighted segment at all.
+            ("lone", WeightedMode.In, i => i == 0, 5.3f, 0.4f),
         };
-        foreach (var (name, mode, weighted, step, offset) in specs)
-        foreach (bool hq in new[] { false, true })
+        Func<WeightedMode, Func<int, bool>, float, float, Keyframe[]> weightedKeys = (mode, weighted, step, offset) =>
         {
             var keys = new Keyframe[6];
             for (int i = 0; i < keys.Length; i++)
@@ -176,25 +185,45 @@ public static class RefClipRules
                 keys[i] = new Keyframe((i * step + offset) / 30f, r(-1f, 1f), r(-4f, 4f), r(-4f, 4f), wi, wo)
                     { weightedMode = weighted(i) ? mode : WeightedMode.None };
             }
+            return keys;
+        };
+        Action<AnimationClip, string, string, Type, AnimationCurve> set = (clip, path, prop, type, curve) =>
+            AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve(path, type, prop), curve);
+        foreach (var (name, mode, weighted, step, offset) in specs)
+        foreach (bool hq in new[] { false, true })
+        {
+            var keys = weightedKeys(mode, weighted, step, offset);
             var curve = new AnimationCurve(keys);
             var clip = new AnimationClip { frameRate = 30f };
-            AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve("c", typeof(Transform), "m_LocalPosition.x"), curve);
-            // A plain every-frame curve beside it: does it still go dense in a low-quality clip?
-            AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve("c", typeof(Transform), "m_LocalPosition.y"),
-                new AnimationCurve(Keys(20, i => i / 30f, i => r(-1f, 1f))));
+            set(clip, "c", "m_LocalPosition.x", typeof(Transform), curve);
+            // A plain every-frame component in the same Vector3 curve (its key times split the
+            // weighted segments), and one in a curve of its own (dense in a low-quality clip?).
+            set(clip, "c", "m_LocalPosition.y", typeof(Transform), new AnimationCurve(Keys(20, i => i / 30f, i => r(-1f, 1f))));
+            set(clip, "d", "m_LocalPosition.x", typeof(Transform), new AnimationCurve(Keys(20, i => i / 30f, i => r(-1f, 1f))));
+            // A constant curve.
+            foreach (var axis in new[] { "x", "y", "z" })
+                set(clip, "e", "m_LocalScale." + axis, typeof(Transform), new AnimationCurve(Keys(3, i => 4 * i / 30f, i => 1.5f)));
+            // A weighted quaternion curve: x, y, z weighted at the spec's key times, w plain on
+            // other times.
+            foreach (var axis in new[] { "x", "y", "z" })
+                set(clip, "r", "m_LocalRotation." + axis, typeof(Transform), new AnimationCurve(weightedKeys(mode, weighted, step, offset)));
+            set(clip, "r", "m_LocalRotation.w", typeof(Transform), new AnimationCurve(Keys(6, i => (3 + 5 * i) / 30f, i => r(0.5f, 1f))));
             var path = "Assets/RefClipRules/weighted-" + name + (hq ? "-hq" : "-lq") + ".anim";
             paths.Add(path);
             SetHighQuality(clip, hq);
             AssetDatabase.CreateAsset(clip, path);
             AssetDatabase.SaveAssets();
+            File.Copy(path, Path.Combine(outDir, Path.GetFileName(path)), true);
             clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(path);
             sb.Append(ci++ > 0 ? ",\n" : "").Append("{\"name\":\"").Append(name).Append("\",\"mode\":").Append((int)mode).Append(",\"hq\":")
-                .Append(hq ? "true" : "false").Append(",\"length\":").Append(F(clip.length)).Append(",\"keys\":[");
+                .Append(hq ? "true" : "false").Append(",\"file\":\"").Append(Path.GetFileName(path))
+                .Append("\",\"length\":").Append(F(clip.length)).Append(",\"keys\":[");
             for (int k = 0; k < keys.Length; k++)
                 sb.Append(k > 0 ? "," : "").Append('[').Append(F(keys[k].time)).Append(',').Append(F(keys[k].value))
                     .Append(',').Append(F(keys[k].inTangent)).Append(',').Append(F(keys[k].outTangent))
                     .Append(',').Append(F(keys[k].inWeight)).Append(',').Append(F(keys[k].outWeight))
                     .Append(',').Append((int)keys[k].weightedMode).Append(']');
+            // Samples: t, editor Evaluate of c.x, then runtime c.x, c.y, d.x, e.x, r.xyzw.
             sb.Append("],\"samples\":[");
             for (int k = 0; k <= 200; k++)
             {
@@ -206,8 +235,11 @@ public static class RefClipRules
                 playable.SetTime(t);
                 output.SetSourcePlayable(playable);
                 graph.Evaluate(0);
+                var lr = q.localRotation;
                 sb.Append(k > 0 ? "," : "").Append('[').Append(F(t)).Append(',').Append(F(curve.Evaluate(t)))
-                    .Append(',').Append(F(child.localPosition.x)).Append(']');
+                    .Append(',').Append(F(c.localPosition.x)).Append(',').Append(F(c.localPosition.y))
+                    .Append(',').Append(F(d.localPosition.x)).Append(',').Append(F(e.localScale.x))
+                    .Append(',').Append(F(lr.x)).Append(',').Append(F(lr.y)).Append(',').Append(F(lr.z)).Append(',').Append(F(lr.w)).Append(']');
                 graph.Destroy();
             }
             sb.Append("]}");
