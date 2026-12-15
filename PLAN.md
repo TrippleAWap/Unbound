@@ -115,10 +115,16 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
 - **Status (2026-12-15):** offscreen renderer works on a real avatar package (locked Poiyomi,
   28 materials): DXBC via wgpu DX12 passthrough, CPU skinning + blend shapes, flat SH
   ambient, ForwardBase plus ForwardAdd (up to 4 point/spot lights), screen-space directional
-  shadows (ShadowCaster passes, PCF collector), GrabPass, camera depth texture. The camera
+  shadows (ShadowCaster passes; Unity's own `Internal-ScreenSpaceShadows` collector compiled
+  like any shader, drawn over the quad and rays `ComputeScreenSpaceShadowMap` builds, with its
+  `SHADOWS_SPLIT_SPHERES`/`SINGLE_CASCADE` keywords; point-filtered camera depth as
+  `RenderDepthTexture` sets it), GrabPass, camera depth texture. The camera
   renders as Unity's does on D3D: into a flipped render texture, HDR (`Rgba16Float`) at the
   quality level's MSAA (2×) and blitted to 8-bit sRGB (without HDR: the target's MSAA, 8-bit).
-  Texture import dilates under transparent texels like Unity's; anisotropic filtering is
+  Texture import follows the 2022.3 importer: `alphaIsTransparency` dilation is its jump
+  flood (`AlphaDilateImageWithConfig`), normal maps use its (1, y, y, x) layout, mips are a
+  float Box chain averaged in linear space (`ComputeNextMipLevel`); texels then match Unity's
+  imported BC7 within its encoding error (mean ≤ 0.5/255 at mip 0). Anisotropic filtering is
   forced as at Ultra. Bone world matrices are bit-exact with Unity's. Geometry and
   tessellation passes are skipped (no such stages in passthrough). Animation: generic
   curves, humanoid muscles, foot IK and animator controllers, checked against Unity's
@@ -156,12 +162,14 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   `Skeleton2BoneIK` with its knee reset and acos/sin/cos polynomials, `ReachGoalRotation` →
   `HumanFixEndDoF`, then `TwistSolve`; each checked against the player code in an emulator):
   IK poses within 0.0004°. Avatar-masked SSIM vs Unity (`reference` example) at
-  rest: 0.986 (front) / 0.999 (face); with Unity's own imported texels 0.994 / 0.999 and
-  95% / 97% of avatar pixels bit-exact. Clip shots 0.56–0.80 (before the body frame fix): humanoid pose differences
-  (≤ 1°, a few mm) move edges. Open for exact parity: Unity's skinning arithmetic (ULP-level
-  vertex differences), the runtime's quaternion normalization (≤ 2 ULP), discrete
-  (int/bool) float bindings compile as Unity's integer curves (not modelled), BC7/DXT encoding (bc7e/ISPC), Unity's own
-  screen-space shadow collector. Editor and MCP server not started.
+  rest: 0.987 (front) / 0.999 (face); with Unity's own imported texels 0.994 / 0.999 and
+  95% / 97% of avatar pixels bit-exact; shadow shots 0.985 / 0.993; clip shots 0.986–0.989.
+  Left open because the differences are not visible: BC7/DXT encoding (Unity's encoder;
+  against Unity's texels our render differs by 0.3/255 on average, 99% of pixels within
+  5/255), Unity's skinning arithmetic (ULP-level vertices; posed shots score as the rest
+  pose), the runtime's quaternion normalization (≤ 2 ULP), the shadow map's own matrices and
+  bias (stable fit, near-plane offset not traced), discrete (int/bool) float bindings
+  compiling as Unity's integer curves. Editor and MCP server not started.
 
 ### Phase 5: Avatar
 - Humanoid `Avatar` (AvatarConstant), validated vs ≥ 10 rigs.
