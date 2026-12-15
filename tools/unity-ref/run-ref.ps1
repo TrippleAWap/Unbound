@@ -17,6 +17,7 @@ param(
     [string] $Package = '',                       # REF_PACKAGE: .unitypackage to import (RefAvatar)
     [string] $Prefab = '',                        # REF_PREFAB: prefab path in the package (RefAvatar)
     [string] $Clips = '',                         # REF_CLIPS: ';'-separated clip paths (RefAvatar)
+    [string] $Textures = '',                      # REF_TEXTURES: ';'-separated texture paths to dump as imported (RefAvatar)
     [switch] $Graphics                            # keep a GPU device (screenshots); default -nographics
 )
 $ErrorActionPreference = 'Stop'
@@ -53,6 +54,7 @@ $env:REF_SHADERS = $Shaders
 $env:REF_PACKAGE = $Package
 $env:REF_PREFAB = $Prefab
 $env:REF_CLIPS = $Clips
+$env:REF_TEXTURES = $Textures
 $log = Join-Path $Out "$Name-unity.log"
 
 # Job object: caps committed memory of Unity and every child (shader compilers, etc.) and

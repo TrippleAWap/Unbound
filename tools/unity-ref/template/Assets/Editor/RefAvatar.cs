@@ -2,6 +2,8 @@
 // project), instantiates an avatar prefab in a fixed scene (the same camera, light, ambient,
 // reflection and background as renderer::reference), and writes:
 //   <out>/rest-front.png, rest-face.png        rendered with Unity
+//   <out>/tex-<name>.png                       REF_TEXTURES as imported (mip 0)
+//   <out>/materials.json                       each renderer's materials and resolved shaders
 //   <out>/clip-<n>-<k>.png                     REF_CLIPS sampled at 0, 1/3, 2/3 of their length
 //   <out>/humanoid.json                        HumanPoseHandler ground truth: random muscle
 //                                              poses and sampled clips, with every node's
@@ -48,6 +50,11 @@ public static class RefAvatar
         var root = (GameObject)UnityEngine.Object.Instantiate(prefab);
         root.transform.position = Vector3.zero;
         root.transform.rotation = Quaternion.identity;
+        // Camera.Render outside the player loop reuses the last skinning unless forced.
+        foreach (var smr in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+        {
+            smr.forceMatrixRecalculationPerRender = true;
+        }
 
         var lightGo = new GameObject("Directional Light");
         var light = lightGo.AddComponent<Light>();
@@ -85,6 +92,42 @@ public static class RefAvatar
         cam.nearClipPlane = 0.01f;
         cam.farClipPlane = 100f;
         cam.allowMSAA = true;
+
+        // Imported texture pixels (mip 0, after the importer's processing) for REF_TEXTURES.
+        foreach (var texPath in (Environment.GetEnvironmentVariable("REF_TEXTURES") ?? "")
+                     .Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var tex = AssetDatabase.LoadAssetAtPath<Texture2D>(texPath);
+            if (tex == null) { Debug.LogWarning("RefAvatar: no texture " + texPath); continue; }
+            var rt = RenderTexture.GetTemporary(tex.width, tex.height, 0, RenderTextureFormat.ARGB32,
+                RenderTextureReadWrite.sRGB);
+            Graphics.Blit(tex, rt);
+            var prev = RenderTexture.active;
+            RenderTexture.active = rt;
+            var copy = new Texture2D(tex.width, tex.height, TextureFormat.RGBA32, false, false);
+            copy.ReadPixels(new Rect(0, 0, tex.width, tex.height), 0, 0);
+            RenderTexture.active = prev;
+            RenderTexture.ReleaseTemporary(rt);
+            File.WriteAllBytes(Path.Combine(outDir, "tex-" + Path.GetFileNameWithoutExtension(texPath) + ".png"),
+                copy.EncodeToPNG());
+        }
+
+        // What Unity resolved each renderer's materials to (missing shaders, fallbacks).
+        var mats = new StringBuilder("[");
+        foreach (var r in root.GetComponentsInChildren<Renderer>(true))
+        {
+            foreach (var m in r.sharedMaterials)
+            {
+                if (mats.Length > 1) mats.Append(',');
+                var sh = m == null ? null : m.shader;
+                mats.Append("{\"renderer\":\"").Append(r.name).Append("\",\"material\":\"")
+                    .Append(m == null ? "" : m.name).Append("\",\"shader\":\"")
+                    .Append(sh == null ? "" : sh.name).Append("\",\"supported\":")
+                    .Append(sh != null && sh.isSupported ? "true" : "false").Append(",\"passes\":")
+                    .Append(m == null ? 0 : m.passCount).Append('}');
+            }
+        }
+        File.WriteAllText(Path.Combine(outDir, "materials.json"), mats.Append(']').ToString());
 
         // Rest-pose bounds from the renderers (same framing rule as renderer::reference).
         var bounds = RestBounds(root);
@@ -194,17 +237,35 @@ public static class RefAvatar
             {
                 Restore(root.transform, rest);
                 float t = clip.length * k / 3f;
-                clip.SampleAnimation(root, t);
+                Sample(root, clip, t);
                 Shot(cam, new Vector3(center.x, center.y, center.z + dist),
                     Path.Combine(outDir, "clip-" + ci + "-" + k + ".png"), Width, Height);
                 json.Append(ci + k > 0 ? "," : "").Append("{\"path\":\"").Append(clipPath)
                     .Append("\",\"time\":").Append(F(t)).Append(",\"nodes\":").Append(Nodes(root.transform)).Append('}');
+                EndSample();
             }
             ci++;
         }
         json.Append("]}");
         File.WriteAllText(Path.Combine(outDir, "humanoid.json"), json.ToString());
         Debug.Log("RefAvatar: done");
+    }
+
+    // AnimationClip.SampleAnimation ignores humanoid (muscle) curves in the editor; sample
+    // the way the Animation window does instead (no root motion, no foot IK; the preview
+    // solver does neither yet). Leaves animation mode on: the caller shoots, then calls
+    // EndSample, which restores the scene.
+    static void Sample(GameObject root, AnimationClip clip, float t)
+    {
+        if (!AnimationMode.InAnimationMode()) AnimationMode.StartAnimationMode();
+        AnimationMode.BeginSampling();
+        AnimationMode.SampleAnimationClip(root, clip, t);
+        AnimationMode.EndSampling();
+    }
+
+    static void EndSample()
+    {
+        if (AnimationMode.InAnimationMode()) AnimationMode.StopAnimationMode();
     }
 
     static Bounds RestBounds(GameObject root)

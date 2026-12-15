@@ -28,9 +28,20 @@ Run rules (enforced by `run-ref.ps1`):
 # (rest-front.png, rest-face.png, clip-<i>-<k>.png at 0, 1/3, 2/3 of each clip) and writes
 # humanoid.json: HumanPoseHandler ground truth (random, per-muscle and body poses) that
 # `cargo run -p renderer --example humanoid_check` compares our humanoid solver against.
-# -Graphics drops -nographics so the cameras can render.
+# Clips are sampled like the Animation window (AnimationMode; SampleAnimationClip ignores
+# humanoid curves in the editor). Also writes materials.json (each renderer's materials and the
+# shader Unity resolved, e.g. Hidden/InternalErrorShader for a missing one) and, for -Textures,
+# tex-<name>.png: the texture as imported. -Graphics drops -nographics so the cameras can render.
 ./run-ref.ps1 ... -Method RefAvatar.Capture -Graphics -Package <pkg> -Prefab 'Assets/.../X.prefab' `
-  -Clips 'Assets/a.anim;Assets/b.anim' -Out <dir>
+  -Clips 'Assets/a.anim;Assets/b.anim' [-Textures 'Assets/t.png'] -Out <dir>
+```
+
+Compare our renders with a capture (SSIM per shot, side-by-side `cmp-*.png`) and our humanoid
+solver with its poses (per-bone rotation and hips position error):
+
+```powershell
+cargo run --release -p renderer --example reference -- <pkg> <prefab> <builtin_shaders dir> <capture dir> <out dir>
+cargo run --release -p renderer --example humanoid_check -- <pkg> <prefab> <capture dir>/humanoid.json
 ```
 
 Both switch the project to StandaloneWindows64 and linear color space, as VRChat projects use.
