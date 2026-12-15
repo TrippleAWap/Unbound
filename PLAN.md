@@ -128,15 +128,15 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   are Mecanim's own (`HumanComputeOrientation`, `HumanComputeBoneMassCenter`, read from the
   2022.3.22f1 player with its shipped PDB): unnormalized cross-product columns through
   Mecanim's matrix→quaternion, per-bone mass points (including its left forearm quirk);
-  set/random/body poses now match to the ULP floor with 0.00 mm hips error. Left: clip root
-  settings. Unity bakes root motion through `EvaluateRootMotion`/`LoopX` (`m_Level`,
-  `m_OrientationOffsetY`, "based upon feet" from the clip's own foot goals at the start);
-  we ignore level/orientation offsets and measure feet on the retargeted pose (1.4 mm off).
+  set/random/body poses now match to the ULP floor with 0.00 mm hips error. Clip root
+  settings follow Mecanim's `EvaluateRootMotion`/`LoopX` (bake flags, "based upon"
+  original/start/feet, `m_Level`, `m_OrientationOffsetY`; checked against that code run in
+  an emulator for every flag combination): clip hips 0.00 mm.
   Foot IK lower legs ≤ 0.44°. Avatar-masked SSIM vs Unity (`reference` example) at
   rest: 0.986 (front) / 0.999 (face); with Unity's own imported texels 0.994 / 0.999 and
   95% / 97% of avatar pixels bit-exact. Clip shots 0.56–0.80 (before the body frame fix): humanoid pose differences
   (≤ 1°, a few mm) move edges. Open for exact parity: Unity's skinning arithmetic (ULP-level
-  vertex differences), clip root settings above, streamed (Hermite)
+  vertex differences), foot IK (≤ 0.44°), streamed (Hermite)
   curves (within 2.6e-6 of Unity, not bit-exact), BC7/DXT encoding (bc7e/ISPC), Unity's own
   screen-space shadow collector. Editor and MCP server not started.
 

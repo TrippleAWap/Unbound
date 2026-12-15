@@ -75,9 +75,7 @@ struct Rig {
     leg_stretch: f32,
     /// Avatar skeleton-pose local position per human bone.
     local_positions: Vec<Option<[f32; 3]>>,
-    /// The avatar's rest pose, and its left and right foot bottom heights (foot IK and clips
-    /// whose root height is based upon the feet).
-    rest: Pose,
+    /// Left and right foot bottom heights (foot IK).
     rest_feet: [f32; 2],
 }
 
@@ -164,7 +162,6 @@ impl Bindings {
             .collect();
         let mut masses = h.masses.clone();
         masses.resize(25, 0.0);
-        let rest = Pose::rest(av);
         // Mecanim's foot bottom height is the foot's axes length (`Animator.leftFeetBottomHeight`
         // reads `m_AxesArray[foot].m_Length`).
         let rest_feet = [5, 6].map(|i| {
@@ -186,7 +183,6 @@ impl Bindings {
                 .iter()
                 .map(|b| b.as_ref().and_then(|b| b.local_position))
                 .collect(),
-            rest,
             rest_feet,
         });
         missing
@@ -381,35 +377,98 @@ pub fn apply(b: &Bindings, clip: &Clip, t: f32, state: &mut AnimState) -> ApplyR
 /// Evaluates the clip at clip-local time `t` into `out`.
 pub fn sample(b: &Bindings, clip: &Clip, t: f32, out: &mut Sample) -> ApplyReport {
     let rep = sample_curves(b, clip, t, out);
-    if clip.y_from_feet
-        && let Some(rig) = &b.rig
-        && let Some(y) = out.floats.get_mut(&Prop::RootT(1))
-    {
-        // Without root motion, Unity keeps the root at the height of the lowest foot at the
-        // clip start ("based upon feet"); the body sits that much lower. [uncertain] Unity
-        // measures from each foot's bottom, which the avatar asset doesn't store; the foot's
-        // rest height stands in for it (within ~1.5 mm on the reference avatar).
-        let mut start = Sample::default();
-        sample_curves(b, clip, clip.range.0, &mut start);
-        let (muscles, root_t, root_q) = humanoid_inputs(rig, &start);
-        let mut pose = rig.rest.clone();
-        apply_humanoid(&b.parents, rig, &muscles, root_t, root_q, &mut pose);
-        let lowest = ["LeftFoot", "RightFoot"]
-            .iter()
-            .zip(rig.rest_feet)
-            .filter_map(|(f, rest)| {
-                let i = import::humanoid::bone_index(f)?;
-                let (n, _) = rig.bones.get(i).copied().flatten()?;
-                Some(world_pos(&b.parents, &pose, n)[1] - rest)
-            })
-            .reduce(f32::min);
-        if let Some(h) = lowest
-            && rig.scale > 0.0
-        {
-            *y -= h / rig.scale;
-        }
+    if b.rig.is_some() {
+        bake_root(b, clip, out);
     }
     rep
+}
+
+/// Mecanim's root motion for a clip played without applying it (`EvaluateRootMotion` and
+/// `LoopX`, read from the 2022.3.22f1 player): the motion is the body's position and yaw
+/// (offset by `m_Level` and `m_OrientationOffsetY`, relative to the clip start where the
+/// settings say so), with baked components pinned to the start; the pose keeps the body
+/// relative to that motion. Rewrites the sample's body (`RootT`/`RootQ`) in place.
+fn bake_root(b: &Bindings, clip: &Clip, out: &mut Sample) {
+    let body_t = |s: &Sample| -> Option<[f32; 3]> {
+        let c = |k: u8| s.floats.get(&Prop::RootT(k)).copied();
+        Some([c(0)?, c(1)?, c(2)?])
+    };
+    let Some(t) = body_t(out) else { return };
+    let q = out
+        .rotations
+        .get(&None)
+        .copied()
+        .unwrap_or([0.0, 0.0, 0.0, 1.0]);
+    let mut start = Sample::default();
+    sample_curves(b, clip, clip.range.0, &mut start);
+    let t0 = body_t(&start).unwrap_or([0.0; 3]);
+    let q0 = start
+        .rotations
+        .get(&None)
+        .copied()
+        .unwrap_or([0.0, 0.0, 0.0, 1.0]);
+    let soles = [0u8, 1].map(|side| {
+        std::array::from_fn(|c| {
+            start
+                .floats
+                .get(&Prop::Goal(side, c as u8))
+                .copied()
+                .unwrap_or(0.0)
+        })
+    });
+    let (pt, pq) = root_pose(&clip.root, (t, q), (t0, q0), soles);
+    for (k, v) in pt.into_iter().enumerate() {
+        out.floats.insert(Prop::RootT(k as u8), v);
+    }
+    out.rotations.insert(None, pq);
+}
+
+/// The body relative to Mecanim's root motion: `(t, q)` is the clip's body now, `(t0, q0)`
+/// at the clip start, `soles` its foot goal positions at the start (body-relative).
+fn root_pose(
+    r: &import::clip::RootMotion,
+    (t, q): ([f32; 3], [f32; 4]),
+    (t0, q0): ([f32; 3], [f32; 4]),
+    soles: [[f32; 3]; 2],
+) -> ([f32; 3], [f32; 4]) {
+    let yaw_of = |q: [f32; 4]| qnorm([0.0, q[1], 0.0, q[3]]);
+    // The start reference; "based upon feet" takes the lowest sole of the clip's own foot
+    // goals at the start (goals are body-relative and sit at the sole).
+    let mut ref_t = t0;
+    if r.height_from_feet {
+        for sole in soles {
+            ref_t[1] = ref_t[1].min(t0[1] + qrotate(q0, sole)[1]);
+        }
+    }
+    let mut off = [0.0, r.level, 0.0];
+    if r.original_y {
+        off[1] = r.level - ref_t[1];
+    }
+    if r.original_xz {
+        off[0] = -ref_t[0];
+        off[2] = -ref_t[2];
+    }
+    let half = (r.orientation_offset_y * (std::f32::consts::PI / 180.0)) * 0.5;
+    let mut off_q = qnorm([0.0, half.tan(), 0.0, 1.0]);
+    if r.original_orientation {
+        off_q = qnorm(qmul(qconj(yaw_of(q0)), off_q));
+    }
+    let ref_t: [f32; 3] = std::array::from_fn(|k| ref_t[k] + off[k]);
+    let ref_q = qnorm(qmul(yaw_of(q0), off_q));
+    let mut mt: [f32; 3] = std::array::from_fn(|k| t[k] + off[k]);
+    let mut mq = qnorm(qmul(yaw_of(q), off_q));
+    if r.bake_orientation {
+        mq = ref_q;
+    }
+    if r.bake_y {
+        mt[1] = ref_t[1];
+    }
+    if r.bake_xz {
+        mt[0] = ref_t[0];
+        mt[2] = ref_t[2];
+    }
+    let pt = qrotate(qconj(mq), std::array::from_fn(|k| t[k] - mt[k]));
+    (pt, qnorm(qmul(qconj(mq), q)))
 }
 
 /// Muscles, body position and body rotation of a humanoid sample.
@@ -449,14 +508,6 @@ fn sample_curves(b: &Bindings, clip: &Clip, t: f32, out: &mut Sample) -> ApplyRe
                 continue;
             }
             if let Some(c) = a.strip_prefix("RootT.").and_then(comp) {
-                // Without root motion (VRChat avatars), Unity keeps the root where the body's
-                // XZ was at the clip start when XZ is baked into the pose "based upon center
-                // of mass"; matches Unity's AnimationMode sampling.
-                let v = if clip.xz_from_start && c != 1 {
-                    v - clip.eval(curve, clip.range.0)[0]
-                } else {
-                    v
-                };
                 out.floats.insert(Prop::RootT(c.min(2)), v);
                 rep.humanoid += 1;
             } else if let Some(c) = a.strip_prefix("RootQ.").and_then(comp) {
@@ -1254,5 +1305,67 @@ mod tests {
         let o = super::mat_to_quat(super::cross(y, z), y, z);
         let dot: f32 = (0..4).map(|k| q[k] * o[k]).sum();
         assert!(dot.abs() < 1.0 - 1e-7, "{q:?} {o:?}");
+    }
+
+    #[test]
+    fn root_pose_matches_mecanim() {
+        // Vectors from Mecanim's own EvaluateRootMotion (2022.3.22f1 player code, run in an
+        // emulator on these inputs).
+        use import::clip::RootMotion;
+        let now = (
+            [0.3, 1.05, 0.5],
+            [0.051_110_9, 0.338_179_6, 0.140_425_9, 0.929_140_9],
+        );
+        let start = (
+            [0.1, 0.9, 0.2],
+            [0.099_453_5, 0.086_720_3, -0.008_701_1, 0.991_217_9],
+        );
+        let soles = [[-0.1, -0.85, 0.05], [0.12, -0.8, -0.02]];
+        let all = |bake, original| RootMotion {
+            bake_orientation: bake,
+            bake_y: bake,
+            bake_xz: bake,
+            original_orientation: original,
+            original_y: original,
+            original_xz: original,
+            ..RootMotion::default()
+        };
+        let cases = [
+            (all(true, true), now),
+            (
+                RootMotion {
+                    height_from_feet: true,
+                    level: -0.2,
+                    orientation_offset_y: 30.0,
+                    ..all(true, false)
+                },
+                (
+                    [-0.039_627_5, 1.192_990_1, 0.358_370_9],
+                    [0.0, 0.0, 0.149_438_1, 0.988_771_2],
+                ),
+            ),
+            (
+                RootMotion {
+                    bake_y: true,
+                    original_orientation: true,
+                    original_xz: true,
+                    level: 0.05,
+                    orientation_offset_y: -45.0,
+                    ..all(false, false)
+                },
+                (
+                    [0.148_356_4, 0.1, 0.167_303_2],
+                    [0.069_002_9, 0.456_563_7, 0.132_553_2, 0.877_050_7],
+                ),
+            ),
+        ];
+        for (r, (wt, wq)) in cases {
+            let (t, q) = super::root_pose(&r, now, start, soles);
+            let dq: f32 = (0..4).map(|k| q[k] * wq[k]).sum();
+            assert!(
+                (0..3).all(|k| (t[k] - wt[k]).abs() < 1e-5) && dq.abs() > 1.0 - 1e-6,
+                "{r:?}: {t:?} {q:?}"
+            );
+        }
     }
 }

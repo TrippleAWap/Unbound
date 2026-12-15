@@ -167,15 +167,51 @@ pub struct Clip {
     pub range: (f32, f32),
     /// `m_LoopTime`.
     pub looping: bool,
-    /// Root position XZ baked into the pose relative to the body's (center of mass) XZ at the
-    /// clip start: `m_LoopBlendPositionXZ` set and `m_KeepOriginalPositionXZ` clear.
-    pub xz_from_start: bool,
-    /// Root height baked into the pose "based upon feet": `m_LoopBlendPositionY` and
-    /// `m_HeightFromFeet` set, `m_KeepOriginalPositionY` clear.
-    pub y_from_feet: bool,
+    /// Root transform settings (`m_AnimationClipSettings`): how Mecanim bakes root motion.
+    pub root: RootMotion,
     /// `m_SampleRate` when the clip compiles to dense curves (`m_UseHighQualityCurve: 0`);
     /// `None` for Hermite (streamed) curves.
     pub dense_rate: Option<f32>,
+}
+
+/// A clip's root transform settings, as Mecanim's `ClipMuscleConstant` carries them (the
+/// `m_AnimationClipSettings` fields of the same names). Defaults are Unity's for a new clip.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RootMotion {
+    /// `m_LoopBlendOrientation`: root rotation baked into the pose.
+    pub bake_orientation: bool,
+    /// `m_LoopBlendPositionY`: root height baked into the pose.
+    pub bake_y: bool,
+    /// `m_LoopBlendPositionXZ`: root XZ baked into the pose.
+    pub bake_xz: bool,
+    /// `m_KeepOriginalOrientation`: based upon the original rotation, not the start's.
+    pub original_orientation: bool,
+    /// `m_KeepOriginalPositionY`: based upon the original height, not the start's.
+    pub original_y: bool,
+    /// `m_KeepOriginalPositionXZ`: based upon the original XZ, not the start's.
+    pub original_xz: bool,
+    /// `m_HeightFromFeet`: the start height is the lowest foot's, not the body's.
+    pub height_from_feet: bool,
+    /// `m_Level`: root height offset (human-normalized units).
+    pub level: f32,
+    /// `m_OrientationOffsetY`: root yaw offset in degrees.
+    pub orientation_offset_y: f32,
+}
+
+impl Default for RootMotion {
+    fn default() -> Self {
+        RootMotion {
+            bake_orientation: false,
+            bake_y: false,
+            bake_xz: false,
+            original_orientation: false,
+            original_y: true,
+            original_xz: false,
+            height_from_feet: false,
+            level: 0.0,
+            orientation_offset_y: 0.0,
+        }
+    }
 }
 
 impl Clip {
@@ -291,10 +327,23 @@ impl Clip {
             self.range = (a, b);
         }
         self.looping = flag("m_LoopTime");
-        self.xz_from_start = flag("m_LoopBlendPositionXZ") && !flag("m_KeepOriginalPositionXZ");
-        self.y_from_feet = flag("m_LoopBlendPositionY")
-            && flag("m_HeightFromFeet")
-            && !flag("m_KeepOriginalPositionY");
+        let d = RootMotion::default();
+        let opt = |k: &str, def: bool| {
+            s.get(k)
+                .and_then(crate::yaml::Node::as_i64)
+                .map_or(def, |x| x != 0)
+        };
+        self.root = RootMotion {
+            bake_orientation: opt("m_LoopBlendOrientation", d.bake_orientation),
+            bake_y: opt("m_LoopBlendPositionY", d.bake_y),
+            bake_xz: opt("m_LoopBlendPositionXZ", d.bake_xz),
+            original_orientation: opt("m_KeepOriginalOrientation", d.original_orientation),
+            original_y: opt("m_KeepOriginalPositionY", d.original_y),
+            original_xz: opt("m_KeepOriginalPositionXZ", d.original_xz),
+            height_from_feet: opt("m_HeightFromFeet", d.height_from_feet),
+            level: num("m_Level").unwrap_or(d.level),
+            orientation_offset_y: num("m_OrientationOffsetY").unwrap_or(d.orientation_offset_y),
+        };
     }
 
     /// Reads `m_UseHighQualityCurve` and `m_SampleRate` from a YAML clip body.
@@ -448,7 +497,9 @@ mod tests {
         let mut c = Clip::default();
         c.apply_settings(&s);
         assert_eq!(c.range, (0.5, 1.5333333));
-        assert!(c.looping && c.xz_from_start && !c.y_from_feet);
+        assert!(c.looping && c.root.bake_xz && !c.root.original_xz);
+        // Unset fields keep Unity's defaults.
+        assert!(c.root.original_y && !c.root.bake_y && c.root.level == 0.0);
     }
 
     #[test]
