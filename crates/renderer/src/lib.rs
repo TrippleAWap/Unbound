@@ -19,3 +19,5 @@ pub mod uniforms;
 
 #[cfg(windows)]
 pub mod animate;
+#[cfg(windows)]
+pub mod animator;

@@ -48,6 +48,10 @@ impl AnimState {
 /// Resolves clip binding paths to nodes and renderers.
 pub struct Bindings {
     node_by_path: HashMap<String, usize>,
+    /// Path of each node relative to the root.
+    pub paths: Vec<String>,
+    /// Node of each avatar renderer.
+    pub renderer_nodes: Vec<usize>,
     renderer_by_node: HashMap<usize, usize>,
     /// Blend-shape channel names and name hashes per renderer.
     channels: Vec<Vec<(String, u32)>>,
@@ -106,6 +110,8 @@ impl Bindings {
             .collect();
         Bindings {
             node_by_path,
+            renderer_nodes: av.renderers.iter().map(|r| r.node).collect(),
+            paths,
             renderer_by_node,
             channels,
             parents: av.nodes.iter().map(|n| n.parent).collect(),
@@ -169,19 +175,208 @@ pub struct ApplyReport {
     pub unresolved: Vec<String>,
 }
 
+/// A property animation can write.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Prop {
+    /// GameObject active flag, by node.
+    Active(usize),
+    /// `Renderer.enabled`, by avatar renderer.
+    Enabled(usize),
+    /// Blend-shape weight: renderer, channel.
+    Blend(usize, usize),
+    /// Material property component: renderer, property, component (0 for scalars).
+    Material(usize, String, u8),
+    /// Local position component.
+    Position(usize, u8),
+    /// Local scale component.
+    Scale(usize, u8),
+    /// Humanoid muscle: human bone, axis.
+    Muscle(usize, u8),
+    /// Humanoid body position component (`RootT`, in human-scale units).
+    RootT(u8),
+}
+
+/// Animation values at one moment: what a clip, blend tree, state or layer produces.
+#[derive(Debug, Clone, Default)]
+pub struct Sample {
+    /// Float properties.
+    pub floats: HashMap<Prop, f32>,
+    /// Rotations: local rotation by node, or the humanoid body rotation (`RootQ`) for `None`.
+    pub rotations: HashMap<Option<usize>, [f32; 4]>,
+    /// Material slots (renderer, slot) → material GUID, with the weight it was written at.
+    pub objects: HashMap<(usize, usize), (Option<String>, f32)>,
+}
+
+impl Sample {
+    /// Whether the sample drives the humanoid.
+    pub fn is_humanoid(&self) -> bool {
+        self.rotations.contains_key(&None)
+            || self
+                .floats
+                .keys()
+                .any(|k| matches!(k, Prop::Muscle(..) | Prop::RootT(_)))
+    }
+
+    /// Weighted sum of samples (weights should sum to 1). A property missing from some inputs
+    /// takes `defaults`' value there, as Unity does inside blend trees.
+    pub fn blend(inputs: &[(&Sample, f32)], defaults: &Sample) -> Sample {
+        let mut out = Sample::default();
+        let keys: std::collections::HashSet<&Prop> =
+            inputs.iter().flat_map(|(s, _)| s.floats.keys()).collect();
+        for k in keys {
+            let v = inputs
+                .iter()
+                .map(|(s, w)| {
+                    w * s
+                        .floats
+                        .get(k)
+                        .or_else(|| defaults.floats.get(k))
+                        .copied()
+                        .unwrap_or(0.0)
+                })
+                .sum();
+            out.floats.insert(k.clone(), v);
+        }
+        let rkeys: std::collections::HashSet<Option<usize>> = inputs
+            .iter()
+            .flat_map(|(s, _)| s.rotations.keys().copied())
+            .collect();
+        for k in rkeys {
+            let mut acc = [0.0f32; 4];
+            for (s, w) in inputs {
+                let q = s
+                    .rotations
+                    .get(&k)
+                    .or_else(|| defaults.rotations.get(&k))
+                    .copied()
+                    .unwrap_or([0.0, 0.0, 0.0, 1.0]);
+                acc = add_aligned(acc, q, *w);
+            }
+            out.rotations.insert(k, qnorm(acc));
+        }
+        for (s, w) in inputs {
+            for (k, (g, _)) in &s.objects {
+                let e = out.objects.entry(*k).or_insert((None, f32::MIN));
+                if *w > e.1 {
+                    *e = (g.clone(), *w);
+                }
+            }
+        }
+        out
+    }
+
+    /// Layers `top` over `self` with weight `w`: override (lerp toward `top`) or, given an
+    /// additive `reference` (Unity: the motion's first frame), adds `top`'s difference from it.
+    /// Missing base values come from `defaults`. Only properties `top` has are touched; `keep`
+    /// filters them (layer masks).
+    #[allow(clippy::too_many_arguments)]
+    pub fn layer(
+        &mut self,
+        top: &Sample,
+        w: f32,
+        reference: Option<&Sample>,
+        defaults: &Sample,
+        keep: &dyn Fn(&Prop) -> bool,
+        keep_rot: &dyn Fn(Option<usize>) -> bool,
+    ) {
+        if w <= 0.0 {
+            return;
+        }
+        for (k, v) in &top.floats {
+            if !keep(k) {
+                continue;
+            }
+            let base = self
+                .floats
+                .get(k)
+                .or_else(|| defaults.floats.get(k))
+                .copied()
+                .unwrap_or(0.0);
+            let nv = if let Some(r) = reference {
+                base + w * (v - r.floats.get(k).copied().unwrap_or(*v))
+            } else {
+                base + w * (v - base)
+            };
+            self.floats.insert(k.clone(), nv);
+        }
+        for (k, q) in &top.rotations {
+            if !keep_rot(*k) {
+                continue;
+            }
+            let base = self
+                .rotations
+                .get(k)
+                .or_else(|| defaults.rotations.get(k))
+                .copied()
+                .unwrap_or([0.0, 0.0, 0.0, 1.0]);
+            let target = if let Some(r) = reference {
+                let d = r.rotations.get(k).copied().unwrap_or(*q);
+                qnorm(qmul(base, qmul(qconj(d), *q)))
+            } else {
+                *q
+            };
+            let nq = qnorm(add_aligned(base.map(|x| x * (1.0 - w)), target, w));
+            self.rotations.insert(*k, nq);
+        }
+        for (k, (g, tw)) in &top.objects {
+            // Object references don't blend: the layer wins once it has any weight.
+            let _ = tw;
+            if reference.is_none() {
+                self.objects.insert(*k, (g.clone(), 1.0));
+            }
+        }
+    }
+}
+
+/// `acc + w·q`, with `q` flipped into `acc`'s hemisphere.
+fn add_aligned(acc: [f32; 4], q: [f32; 4], w: f32) -> [f32; 4] {
+    let d: f32 = (0..4).map(|i| acc[i] * q[i]).sum();
+    let s = if d < 0.0 { -w } else { w };
+    std::array::from_fn(|i| acc[i] + s * q[i])
+}
+
 /// Writes the clip's values at playback time `t` into `state`.
 pub fn apply(b: &Bindings, clip: &Clip, t: f32, state: &mut AnimState) -> ApplyReport {
-    let t = clip.local_time(t);
+    let mut s = Sample::default();
+    let rep = sample(b, clip, clip.local_time(t), &mut s);
+    write(b, &s, state);
+    rep
+}
+
+/// Evaluates the clip at clip-local time `t` into `out`.
+pub fn sample(b: &Bindings, clip: &Clip, t: f32, out: &mut Sample) -> ApplyReport {
     let mut rep = ApplyReport::default();
     for (bind, curve) in &clip.floats {
+        let v = curve.eval(t)[0];
         if bind.class_id == 95 {
+            let a = bind.attribute.as_str();
+            let comp = |s: &str| match s {
+                "x" => Some(0u8),
+                "y" => Some(1),
+                "z" => Some(2),
+                "w" => Some(3),
+                _ => None,
+            };
+            if b.rig.is_none() {
+                continue;
+            }
+            if let Some(c) = a.strip_prefix("RootT.").and_then(comp) {
+                out.floats.insert(Prop::RootT(c.min(2)), v);
+                rep.humanoid += 1;
+            } else if let Some(c) = a.strip_prefix("RootQ.").and_then(comp) {
+                let q = out.rotations.entry(None).or_insert([0.0, 0.0, 0.0, 1.0]);
+                q[usize::from(c)] = v;
+                rep.humanoid += 1;
+            } else if let Some((bone, axis)) = muscle_target(a) {
+                out.floats.insert(Prop::Muscle(bone, axis as u8), v);
+                rep.humanoid += 1;
+            }
             continue;
         }
         if !matches!(bind.class_id, 1 | 4 | 137) {
             rep.non_visual += 1;
             continue;
         }
-        let v = curve.eval(t)[0];
         let Some(&node) = b.node_by_path.get(&bind.path) else {
             rep.unresolved
                 .push(format!("{}:{}", bind.path, bind.attribute));
@@ -189,66 +384,48 @@ pub fn apply(b: &Bindings, clip: &Clip, t: f32, state: &mut AnimState) -> ApplyR
         };
         let renderer = b.renderer_by_node.get(&node).copied();
         let a = bind.attribute.as_str();
-        let ok = match (bind.class_id, renderer) {
-            (1, _) if a == "m_IsActive" => {
-                state.pose.active[node] = v > 0.5;
-                true
-            }
-            (137, Some(r)) if a == "m_Enabled" => {
-                state.renderer_enabled[r] = v > 0.5;
-                true
-            }
+        let prop = match (bind.class_id, renderer) {
+            (1, _) if a == "m_IsActive" => Some(Prop::Active(node)),
+            (137, Some(r)) if a == "m_Enabled" => Some(Prop::Enabled(r)),
             (137, Some(r)) => {
                 if let Some(name) = a.strip_prefix("blendShape.") {
-                    match channel(&b.channels[r], name) {
-                        Some(ch) => {
-                            let w = &mut state.blend_weights[r];
-                            if w.len() <= ch {
-                                w.resize(ch + 1, 0.0);
-                            }
-                            w[ch] = v;
-                            true
-                        }
-                        None => false,
-                    }
+                    channel(&b.channels[r], name).map(|ch| Prop::Blend(r, ch))
                 } else if let Some(prop) = a.strip_prefix("material.") {
                     let (name, comp) = split_component(prop);
-                    let e = state.material_props[r]
-                        .entry(name.to_string())
-                        .or_insert([None; 4]);
-                    match comp {
-                        Some(c) => e[c] = Some(v),
-                        None => e[0] = Some(v),
-                    }
-                    true
+                    Some(Prop::Material(r, name.to_string(), comp.unwrap_or(0) as u8))
                 } else {
-                    false
+                    None
                 }
             }
             (4, _) => {
-                let p = &mut state.pose;
-                match a {
-                    "m_LocalPosition.x" => p.position[node][0] = v,
-                    "m_LocalPosition.y" => p.position[node][1] = v,
-                    "m_LocalPosition.z" => p.position[node][2] = v,
-                    "m_LocalScale.x" => p.scale[node][0] = v,
-                    "m_LocalScale.y" => p.scale[node][1] = v,
-                    "m_LocalScale.z" => p.scale[node][2] = v,
-                    _ => {}
+                let c = |s: &str| match s {
+                    "x" => Some(0u8),
+                    "y" => Some(1),
+                    "z" => Some(2),
+                    _ => None,
+                };
+                if let Some(k) = a.strip_prefix("m_LocalPosition.").and_then(c) {
+                    Some(Prop::Position(node, k))
+                } else {
+                    a.strip_prefix("m_LocalScale.")
+                        .and_then(c)
+                        .map(|k| Prop::Scale(node, k))
                 }
-                a.starts_with("m_Local")
             }
-            _ => false,
+            _ => None,
         };
-        if ok {
-            rep.applied += 1;
-        } else {
-            rep.unresolved
-                .push(format!("{}:{} (class {})", bind.path, a, bind.class_id));
+        match prop {
+            Some(p) => {
+                out.floats.insert(p, v);
+                rep.applied += 1;
+            }
+            None => rep
+                .unresolved
+                .push(format!("{}:{} (class {})", bind.path, a, bind.class_id)),
         }
     }
     for (bind, keys) in &clip.pptrs {
-        let Some(k) = import::clip::Clip::pptr_key(keys, t) else {
+        let Some(k) = Clip::pptr_key(keys, t) else {
             continue;
         };
         let slot = bind
@@ -256,25 +433,25 @@ pub fn apply(b: &Bindings, clip: &Clip, t: f32, state: &mut AnimState) -> ApplyR
             .strip_prefix("m_Materials.Array.data[")
             .and_then(|x| x.strip_suffix(']'))
             .and_then(|x| x.parse::<usize>().ok());
-        if bind.class_id != 137 && bind.class_id != 23 || slot.is_none() {
+        let Some(slot) = slot.filter(|_| matches!(bind.class_id, 23 | 137)) else {
             rep.non_visual += 1;
             continue;
-        }
+        };
         let r = b
             .node_by_path
             .get(&bind.path)
             .and_then(|n| b.renderer_by_node.get(n));
-        match (r, slot) {
-            (Some(&r), Some(slot)) if slot < state.materials[r].len() => {
-                state.materials[r][slot] = keys[k].guid.clone();
+        match r {
+            Some(&r) => {
+                out.objects.insert((r, slot), (keys[k].guid.clone(), 1.0));
                 rep.applied += 1;
             }
-            _ => rep
+            None => rep
                 .unresolved
                 .push(format!("{}:{}", bind.path, bind.attribute)),
         }
     }
-    let node_of = |path: &str, rep: &mut ApplyReport| {
+    let mut node_of = |path: &str| {
         let n = b.node_by_path.get(path).copied();
         match n {
             Some(_) => rep.applied += 1,
@@ -283,35 +460,124 @@ pub fn apply(b: &Bindings, clip: &Clip, t: f32, state: &mut AnimState) -> ApplyR
         n
     };
     for (path, c) in &clip.positions {
-        if let Some(n) = node_of(path, &mut rep) {
-            state.pose.position[n] = c.eval(t);
+        if let Some(n) = node_of(path) {
+            for (k, v) in c.eval(t).into_iter().enumerate() {
+                out.floats.insert(Prop::Position(n, k as u8), v);
+            }
         }
     }
     for (path, c) in &clip.rotations {
-        if let Some(n) = node_of(path, &mut rep) {
-            let q = c.eval(t);
-            let l = q.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-12);
-            state.pose.rotation[n] = q.map(|x| x / l);
+        if let Some(n) = node_of(path) {
+            out.rotations.insert(Some(n), qnorm(c.eval(t)));
         }
     }
     for (path, c) in &clip.eulers {
-        if let Some(n) = node_of(path, &mut rep) {
-            state.pose.rotation[n] = euler_deg(c.eval(t));
+        if let Some(n) = node_of(path) {
+            out.rotations.insert(Some(n), euler_deg(c.eval(t)));
         }
     }
     for (path, c) in &clip.scales {
-        if let Some(n) = node_of(path, &mut rep) {
-            state.pose.scale[n] = c.eval(t);
+        if let Some(n) = node_of(path) {
+            for (k, v) in c.eval(t).into_iter().enumerate() {
+                out.floats.insert(Prop::Scale(n, k as u8), v);
+            }
         }
     }
-    if let Some(rig) = &b.rig {
-        rep.humanoid = apply_humanoid(av_parents(b), rig, clip, t, &mut state.pose);
+    if let Some(q) = out.rotations.get_mut(&None) {
+        *q = qnorm(*q);
     }
     rep
 }
 
-fn av_parents(b: &Bindings) -> &[Option<usize>] {
-    &b.parents
+/// The values `state` has for the properties in `like` (for defaults and write-defaults).
+pub fn read(state: &AnimState, like: &Sample) -> Sample {
+    let mut out = Sample::default();
+    for k in like.floats.keys() {
+        let v = match k {
+            Prop::Active(n) => f32::from(u8::from(state.pose.active[*n])),
+            Prop::Enabled(r) => f32::from(u8::from(state.renderer_enabled[*r])),
+            Prop::Blend(r, ch) => state.blend_weights[*r].get(*ch).copied().unwrap_or(0.0),
+            Prop::Material(r, name, c) => {
+                match state.material_props[*r]
+                    .get(name)
+                    .and_then(|v| v[usize::from(*c)])
+                {
+                    Some(v) => v,
+                    None => continue,
+                }
+            }
+            Prop::Position(n, c) => state.pose.position[*n][usize::from(*c)],
+            Prop::Scale(n, c) => state.pose.scale[*n][usize::from(*c)],
+            Prop::Muscle(..) => 0.0,
+            Prop::RootT(_) => continue,
+        };
+        out.floats.insert(k.clone(), v);
+    }
+    for k in like.rotations.keys() {
+        if let Some(n) = k {
+            out.rotations.insert(*k, state.pose.rotation[*n]);
+        }
+    }
+    for k in like.objects.keys() {
+        if let Some(g) = state.materials.get(k.0).and_then(|m| m.get(k.1)) {
+            out.objects.insert(*k, (g.clone(), 1.0));
+        }
+    }
+    out
+}
+
+/// Writes a sample into `state`, solving the humanoid if it drives muscles.
+pub fn write(b: &Bindings, s: &Sample, state: &mut AnimState) {
+    for (k, &v) in &s.floats {
+        match k {
+            Prop::Active(n) => state.pose.active[*n] = v > 0.5,
+            Prop::Enabled(r) => state.renderer_enabled[*r] = v > 0.5,
+            Prop::Blend(r, ch) => {
+                let w = &mut state.blend_weights[*r];
+                if w.len() <= *ch {
+                    w.resize(ch + 1, 0.0);
+                }
+                w[*ch] = v;
+            }
+            Prop::Material(r, name, c) => {
+                state.material_props[*r]
+                    .entry(name.clone())
+                    .or_insert([None; 4])[usize::from(*c)] = Some(v);
+            }
+            Prop::Position(n, c) => state.pose.position[*n][usize::from(*c)] = v,
+            Prop::Scale(n, c) => state.pose.scale[*n][usize::from(*c)] = v,
+            Prop::Muscle(..) | Prop::RootT(_) => {}
+        }
+    }
+    for (k, q) in &s.rotations {
+        if let Some(n) = k {
+            state.pose.rotation[*n] = *q;
+        }
+    }
+    for ((r, slot), (g, _)) in &s.objects {
+        if let Some(m) = state.materials.get_mut(*r).and_then(|m| m.get_mut(*slot)) {
+            *m = g.clone();
+        }
+    }
+    if let Some(rig) = &b.rig
+        && s.is_humanoid()
+    {
+        let mut muscles = vec![[0.0f32; 3]; rig.bones.len()];
+        let mut root_t = [None; 3];
+        for (k, &v) in &s.floats {
+            match k {
+                Prop::Muscle(bone, axis) => muscles[*bone][usize::from(*axis)] = v,
+                Prop::RootT(c) => root_t[usize::from(*c)] = Some(v),
+                _ => {}
+            }
+        }
+        let root_t = root_t
+            .iter()
+            .all(Option::is_some)
+            .then(|| root_t.map(|x| x.unwrap_or(0.0)));
+        let root_q = s.rotations.get(&None).copied();
+        apply_humanoid(&b.parents, rig, &muscles, root_t, root_q, &mut state.pose);
+    }
 }
 
 /// World rotation of a node from local rotations (scale ignored).
@@ -356,56 +622,25 @@ pub fn muscle_rotation(a: &Axes, m: [f32; 3]) -> [f32; 4] {
     qnorm(qmul(qmul(a.pre_q, q), qconj(a.post_q)))
 }
 
-/// Applies the clip's muscle and body (RootT/RootQ) curves. Returns the curves used.
+/// Poses the humanoid from muscle values and the body position/rotation.
 fn apply_humanoid(
     parents: &[Option<usize>],
     rig: &Rig,
-    clip: &Clip,
-    t: f32,
+    muscles: &[[f32; 3]],
+    root_t: Option<[f32; 3]>,
+    root_q: Option<[f32; 4]>,
     pose: &mut Pose,
-) -> usize {
-    let mut muscles = vec![[0.0f32; 3]; rig.bones.len()];
-    let mut root_t = [None; 3];
-    let mut root_q = [None; 4];
-    let mut used = 0;
-    for (bind, curve) in clip.floats.iter().filter(|(b, _)| b.class_id == 95) {
-        let v = curve.eval(t)[0];
-        let a = bind.attribute.as_str();
-        let comp = |s: &str| match s {
-            "x" => Some(0),
-            "y" => Some(1),
-            "z" => Some(2),
-            "w" => Some(3),
-            _ => None,
-        };
-        if let Some(c) = a.strip_prefix("RootT.").and_then(comp) {
-            root_t[c.min(2)] = Some(v);
-            used += 1;
-        } else if let Some(c) = a.strip_prefix("RootQ.").and_then(comp) {
-            root_q[c] = Some(v);
-            used += 1;
-        } else if let Some((bone, axis)) = muscle_target(a) {
-            muscles[bone][axis] = v;
-            used += 1;
-        }
-    }
-    if used == 0 {
-        return 0;
-    }
-    // Body: hips follow the body frame (RootT is in units of the avatar's human scale).
-    if let Some(Some((hips, _))) = rig.bones.first() {
+) {
+    // Body: hips follow the body frame (RootT is in units of the avatar's human scale). With
+    // neither animated, the hips stay where they are.
+    if let Some(Some((hips, _))) = rig
+        .bones
+        .first()
+        .filter(|_| root_t.is_some() || root_q.is_some())
+    {
         let hips = *hips;
-        let q = root_q.map(|x| x.unwrap_or(0.0));
-        let body_q = if root_q.iter().all(Option::is_some) {
-            qnorm(q)
-        } else {
-            rig.root_q
-        };
-        let body_t = if root_t.iter().all(Option::is_some) {
-            root_t.map(|x| x.unwrap_or(0.0) * rig.scale)
-        } else {
-            rig.root_t
-        };
+        let body_q = root_q.map_or(rig.root_q, qnorm);
+        let body_t = root_t.map_or(rig.root_t, |t| t.map(|x| x * rig.scale));
         let delta = qmul(body_q, qconj(rig.root_q));
         let rest_rot = world_rot(parents, pose, hips);
         let rest_pos = world_pos(parents, pose, hips);
@@ -447,7 +682,6 @@ fn apply_humanoid(
         };
         pose.rotation[*node] = qnorm(qmul(qconj(tp), want));
     }
-    used
 }
 
 /// A blend-shape channel by name, or by the CRC32 in an obfuscated name such as
