@@ -124,6 +124,16 @@ fn value(o: &Object) -> Result<&unity_assets::value::Value, String> {
 
 /// Loads the prefab at `prefab_path` and everything its renderers reference.
 pub fn load(project: &mut Project, prefab_path: &str) -> Result<Avatar, String> {
+    load_cached(project, prefab_path, None)
+}
+
+/// [`load`], keeping converted meshes in `cache` ([`crate::mesh_cache`], keyed by the asset's
+/// bytes): parsing mesh YAML is most of an avatar's import time.
+pub fn load_cached(
+    project: &mut Project,
+    prefab_path: &str,
+    cache: Option<&std::path::Path>,
+) -> Result<Avatar, String> {
     let guid = project
         .guid_of(prefab_path)
         .ok_or_else(|| format!("{prefab_path}: not in the package"))?
@@ -256,16 +266,49 @@ pub fn load(project: &mut Project, prefab_path: &str) -> Result<Avatar, String> 
     }
 
     // Meshes and materials.
-    let mesh_guids: Vec<String> = av
+    let mut mesh_guids: Vec<String> = Vec::new();
+    for g in av
         .renderers
         .iter()
-        .filter_map(|r| r.mesh.as_ref().map(|(g, _)| g.clone()))
-        .collect();
-    for g in mesh_guids {
-        if av.meshes.contains_key(&g) {
-            continue;
+        .filter_map(|r| r.mesh.as_ref().map(|(g, _)| g))
+    {
+        if !mesh_guids.contains(g) {
+            mesh_guids.push(g.clone());
         }
-        match load_mesh(project, &g) {
+    }
+    let cached: Vec<(Option<std::path::PathBuf>, Option<Mesh>)> = mesh_guids
+        .iter()
+        .map(|g| {
+            let path = cache.and_then(|dir| mesh_cache_path(project, g, dir));
+            let mesh = path
+                .as_deref()
+                .and_then(|p| std::fs::read(p).ok())
+                .and_then(|b| crate::mesh_cache::decode(&b));
+            (path, mesh)
+        })
+        .collect();
+    let missing: Vec<String> = mesh_guids
+        .iter()
+        .zip(&cached)
+        .filter(|(_, (_, m))| m.is_none())
+        .map(|(g, _)| g.clone())
+        .collect();
+    // Parsing mesh YAML needs only `&Project`: it runs on a few threads; converting (which
+    // numbers referenced GUIDs) stays in order.
+    let mut parsed = parse_in_parallel(project, &missing).into_iter();
+    for (g, (path, hit)) in mesh_guids.into_iter().zip(cached) {
+        let mesh = match hit {
+            Some(m) => Ok(m),
+            None => parsed.next().expect("parsed every miss").and_then(|docs| {
+                let objects = project.convert_all(&docs.unwrap_or_default());
+                let mesh = mesh_from_objects(&objects);
+                if let (Some(p), Ok(m)) = (&path, &mesh) {
+                    write_cached_mesh(m, p);
+                }
+                mesh
+            }),
+        };
+        match mesh {
             Ok(m) => {
                 av.meshes.insert(g, m);
             }
@@ -303,7 +346,67 @@ pub fn add_materials(
 
 /// Decodes the Mesh in an asset file.
 pub fn load_mesh(project: &mut Project, guid: &str) -> Result<Mesh, String> {
-    let objects = project.objects(guid)?;
+    mesh_from_objects(&project.objects(guid)?)
+}
+
+/// The YAML documents of each asset, parsed on up to three threads (in `guids` order).
+fn parse_in_parallel(
+    project: &Project,
+    guids: &[String],
+) -> Vec<Result<Option<Vec<crate::yaml::Document>>, String>> {
+    let out = std::sync::Mutex::new((0..guids.len()).map(|_| None).collect::<Vec<_>>());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..3.min(guids.len()) {
+            s.spawn(|| {
+                loop {
+                    let j = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(g) = guids.get(j) else {
+                        break;
+                    };
+                    let docs = project.documents(g);
+                    out.lock().expect("no panics while held")[j] = Some(docs);
+                }
+            });
+        }
+    });
+    out.into_inner()
+        .expect("no panics while held")
+        .into_iter()
+        .map(|d| d.expect("every asset parsed"))
+        .collect()
+}
+
+/// Bump when the mesh cache's contents change.
+const MESH_CACHE_VERSION: &[u8] = b"unbound-mesh-2";
+
+fn mesh_cache_path(
+    project: &Project,
+    guid: &str,
+    dir: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    let data = project.assets.get(guid)?.data.as_deref()?;
+    let mut h = unity_assets::typehash::Md4::new();
+    h.update(MESH_CACHE_VERSION);
+    h.update(&[0]);
+    h.update(data);
+    let hex: String = h.finish().iter().map(|b| format!("{b:02x}")).collect();
+    Some(dir.join(format!("{hex}.mesh")))
+}
+
+/// A failed write only costs a reparse next time.
+fn write_cached_mesh(mesh: &Mesh, path: &std::path::Path) {
+    if let Some(dir) = path.parent()
+        && std::fs::create_dir_all(dir).is_ok()
+    {
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, crate::mesh_cache::encode(mesh)).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
+}
+
+fn mesh_from_objects(objects: &[Object]) -> Result<Mesh, String> {
     let o = objects
         .iter()
         .find(|o| o.class_id == 43)

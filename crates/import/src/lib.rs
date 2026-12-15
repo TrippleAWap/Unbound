@@ -6,6 +6,7 @@ pub mod avatar;
 pub mod clip;
 pub mod controller;
 pub mod humanoid;
+mod mesh_cache;
 pub mod project;
 pub mod texture;
 pub mod to_value;

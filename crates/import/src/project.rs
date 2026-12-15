@@ -129,6 +129,11 @@ impl Project {
     /// Converts every document of an asset.
     pub fn objects(&mut self, guid: &str) -> Result<Vec<Object>, String> {
         let docs = self.documents(guid)?.unwrap_or_default();
-        Ok(docs.iter().map(|d| self.convert(d)).collect())
+        Ok(self.convert_all(&docs))
+    }
+
+    /// Converts parsed documents (from [`Self::documents`], which can run on other threads).
+    pub fn convert_all(&mut self, docs: &[Document]) -> Vec<Object> {
+        docs.iter().map(|d| self.convert(d)).collect()
     }
 }
