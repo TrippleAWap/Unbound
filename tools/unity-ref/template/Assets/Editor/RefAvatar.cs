@@ -4,7 +4,11 @@
 //   <out>/rest-front.png, rest-face.png        rendered with Unity
 //   <out>/point-front.png, spot-front.png       plus one extra pixel light (setup in lights.json)
 //   <out>/shadow-front.png, shadow-face.png    with soft directional shadows
-//   <out>/tex-<name>.png                       REF_TEXTURES as imported (mip 0)
+//   <out>/tex-<name>.png                       REF_TEXTURES as imported (mip 0; through an sRGB
+//                                              target, so linear textures come out sRGB-encoded)
+//   <out>/rawtex/<guid>.bin, rawtex.json       REF_RAW_TEXTURES=1: compressed texel data as imported
+//   <out>/skin/<i>.bin, skin.json               REF_SKIN=1: skinned vertex buffers of the rest shots
+//                                              and the bone matrices behind them (float bits)
 // REF_HIDE names renderers to disable before every shot.
 //   <out>/materials.json                       each renderer's materials and resolved shaders
 //   <out>/clip-<n>-<k>.png                     REF_CLIPS sampled at 0, 1/3, 2/3 of their length
@@ -39,6 +43,7 @@ public static class RefAvatar
     const int Width = 512, Height = 1024;
 
     static string F(float v) => v.ToString("R", CultureInfo.InvariantCulture);
+    static string Esc(string v) => v.Replace("\\", "\\\\").Replace("\"", "\\\"");
 
     public static void Capture()
     {
@@ -61,6 +66,8 @@ public static class RefAvatar
         foreach (var smr in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
         {
             smr.forceMatrixRecalculationPerRender = true;
+            if (Environment.GetEnvironmentVariable("REF_SKIN") == "1")
+                smr.vertexBufferTarget |= GraphicsBuffer.Target.Raw;
         }
         // REF_HIDE: ';'-separated renderer names to disable, to find which renderer draws what.
         var hide = new HashSet<string>((Environment.GetEnvironmentVariable("REF_HIDE") ?? "")
@@ -154,6 +161,7 @@ public static class RefAvatar
         Shot(cam, new Vector3(center.x, center.y, center.z + dist), Path.Combine(outDir, "rest-front.png"), Width, Height);
         var head = new Vector3(center.x, bounds.max.y - height * 0.1f, center.z);
         Shot(cam, new Vector3(head.x, head.y, head.z + height * 0.35f), Path.Combine(outDir, "rest-face.png"), 512, 512);
+        if (Environment.GetEnvironmentVariable("REF_SKIN") == "1") SkinDump(root, outDir);
 
         // Extra pixel lights (ForwardAdd), one at a time, then directional shadows. lights.json
         // records the setup so the preview renders the same scene.
@@ -357,7 +365,130 @@ public static class RefAvatar
         Restore(root.transform, rest);
         json.Append("]}");
         File.WriteAllText(Path.Combine(outDir, "humanoid.json"), json.ToString());
+        if (Environment.GetEnvironmentVariable("REF_RAW_TEXTURES") == "1") RawTextures(root, outDir);
         Debug.Log("RefAvatar: done");
+    }
+
+    static string Bits(Matrix4x4 m)
+    {
+        var b = new StringBuilder("[");
+        for (int i = 0; i < 16; i++)
+        {
+            if (i > 0) b.Append(',');
+            b.Append(BitConverter.SingleToInt32Bits(m[i % 4, i / 4])); // column-major
+        }
+        return b.Append(']').ToString();
+    }
+
+    static string PathOf(Transform t, Transform root)
+    {
+        var p = t.name;
+        while (t.parent != null && t != root) { t = t.parent; p = t.name + "/" + p; }
+        return p;
+    }
+
+    // The skinned vertex buffers Unity rendered the rest shots with (<out>/skin/<i>.bin, raw
+    // bytes) and, as float bits, the matrices that produced them (skin.json).
+    static void SkinDump(GameObject root, string outDir)
+    {
+        var dir = Path.Combine(outDir, "skin");
+        Directory.CreateDirectory(dir);
+        var json = new StringBuilder("[");
+        int i = 0;
+        foreach (var smr in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+        {
+            var buf = smr.GetVertexBuffer();
+            if (json.Length > 1) json.Append(',');
+            json.Append("{\"index\":").Append(i).Append(",\"path\":\"").Append(Esc(PathOf(smr.transform, root.transform)))
+                .Append("\",\"mesh\":\"").Append(smr.sharedMesh == null ? "" : Esc(smr.sharedMesh.name))
+                .Append("\",\"vertices\":").Append(smr.sharedMesh == null ? 0 : smr.sharedMesh.vertexCount)
+                .Append(",\"rendererL2W\":").Append(Bits(smr.transform.localToWorldMatrix))
+                .Append(",\"root\":").Append(smr.rootBone == null ? "null" : "\"" + Esc(PathOf(smr.rootBone, root.transform)) + "\"")
+                .Append(",\"rootL2W\":").Append(Bits((smr.rootBone ?? smr.transform).localToWorldMatrix))
+                .Append(",\"rootW2L\":").Append(Bits((smr.rootBone ?? smr.transform).worldToLocalMatrix))
+                .Append(",\"bones\":[");
+            var bones = smr.bones;
+            for (int b = 0; b < bones.Length; b++)
+            {
+                if (b > 0) json.Append(',');
+                json.Append(bones[b] == null ? "null" : Bits(bones[b].localToWorldMatrix));
+            }
+            json.Append(']');
+            if (buf != null)
+            {
+                var data = new byte[buf.count * buf.stride];
+                buf.GetData(data);
+                File.WriteAllBytes(Path.Combine(dir, i + ".bin"), data);
+                json.Append(",\"stride\":").Append(buf.stride).Append(",\"count\":").Append(buf.count);
+                buf.Dispose();
+            }
+            json.Append('}');
+            i++;
+        }
+        File.WriteAllText(Path.Combine(outDir, "skin.json"), json.Append(']').ToString());
+
+        // Every transform: local TRS and Unity's world values, as float bits (transforms.json).
+        var tj = new StringBuilder("[");
+        foreach (var t in root.GetComponentsInChildren<Transform>(true))
+        {
+            if (tj.Length > 1) tj.Append(',');
+            tj.Append("{\"path\":\"").Append(Esc(PathOf(t, root.transform)))
+                .Append("\",\"lp\":").Append(VBits(t.localPosition)).Append(",\"lr\":").Append(QBits(t.localRotation))
+                .Append(",\"ls\":").Append(VBits(t.localScale)).Append(",\"p\":").Append(VBits(t.position))
+                .Append(",\"r\":").Append(QBits(t.rotation)).Append(",\"s\":").Append(VBits(t.lossyScale))
+                .Append(",\"l2w\":").Append(Bits(t.localToWorldMatrix)).Append(",\"w2l\":").Append(Bits(t.worldToLocalMatrix))
+                .Append('}');
+        }
+        File.WriteAllText(Path.Combine(outDir, "transforms.json"), tj.Append(']').ToString());
+    }
+
+    static string VBits(Vector3 v) =>
+        "[" + BitConverter.SingleToInt32Bits(v.x) + "," + BitConverter.SingleToInt32Bits(v.y) + "," +
+        BitConverter.SingleToInt32Bits(v.z) + "]";
+
+    static string QBits(Quaternion q) =>
+        "[" + BitConverter.SingleToInt32Bits(q.x) + "," + BitConverter.SingleToInt32Bits(q.y) + "," +
+        BitConverter.SingleToInt32Bits(q.z) + "," + BitConverter.SingleToInt32Bits(q.w) + "]";
+
+    // Unity's imported (compressed) texel data, every mip, for each 2D texture the avatar's
+    // materials use: <out>/rawtex/<guid>.bin plus rawtex.json (format, size, mips). Runs last:
+    // it reimports textures as readable, which doesn't change their compressed data.
+    static void RawTextures(GameObject root, string outDir)
+    {
+        var dir = Path.Combine(outDir, "rawtex");
+        Directory.CreateDirectory(dir);
+        var seen = new HashSet<string>();
+        var json = new StringBuilder("[");
+        foreach (var r in root.GetComponentsInChildren<Renderer>(true))
+        {
+            foreach (var m in r.sharedMaterials)
+            {
+                if (m == null) continue;
+                foreach (var prop in m.GetTexturePropertyNames())
+                {
+                    var tex = m.GetTexture(prop) as Texture2D;
+                    if (tex == null) continue;
+                    var path = AssetDatabase.GetAssetPath(tex);
+                    if (string.IsNullOrEmpty(path) || !seen.Add(path)) continue;
+                    var importer = AssetImporter.GetAtPath(path) as TextureImporter;
+                    if (importer == null) continue;
+                    if (!importer.isReadable)
+                    {
+                        importer.isReadable = true;
+                        importer.SaveAndReimport();
+                        tex = AssetDatabase.LoadAssetAtPath<Texture2D>(path);
+                    }
+                    var guid = AssetDatabase.AssetPathToGUID(path);
+                    File.WriteAllBytes(Path.Combine(dir, guid + ".bin"), tex.GetRawTextureData());
+                    if (json.Length > 1) json.Append(',');
+                    json.Append("{\"guid\":\"").Append(guid).Append("\",\"path\":\"").Append(Esc(path))
+                        .Append("\",\"format\":\"").Append(tex.format).Append("\",\"width\":").Append(tex.width)
+                        .Append(",\"height\":").Append(tex.height).Append(",\"mips\":").Append(tex.mipmapCount)
+                        .Append(",\"srgb\":").Append(tex.isDataSRGB ? "true" : "false").Append('}');
+                }
+            }
+        }
+        File.WriteAllText(Path.Combine(outDir, "rawtex.json"), json.Append(']').ToString());
     }
 
     // AnimationClip.SampleAnimation ignores humanoid (muscle) curves in the editor; sample

@@ -18,6 +18,8 @@ param(
     [string] $Prefab = '',                        # REF_PREFAB: prefab path in the package (RefAvatar)
     [string] $Clips = '',                         # REF_CLIPS: ';'-separated clip paths (RefAvatar)
     [string] $Textures = '',                      # REF_TEXTURES: ';'-separated texture paths to dump as imported (RefAvatar)
+    [switch] $Skin,                               # REF_SKIN: dump skinned vertex buffers and bone matrices (RefAvatar)
+    [switch] $RawTextures,                        # REF_RAW_TEXTURES: dump imported texel data (RefAvatar)
     [string] $Hide = '',                          # REF_HIDE: ';'-separated renderer names to disable (RefAvatar)
     [switch] $Graphics                            # keep a GPU device (screenshots); default -nographics
 )
@@ -57,6 +59,8 @@ $env:REF_PREFAB = $Prefab
 $env:REF_CLIPS = $Clips
 $env:REF_TEXTURES = $Textures
 $env:REF_HIDE = $Hide
+$env:REF_SKIN = if ($Skin) { '1' } else { '' }
+$env:REF_RAW_TEXTURES = if ($RawTextures) { '1' } else { '' }
 $log = Join-Path $Out "$Name-unity.log"
 
 # Job object: caps committed memory of Unity and every child (shader compilers, etc.) and
