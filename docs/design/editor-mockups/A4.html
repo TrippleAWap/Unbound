@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workbench build and upload</title>
+<script src="./render.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#7FB0FF}a:hover{color:#A9CAFF}
+button,input,textarea{font-family:inherit}
+.t{border-collapse:separate;border-spacing:0;overflow:clip;width:100%}
+.t th,.t td{padding:8px 10px;border-bottom:1px solid #2C3038;text-align:left}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:none}
+</style>
+</helmet>
+<div style="width: 1200px; height: 760px; box-sizing: border-box; background: #16181C; color: #E6E8EB; font-family: 'Segoe UI', system-ui, sans-serif; font-size: 13px; display: flex; flex-direction: column; overflow: hidden">
+  <div style="height: 40px; flex: none; display: flex; align-items: center; gap: 20px; padding: 0 16px; background: #1E2127; border-bottom: 1px solid #2C3038">
+    <span style="font-weight: 600">Mellow v3</span>
+    <div style="display: flex; gap: 4px; font-size: 12px"><span style="padding: 6px 10px; color: #9AA1AC">Scene</span><span style="padding: 6px 10px; color: #9AA1AC">Toggles &amp; menu</span><span style="padding: 6px 10px; color: #9AA1AC">PhysBones</span><span style="padding: 6px 10px; border-radius: 4px; background: #263043; color: #FFFFFF">Build &amp; upload</span></div>
+  </div>
+  <div style="flex-grow: 1; display: grid; grid-template-columns: 360px minmax(0, 1fr) 320px; min-height: 0">
+    <div style="border-right: 1px solid #2C3038; background: #1A1D22; padding: 16px; display: flex; flex-direction: column; gap: 10px">
+      <div style="display: flex; align-items: center"><span style="font-weight: 600; font-size: 15px; flex-grow: 1">Checks</span><span style="color: #9AA1AC; font-size: 12px">6 passed · 2 to fix</span></div>
+      <sc-for list="{{checks}}" as="c" hint-placeholder-count="8">
+        <div style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 6px; background: #1E2127; border: 1px solid #2C3038">
+          <span style="{{c.dot}}"></span>
+          <div style="flex-grow: 1; min-width: 0"><div>{{c.title}}</div><div style="color: #9AA1AC; font-size: 12px; margin-top: 2px">{{c.detail}}</div></div>
+          <sc-if value="{{c.fix}}" hint-placeholder-val="{{false}}"><button style="height: 26px; padding: 0 10px; border-radius: 5px; border: 1px solid #3A404B; background: #22262D; color: #E6E8EB; font-size: 12px">Fix</button></sc-if>
+        </div>
+      </sc-for>
+    </div>
+    <div style="padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; min-width: 0">
+      <div style="display: flex; align-items: center; gap: 10px"><span style="font-weight: 600; font-size: 15px; flex-grow: 1">Performance</span><span style="padding: 3px 10px; border-radius: 4px; background: #263043; color: #A9CAFF; font-weight: 600">PC · Good</span></div>
+      <table class="t" style="font-size: 12px; background: #1E2127; border: 1px solid #2C3038; border-radius: 8px">
+        <thead><tr><th scope="col" style="width: 40%; color: #9AA1AC; font-weight: 600">Stat</th><th scope="col" style="width: 20%; color: #9AA1AC; font-weight: 600; text-align: right">Value</th><th scope="col" style="width: 22%; color: #9AA1AC; font-weight: 600; text-align: right">Good limit</th><th scope="col" style="width: 18%; color: #9AA1AC; font-weight: 600">Rank</th></tr></thead>
+        <tbody>
+          <tr><th scope="row" style="font-weight: 400">Triangles</th><td style="text-align: right; font-family: 'Cascadia Mono', Consolas, monospace">69,998</td><td style="text-align: right; color: #9AA1AC">70,000</td><td style="color: #3DD68C">Good</td></tr>
+          <tr><th scope="row" style="font-weight: 400">Texture memory</th><td style="text-align: right; font-family: 'Cascadia Mono', Consolas, monospace">58 MB</td><td style="text-align: right; color: #9AA1AC">75 MB</td><td style="color: #3DD68C">Good</td></tr>
+          <tr><th scope="row" style="font-weight: 400">Skinned meshes</th><td style="text-align: right; font-family: 'Cascadia Mono', Consolas, monospace">2</td><td style="text-align: right; color: #9AA1AC">2</td><td style="color: #3DD68C">Good</td></tr>
+          <tr><th scope="row" style="font-weight: 400">Material slots</th><td style="text-align: right; font-family: 'Cascadia Mono', Consolas, monospace">6</td><td style="text-align: right; color: #9AA1AC">8</td><td style="color: #3DD68C">Good</td></tr>
+          <tr><th scope="row" style="font-weight: 400">PhysBone components</th><td style="text-align: right; font-family: 'Cascadia Mono', Consolas, monospace">14</td><td style="text-align: right; color: #9AA1AC">8</td><td style="color: #FFB84D">Medium</td></tr>
+          <tr><th scope="row" style="font-weight: 400">Contacts</th><td style="text-align: right; font-family: 'Cascadia Mono', Consolas, monospace">6</td><td style="text-align: right; color: #9AA1AC">16</td><td style="color: #3DD68C">Good</td></tr>
+          <tr><th scope="row" style="font-weight: 400">Download size</th><td style="text-align: right; font-family: 'Cascadia Mono', Consolas, monospace">31.4 MB</td><td style="text-align: right; color: #9AA1AC">200 MB</td><td style="color: #3DD68C">OK</td></tr>
+        </tbody>
+      </table>
+      <div style="color: #9AA1AC; font-size: 12px; line-height: 1.5">Overall rank is the worst row. Merging PhysBones on the hair chain would bring it to Good.</div>
+    </div>
+    <div style="border-left: 1px solid #2C3038; background: #1A1D22; padding: 16px; display: flex; flex-direction: column; gap: 12px">
+      <div style="font-weight: 600; font-size: 15px">Upload to VRChat</div>
+      <div style="height: 120px; border-radius: 8px; background: #22262D; border: 1px solid #2C3038; display: flex; align-items: center; justify-content: center; color: #9AA1AC; font-size: 12px">Thumbnail · taken from the viewport</div>
+      <label style="display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #9AA1AC">Name<input value="Mellow v3" style="height: 30px; padding: 0 10px; border-radius: 6px; border: 1px solid #3A404B; background: #16181C; color: #E6E8EB; font-size: 13px"></label>
+      <label style="display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #9AA1AC">Visibility<input value="Private" style="height: 30px; padding: 0 10px; border-radius: 6px; border: 1px solid #3A404B; background: #16181C; color: #E6E8EB; font-size: 13px"></label>
+      <div style="display: flex; gap: 14px; font-size: 13px"><label style="display: flex; align-items: center; gap: 6px"><input type="checkbox" checked>PC</label><label style="display: flex; align-items: center; gap: 6px"><input type="checkbox">Quest</label><label style="display: flex; align-items: center; gap: 6px"><input type="checkbox" checked>Update existing</label></div>
+      <div style="flex-grow: 1"></div>
+      <div style="font-size: 12px; color: #9AA1AC; display: flex; justify-content: space-between"><span>Uploading bundle… 18.2 / 31.4 MB</span><span>58%</span></div>
+      <div style="height: 6px; border-radius: 3px; background: #2C3038"><div style="width: 58%; height: 6px; border-radius: 3px; background: #4C8DFF"></div></div>
+      <button style="height: 38px; border-radius: 6px; border: none; background: #4C8DFF; color: #0B1220; font-weight: 600; font-size: 14px">Upload</button>
+      <button style="height: 32px; border-radius: 6px; border: 1px solid #3A404B; background: #22262D; color: #E6E8EB; font-size: 12px">Save .vrca only</button>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":760}}'>
+class Component extends DCLogic {
+renderVals() {
+const dot = (c) => 'width: 10px; height: 10px; border-radius: 5px; flex: none; background: ' + c;
+const list = [
+['Humanoid rig mapped','55 of 55 bones','#3DD68C'],['View position set','Between the eyes','#3DD68C'],['Shaders compile for PC','6 shaders, 0 errors','#3DD68C'],['Expression menu','8 controls, 37 bits','#3DD68C'],
+['PhysBones over Good limit','14 components, Good is 8','#FFB84D',1],['Missing texture','Hoodie_Normal.png not found','#FF6B6B',1],['Blueprint ID','Linked to existing avatar','#3DD68C'],['Lip sync','Viseme blendshapes found','#3DD68C']];
+return { checks: list.map(([title, detail, c, fix]) => ({ title, detail, dot: dot(c), fix: !!fix })) };
+}
+}
+</script>
+</body>
+</html>

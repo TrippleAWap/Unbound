@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Viewport-first editor</title>
+<script src="./render.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#B6F23C}a:hover{color:#D4FF7A}
+button,input{font-family:inherit}
+</style>
+</helmet>
+<div style="width: 1200px; height: 760px; box-sizing: border-box; background: #0B0D10; color: #ECEEF1; font-family: 'Segoe UI', system-ui, sans-serif; font-size: 13px; position: relative; overflow: hidden">
+  <div style="position: absolute; left: 0; right: 0; bottom: 0; height: 300px; background: repeating-linear-gradient(90deg, #1A1E24 0 1px, transparent 1px 48px), repeating-linear-gradient(0deg, #1A1E24 0 1px, transparent 1px 48px)"></div>
+  <div style="position: absolute; left: 50%; top: 70px; transform: translateX(-50%)">
+    <svg width="280" height="560" viewBox="0 0 200 400" aria-hidden="true"><path d="M70 52 L78 20 L92 44 Z M130 52 L122 20 L108 44 Z" fill="#C9B7F0"></path><ellipse cx="100" cy="70" rx="34" ry="38" fill="#E9CBB8"></ellipse><path d="M66 66 Q100 20 134 66 L134 84 Q120 60 100 58 Q80 60 66 84 Z" fill="#C9B7F0"></path><path d="M84 104 L116 104 L132 128 L128 200 L72 200 L68 128 Z" fill="#2A2F38" stroke="#B6F23C" stroke-width="2.5"></path><path d="M68 128 L48 200 L56 204 L78 140 Z M132 128 L152 200 L144 204 L122 140 Z" fill="#E9CBB8"></path><path d="M72 200 L128 200 L136 260 L64 260 Z" fill="#3B4250"></path><path d="M80 260 L94 260 L92 370 L82 370 Z M106 260 L120 260 L118 370 L108 370 Z" fill="#E9CBB8"></path></svg>
+  </div>
+  <div style="position: absolute; left: 20px; top: 16px; display: flex; align-items: center; gap: 12px"><span style="font-family: Bahnschrift, 'Segoe UI', sans-serif; font-weight: 700; font-size: 16px">Mellow v3</span><span style="color: #A3A9B3">· all changes saved</span></div>
+  <div style="position: absolute; right: 20px; top: 12px; display: flex; gap: 8px">
+    <button style="height: 36px; padding: 0 14px; border-radius: 10px; border: 1px solid #262A31; background: #15181D; color: #ECEEF1">Toggles</button>
+    <button style="height: 36px; padding: 0 14px; border-radius: 10px; border: 1px solid #262A31; background: #15181D; color: #ECEEF1">Animations</button>
+    <button style="height: 36px; padding: 0 16px; border-radius: 10px; border: none; background: #B6F23C; color: #0B0D10; font-weight: 700">Upload</button>
+  </div>
+  <div style="position: absolute; left: 20px; top: 50%; transform: translateY(-50%); background: #15181D; border: 1px solid #262A31; border-radius: 14px; padding: 6px; display: flex; flex-direction: column; gap: 4px">
+    <button aria-label="Select" style="width: 40px; height: 40px; border-radius: 10px; border: none; background: #B6F23C; color: #0B0D10; font-weight: 700">S</button>
+    <button aria-label="Move" style="width: 40px; height: 40px; border-radius: 10px; border: none; background: transparent; color: #A3A9B3">M</button>
+    <button aria-label="Rotate" style="width: 40px; height: 40px; border-radius: 10px; border: none; background: transparent; color: #A3A9B3">R</button>
+    <button aria-label="Paint weights" style="width: 40px; height: 40px; border-radius: 10px; border: none; background: transparent; color: #A3A9B3">W</button>
+    <button aria-label="Lighting" style="width: 40px; height: 40px; border-radius: 10px; border: none; background: transparent; color: #A3A9B3">L</button>
+  </div>
+  <div style="position: absolute; left: 690px; top: 170px; width: 250px; background: #15181D; border: 1px solid #343A43; border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 10px">
+    <div style="display: flex; align-items: center"><span style="font-family: Bahnschrift, 'Segoe UI', sans-serif; font-weight: 600; font-size: 15px; flex-grow: 1">Hoodie</span><span style="color: #A3A9B3; font-size: 12px">clicked on model</span></div>
+    <div style="display: flex; justify-content: space-between; color: #A3A9B3"><span>Material</span><span style="color: #ECEEF1">Hoodie · lilToon</span></div>
+    <div style="display: flex; justify-content: space-between; align-items: center; color: #A3A9B3"><span>Color</span><span style="display: flex; gap: 6px"><span style="width: 18px; height: 18px; border-radius: 9px; background: #2A2F38; border: 2px solid #B6F23C"></span><span style="width: 18px; height: 18px; border-radius: 9px; background: #C9B7F0"></span><span style="width: 18px; height: 18px; border-radius: 9px; background: #F2F2F2"></span><span style="width: 18px; height: 18px; border-radius: 9px; background: #7A2E3A"></span></span></div>
+    <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: 4px">
+      <button style="height: 34px; border-radius: 8px; border: 1px solid #343A43; background: #1C2026; color: #ECEEF1">Hide</button>
+      <button style="height: 34px; border-radius: 8px; border: 1px solid #343A43; background: #1C2026; color: #ECEEF1">Make toggle</button>
+      <button style="height: 34px; border-radius: 8px; border: 1px solid #343A43; background: #1C2026; color: #ECEEF1">Swap outfit</button>
+      <button style="height: 34px; border-radius: 8px; border: 1px solid #343A43; background: #1C2026; color: #ECEEF1">All settings</button>
+    </div>
+  </div>
+  <div style="position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); width: 640px; background: #15181D; border: 1px solid #262A31; border-radius: 14px; padding: 10px 14px; display: flex; align-items: center; gap: 12px">
+    <button aria-label="Play" style="width: 36px; height: 36px; border-radius: 18px; border: none; background: #B6F23C; color: #0B0D10; font-weight: 700">▶</button>
+    <span style="font-weight: 600">Idle_Wave</span>
+    <div style="flex-grow: 1; height: 4px; border-radius: 2px; background: #262A31"><div style="width: 40%; height: 4px; border-radius: 2px; background: #B6F23C"></div></div>
+    <span style="color: #A3A9B3; font-variant-numeric: tabular-nums">0:01.2 / 0:03.0</span>
+    <span style="padding: 4px 8px; border-radius: 6px; background: #22262D; color: #A3A9B3; font-size: 12px">Gesture: peace</span>
+  </div>
+  <div style="position: absolute; right: 20px; bottom: 90px; padding: 8px 12px; border-radius: 10px; background: #15181D; border: 1px solid #262A31; color: #A3A9B3; font-size: 12px">70.0k tris · Good · 144 fps</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":760}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

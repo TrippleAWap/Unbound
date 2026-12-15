@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Guided home</title>
+<script src="./render.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#4A3BC7}a:hover{color:#3326A0}
+button{font-family:inherit}
+</style>
+</helmet>
+<div style="width: 1200px; height: 760px; box-sizing: border-box; background: #F6F7F9; color: #15171A; font-family: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif; font-size: 14px; display: flex; flex-direction: column; overflow: hidden">
+  <div style="height: 64px; flex: none; display: flex; align-items: center; gap: 16px; padding: 0 40px">
+    <div style="display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 17px"><span style="width: 28px; height: 28px; border-radius: 9px; background: #5B4BDB"></span>Avatar Editor</div>
+    <div style="flex-grow: 1"></div>
+    <span style="color: #5B6270">Help</span>
+    <div style="display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 6px; border-radius: 999px; background: #FFFFFF; border: 1px solid #E3E5EA"><span style="width: 26px; height: 26px; border-radius: 13px; background: #E4E0FF"></span><span style="font-weight: 600">[VRChat name]</span></div>
+  </div>
+  <div style="flex-grow: 1; padding: 20px 40px 32px; display: flex; flex-direction: column; gap: 28px">
+    <div>
+      <h1 style="margin: 0; font-size: 34px; font-weight: 800; letter-spacing: -0.5px">What are we making today?</h1>
+      <p style="margin: 8px 0 0; color: #5B6270; font-size: 16px">Pick a start. We walk you through setup, outfits and upload, one step at a time.</p>
+    </div>
+    <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px">
+      <div style="background: #FFFFFF; border: 2px solid #5B4BDB; border-radius: 16px; padding: 24px; display: flex; flex-direction: column; gap: 12px">
+        <div style="width: 48px; height: 48px; border-radius: 12px; background: #EEEBFF; display: flex; align-items: center; justify-content: center"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#5B4BDB" stroke-width="2" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"></path></svg></div>
+        <div style="font-weight: 700; font-size: 18px">Import an avatar you bought</div>
+        <div style="color: #5B6270; line-height: 1.5">Drop the .unitypackage from Booth or Gumroad. Shaders and outfits come along.</div>
+        <button style="margin-top: 4px; height: 44px; border-radius: 12px; border: none; background: #5B4BDB; color: #FFFFFF; font-weight: 700; font-size: 15px">Choose file</button>
+      </div>
+      <div style="background: #FFFFFF; border: 1px solid #E3E5EA; border-radius: 16px; padding: 24px; display: flex; flex-direction: column; gap: 12px">
+        <div style="width: 48px; height: 48px; border-radius: 12px; background: #E6F6EF; display: flex; align-items: center; justify-content: center"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#1F8A5B" stroke-width="2" aria-hidden="true"><circle cx="12" cy="8" r="4"></circle><path d="M4 21c1-4 4-6 8-6s7 2 8 6"></path></svg></div>
+        <div style="font-weight: 700; font-size: 18px">Use a VRM or 3D model</div>
+        <div style="color: #5B6270; line-height: 1.5">VRM, FBX, glTF or PMX. We map the bones and set up the face for you.</div>
+        <button style="margin-top: 4px; height: 44px; border-radius: 12px; border: 1px solid #D5D8DF; background: #FFFFFF; color: #15171A; font-weight: 700; font-size: 15px">Choose file</button>
+      </div>
+      <div style="background: #FFFFFF; border: 1px solid #E3E5EA; border-radius: 16px; padding: 24px; display: flex; flex-direction: column; gap: 12px">
+        <div style="width: 48px; height: 48px; border-radius: 12px; background: #FFF1E3; display: flex; align-items: center; justify-content: center"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#B25A12" stroke-width="2" aria-hidden="true"><path d="M4 7h6l2 2h8v10H4z"></path></svg></div>
+        <div style="font-weight: 700; font-size: 18px">Open a Unity project</div>
+        <div style="color: #5B6270; line-height: 1.5">Already set up in Unity? Open the folder and keep going here.</div>
+        <button style="margin-top: 4px; height: 44px; border-radius: 12px; border: 1px solid #D5D8DF; background: #FFFFFF; color: #15171A; font-weight: 700; font-size: 15px">Open folder</button>
+      </div>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 14px">
+      <div style="display: flex; align-items: baseline"><span style="font-weight: 700; font-size: 18px; flex-grow: 1">Continue where you left off</span><a href="#">See all</a></div>
+      <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px">
+        <sc-for list="{{projects}}" as="p" hint-placeholder-count="3">
+          <div style="background: #FFFFFF; border: 1px solid #E3E5EA; border-radius: 16px; padding: 14px; display: flex; align-items: center; gap: 14px">
+            <div style="width: 64px; height: 64px; border-radius: 12px; background: {{p.bg}}; flex: none; display: flex; align-items: flex-end; justify-content: center; overflow: hidden"><svg width="40" height="64" viewBox="0 30 200 220" aria-hidden="true"><ellipse cx="100" cy="70" rx="34" ry="38" fill="#E9CBB8"></ellipse><path d="M66 66 Q100 20 134 66 L134 84 Q120 60 100 58 Q80 60 66 84 Z" fill="{{p.hair}}"></path><path d="M84 104 L116 104 L132 128 L128 250 L72 250 L68 128 Z" fill="#FFFFFF"></path></svg></div>
+            <div style="flex-grow: 1; min-width: 0"><div style="font-weight: 700">{{p.name}}</div><div style="color: #5B6270; font-size: 13px; margin-top: 2px">{{p.step}}</div></div>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":760}}'>
+class Component extends DCLogic {
+renderVals() {
+return { projects: [
+{ name: 'Mellow v3', step: 'Step 3 of 4 · Customize', bg: '#EEEBFF', hair: '#C9B7F0' },
+{ name: 'Fox test', step: 'Uploaded · private', bg: '#FFF1E3', hair: '#E59A5C' },
+{ name: 'Winter outfit', step: 'Step 2 of 4 · Set up', bg: '#E8EEF7', hair: '#8A93A6' }
+] };
+}
+}
+</script>
+</body>
+</html>

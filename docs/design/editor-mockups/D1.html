@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Studio home</title>
+<script src="./render.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#B2481A}a:hover{color:#8C3712}
+button{font-family:inherit}
+</style>
+</helmet>
+<div style="width: 1200px; height: 760px; box-sizing: border-box; background: #FAF8F5; color: #1B1D24; font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; font-size: 14px; display: flex; overflow: hidden">
+  <div style="width: 220px; flex: none; background: #101626; color: #C9CEDB; padding: 22px 14px; display: flex; flex-direction: column; gap: 4px">
+    <div style="display: flex; align-items: center; gap: 10px; color: #FFFFFF; font-weight: 800; font-size: 16px; padding: 0 10px 18px"><span style="width: 26px; height: 26px; border-radius: 8px; background: #E8692E"></span>Avatar Studio</div>
+    <sc-for list="{{nav}}" as="n" hint-placeholder-count="6"><div style="{{n.style}}">{{n.label}}</div></sc-for>
+    <div style="flex-grow: 1"></div>
+    <div style="padding: 12px; border-radius: 12px; background: #1A2238; font-size: 12px; line-height: 1.5">Signed in as<br><span style="color: #FFFFFF; font-weight: 700">[VRChat name]</span></div>
+  </div>
+  <div style="flex-grow: 1; padding: 28px 32px; display: flex; flex-direction: column; gap: 22px; min-width: 0">
+    <div style="display: flex; align-items: center; gap: 12px"><h1 style="margin: 0; font-size: 26px; font-weight: 800; flex-grow: 1">Good evening</h1><button style="height: 40px; padding: 0 16px; border-radius: 10px; border: 1px solid #DDD8CF; background: #FFFFFF; color: #1B1D24; font-weight: 700">Import</button><button style="height: 40px; padding: 0 16px; border-radius: 10px; border: none; background: #C4511E; color: #FFFFFF; font-weight: 700">New avatar</button></div>
+    <div style="background: #101626; color: #FFFFFF; border-radius: 18px; padding: 24px; display: flex; align-items: center; gap: 24px; overflow: hidden">
+      <div style="width: 120px; height: 150px; border-radius: 14px; background: #1A2238; flex: none; display: flex; align-items: flex-end; justify-content: center; overflow: hidden"><svg width="84" height="150" viewBox="0 0 200 360" aria-hidden="true"><path d="M70 52 L78 20 L92 44 Z M130 52 L122 20 L108 44 Z" fill="#C9B7F0"></path><ellipse cx="100" cy="70" rx="34" ry="38" fill="#E9CBB8"></ellipse><path d="M66 66 Q100 20 134 66 L134 84 Q120 60 100 58 Q80 60 66 84 Z" fill="#C9B7F0"></path><path d="M84 104 L116 104 L132 128 L128 200 L72 200 L68 128 Z" fill="#E8692E"></path><path d="M68 128 L48 200 L56 204 L78 140 Z M132 128 L152 200 L144 204 L122 140 Z" fill="#E9CBB8"></path><path d="M72 200 L128 200 L136 360 L64 360 Z" fill="#2B3350"></path></svg></div>
+      <div style="flex-grow: 1"><div style="color: #F4A77F; font-size: 12px; font-weight: 700; letter-spacing: 1px">CONTINUE</div><div style="font-size: 22px; font-weight: 800; margin-top: 4px">Mellow v3</div><div style="color: #C9CEDB; margin-top: 6px">2 changes since the last upload: new Beret toggle, hair color.</div><div style="display: flex; gap: 10px; margin-top: 16px"><button style="height: 40px; padding: 0 16px; border-radius: 10px; border: none; background: #E8692E; color: #101626; font-weight: 800">Open</button><button style="height: 40px; padding: 0 16px; border-radius: 10px; border: 1px solid #34405F; background: transparent; color: #FFFFFF; font-weight: 700">Publish changes</button></div></div>
+    </div>
+    <div style="display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 20px">
+      <div style="display: flex; flex-direction: column; gap: 12px">
+        <div style="font-weight: 800; font-size: 16px">Library</div>
+        <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px">
+          <sc-for list="{{avatars}}" as="a" hint-placeholder-count="3">
+            <div style="background: #FFFFFF; border: 1px solid #ECE7DF; border-radius: 14px; padding: 12px"><div style="height: 90px; border-radius: 10px; background: {{a.tint}}"></div><div style="font-weight: 700; margin-top: 10px">{{a.name}}</div><div style="color: #5F6472; font-size: 12px; margin-top: 2px">{{a.meta}}</div></div>
+          </sc-for>
+        </div>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 12px">
+        <div style="font-weight: 800; font-size: 16px">Wardrobe</div>
+        <div style="background: #FFFFFF; border: 1px solid #ECE7DF; border-radius: 14px; padding: 6px 14px">
+          <sc-for list="{{outfits}}" as="o" hint-placeholder-count="4"><div style="display: flex; justify-content: space-between; padding: 9px 0; border-bottom: 1px solid #F1ECE4"><span style="font-weight: 600">{{o.name}}</span><span style="color: #5F6472; font-size: 12px">{{o.fits}}</span></div></sc-for>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":760}}'>
+class Component extends DCLogic {
+renderVals() {
+const navItem = (label, on) => ({ label, style: 'padding: 10px 12px; border-radius: 10px; font-weight: 600; ' + (on ? 'background: #1F2A47; color: #FFFFFF' : '') });
+return {
+nav: [navItem('Home', 1), navItem('Avatar'), navItem('Wardrobe'), navItem('Expressions'), navItem('Publish'), navItem('Settings')],
+avatars: [{ name: 'Fox test', meta: 'Medium · private', tint: '#F6E3D2' }, { name: 'Winter outfit', meta: 'Not uploaded', tint: '#E3E7F0' }, { name: 'Quest copy', meta: 'Excellent · Quest', tint: '#E4F1E8' }],
+outfits: [{ name: 'Hoodie set', fits: 'Fits 3 avatars' }, { name: 'Maid dress', fits: 'Fits Mellow' }, { name: 'Beret', fits: 'Fits all' }, { name: 'Sneakers', fits: 'Needs fitting' }]
+};
+}
+}
+</script>
+</body>
+</html>

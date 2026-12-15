@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Guided customize</title>
+<script src="./render.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#4A3BC7}a:hover{color:#3326A0}
+button{font-family:inherit}
+</style>
+</helmet>
+<div style="width: 1200px; height: 760px; box-sizing: border-box; background: #F6F7F9; color: #15171A; font-family: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif; font-size: 14px; display: flex; flex-direction: column; overflow: hidden">
+  <div style="height: 72px; flex: none; display: flex; align-items: center; gap: 24px; padding: 0 32px; border-bottom: 1px solid #E3E5EA; background: #FFFFFF">
+    <span style="font-weight: 800; font-size: 16px">Mellow v3</span>
+    <div style="flex-grow: 1; display: flex; align-items: center; justify-content: center; gap: 10px">
+      <sc-for list="{{steps}}" as="s" hint-placeholder-count="4">
+        <div style="display: flex; align-items: center; gap: 8px"><span style="{{s.dot}}">{{s.n}}</span><span style="{{s.label}}">{{s.name}}</span><span style="width: 40px; height: 2px; background: #E3E5EA"></span></div>
+      </sc-for>
+    </div>
+    <button style="height: 40px; padding: 0 18px; border-radius: 12px; border: none; background: #5B4BDB; color: #FFFFFF; font-weight: 700">Next: Upload</button>
+  </div>
+  <div style="flex-grow: 1; display: flex; gap: 24px; padding: 24px 32px; min-height: 0">
+    <div style="width: 300px; flex: none; display: flex; flex-direction: column; gap: 12px">
+      <div style="flex-grow: 1; border-radius: 20px; background: #E9EBF0; display: flex; align-items: center; justify-content: center">
+        <svg width="180" height="360" viewBox="0 0 200 400" aria-hidden="true"><path d="M70 52 L78 20 L92 44 Z M130 52 L122 20 L108 44 Z" fill="#B7A5EB"></path><ellipse cx="100" cy="70" rx="34" ry="38" fill="#E9CBB8"></ellipse><path d="M66 66 Q100 20 134 66 L134 84 Q120 60 100 58 Q80 60 66 84 Z" fill="#B7A5EB"></path><path d="M60 38 Q100 8 140 38 L136 48 Q100 30 64 48 Z" fill="#5B4BDB"></path><path d="M84 104 L116 104 L132 128 L128 200 L72 200 L68 128 Z" fill="#FFFFFF"></path><path d="M68 128 L48 200 L56 204 L78 140 Z M132 128 L152 200 L144 204 L122 140 Z" fill="#E9CBB8"></path><path d="M72 200 L128 200 L136 260 L64 260 Z" fill="#3B3F4A"></path><path d="M80 260 L94 260 L92 370 L82 370 Z M106 260 L120 260 L118 370 L108 370 Z" fill="#E9CBB8"></path></svg>
+      </div>
+      <div style="background: #FFFFFF; border: 1px solid #E3E5EA; border-radius: 14px; padding: 12px 14px; font-size: 13px; color: #5B6270; line-height: 1.5">Toggle a card and the preview changes, just as it will in-game.</div>
+    </div>
+    <div style="flex-grow: 1; display: flex; flex-direction: column; gap: 16px; min-width: 0">
+      <div><div style="font-weight: 800; font-size: 22px">What should you be able to switch?</div><div style="color: #5B6270; margin-top: 4px">We found these parts on your avatar. Turn on the ones you want in your in-game menu.</div></div>
+      <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px">
+        <sc-for list="{{parts}}" as="p" hint-placeholder-count="6">
+          <div style="{{p.card}}">
+            <div style="display: flex; align-items: center; gap: 10px">
+              <span style="width: 40px; height: 40px; border-radius: 10px; background: {{p.tint}}; flex: none"></span>
+              <div style="flex-grow: 1; min-width: 0"><div style="font-weight: 700">{{p.name}}</div><div style="color: #5B6270; font-size: 12px; margin-top: 2px">{{p.kind}}</div></div>
+              <span style="{{p.track}}"><span style="{{p.knob}}"></span></span>
+            </div>
+          </div>
+        </sc-for>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px">
+        <div style="border: 2px dashed #C9CDD6; border-radius: 14px; padding: 16px; display: flex; align-items: center; gap: 12px"><span style="font-size: 22px; color: #5B4BDB; font-weight: 700">+</span><div><div style="font-weight: 700">Add an outfit you bought</div><div style="color: #5B6270; font-size: 13px; margin-top: 2px">Drop its .unitypackage; we fit it to your body.</div></div></div>
+        <div style="background: #FFFFFF; border: 1px solid #E3E5EA; border-radius: 14px; padding: 16px; display: flex; align-items: center; gap: 12px"><div style="flex-grow: 1"><div style="font-weight: 700">Menu space</div><div style="color: #5B6270; font-size: 13px; margin-top: 2px">5 switches use 5 of 256 bits</div></div><div style="width: 120px; height: 8px; border-radius: 4px; background: #E3E5EA"><div style="width: 6%; height: 8px; border-radius: 4px; background: #5B4BDB"></div></div></div>
+      </div>
+      <div style="background: #FFFFFF; border: 1px solid #E3E5EA; border-radius: 14px; padding: 14px 16px; display: flex; align-items: center; gap: 12px">
+        <div style="flex-grow: 1"><div style="font-weight: 700">Faces &amp; hand gestures</div><div style="color: #5B6270; font-size: 13px; margin-top: 2px">Smile on peace sign, wink on rock-on. Change which face goes with which hand.</div></div>
+        <button style="height: 38px; padding: 0 14px; border-radius: 10px; border: 1px solid #D5D8DF; background: #FFFFFF; color: #15171A; font-weight: 600">Edit faces</button>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":760}}'>
+class Component extends DCLogic {
+renderVals() {
+const dot = (state) => 'width: 26px; height: 26px; border-radius: 13px; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; flex: none; ' + (state === 'done' ? 'background: #1F8A5B; color: #FFFFFF' : state === 'now' ? 'background: #5B4BDB; color: #FFFFFF' : 'background: #E3E5EA; color: #5B6270');
+const steps = [['1','Import','done'],['2','Set up','done'],['3','Customize','now'],['4','Upload','']];
+const parts = [['Hoodie','Clothing','#EEEBFF',1],['Skirt','Clothing','#E8EEF7',1],['Beret','Accessory','#EEEBFF',1],['Glasses','Accessory','#F1F2F4',0],['Long hair','Swaps with short','#F4ECFF',1],['Tail','Moves with PhysBones','#FFF1E3',1]];
+return {
+steps: steps.map(([n, name, st]) => ({ n: st === 'done' ? '✓' : n, name, dot: dot(st), label: st === 'now' ? 'font-weight: 700' : 'color: #5B6270; font-weight: 600' })),
+parts: parts.map(([name, kind, tint, on]) => ({ name, kind, tint,
+card: 'background: #FFFFFF; border-radius: 14px; padding: 14px; ' + (on ? 'border: 2px solid #5B4BDB' : 'border: 2px solid #E3E5EA'),
+track: 'width: 40px; height: 24px; border-radius: 12px; flex: none; display: flex; align-items: center; padding: 3px; box-sizing: border-box; ' + (on ? 'background: #5B4BDB; justify-content: flex-end' : 'background: #C9CDD6; justify-content: flex-start'),
+knob: 'width: 18px; height: 18px; border-radius: 9px; background: #FFFFFF' }))
+};
+}
+}
+</script>
+</body>
+</html>

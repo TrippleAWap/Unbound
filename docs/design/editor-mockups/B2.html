@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Guided set up</title>
+<script src="./render.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#4A3BC7}a:hover{color:#3326A0}
+button{font-family:inherit}
+</style>
+</helmet>
+<div style="width: 1200px; height: 760px; box-sizing: border-box; background: #F6F7F9; color: #15171A; font-family: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif; font-size: 14px; display: flex; flex-direction: column; overflow: hidden">
+  <div style="height: 72px; flex: none; display: flex; align-items: center; gap: 24px; padding: 0 32px; border-bottom: 1px solid #E3E5EA; background: #FFFFFF">
+    <span style="font-weight: 800; font-size: 16px">Mellow v3</span>
+    <div style="flex-grow: 1; display: flex; align-items: center; justify-content: center; gap: 10px">
+      <sc-for list="{{steps}}" as="s" hint-placeholder-count="4">
+        <div style="display: flex; align-items: center; gap: 8px"><span style="{{s.dot}}">{{s.n}}</span><span style="{{s.label}}">{{s.name}}</span><span style="width: 40px; height: 2px; background: #E3E5EA"></span></div>
+      </sc-for>
+    </div>
+    <button style="height: 40px; padding: 0 18px; border-radius: 12px; border: none; background: #5B4BDB; color: #FFFFFF; font-weight: 700">Next: Customize</button>
+  </div>
+  <div style="flex-grow: 1; display: flex; gap: 24px; padding: 24px 32px; min-height: 0">
+    <div style="flex-grow: 1; border-radius: 20px; background: #E9EBF0; position: relative; overflow: hidden">
+      <div style="position: absolute; left: 50%; top: 36px; transform: translateX(-50%)">
+        <svg width="210" height="420" viewBox="0 0 200 400" aria-hidden="true"><path d="M70 52 L78 20 L92 44 Z M130 52 L122 20 L108 44 Z" fill="#B7A5EB"></path><ellipse cx="100" cy="70" rx="34" ry="38" fill="#E9CBB8"></ellipse><path d="M66 66 Q100 20 134 66 L134 84 Q120 60 100 58 Q80 60 66 84 Z" fill="#B7A5EB"></path><path d="M84 104 L116 104 L132 128 L128 200 L72 200 L68 128 Z" fill="#FFFFFF"></path><path d="M68 128 L48 200 L56 204 L78 140 Z M132 128 L152 200 L144 204 L122 140 Z" fill="#E9CBB8"></path><path d="M72 200 L128 200 L136 260 L64 260 Z" fill="#3B3F4A"></path><path d="M80 260 L94 260 L92 370 L82 370 Z M106 260 L120 260 L118 370 L108 370 Z" fill="#E9CBB8"></path><circle cx="100" cy="72" r="7" fill="#5B4BDB" stroke="#FFFFFF" stroke-width="3"></circle></svg>
+      </div>
+      <div style="position: absolute; left: calc(50% + 24px); top: 98px; padding: 6px 10px; border-radius: 8px; background: #15171A; color: #FFFFFF; font-size: 12px; font-weight: 600">View point · drag me</div>
+      <div style="position: absolute; left: 16px; bottom: 16px; display: flex; gap: 8px">
+        <button style="height: 34px; padding: 0 12px; border-radius: 10px; border: none; background: #FFFFFF; color: #15171A; font-weight: 600; font-size: 13px">Front</button>
+        <button style="height: 34px; padding: 0 12px; border-radius: 10px; border: none; background: #FFFFFF; color: #15171A; font-weight: 600; font-size: 13px">Side</button>
+        <button style="height: 34px; padding: 0 12px; border-radius: 10px; border: none; background: #FFFFFF; color: #15171A; font-weight: 600; font-size: 13px">Face</button>
+      </div>
+      <div style="position: absolute; right: 16px; bottom: 16px; padding: 8px 12px; border-radius: 10px; background: #FFFFFF; font-size: 13px; color: #5B6270">Rendered with your shaders</div>
+    </div>
+    <div style="width: 380px; flex: none; display: flex; flex-direction: column; gap: 12px">
+      <div><div style="font-weight: 800; font-size: 22px">Set up your avatar</div><div style="color: #5B6270; margin-top: 4px">4 of 5 done. We checked the rest for you.</div></div>
+      <sc-for list="{{tasks}}" as="t" hint-placeholder-count="4">
+        <div style="background: #FFFFFF; border: 1px solid #E3E5EA; border-radius: 14px; padding: 14px 16px; display: flex; align-items: center; gap: 12px">
+          <span style="{{t.dot}}">{{t.mark}}</span>
+          <div style="flex-grow: 1"><div style="font-weight: 700">{{t.name}}</div><div style="color: #5B6270; font-size: 13px; margin-top: 2px">{{t.detail}}</div></div>
+        </div>
+      </sc-for>
+      <div style="background: #FFFFFF; border: 2px solid #5B4BDB; border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 10px">
+        <div style="display: flex; align-items: center; gap: 12px"><span style="width: 26px; height: 26px; border-radius: 13px; border: 2px solid #5B4BDB; box-sizing: border-box; flex: none"></span><span style="font-weight: 700">Where your eyes are</span></div>
+        <div style="color: #5B6270; line-height: 1.5; font-size: 13px">This is where your camera sits in VRChat. We placed it between the eyes; drag the purple dot if it looks off.</div>
+        <div style="display: flex; gap: 8px"><button style="flex-grow: 1; height: 40px; border-radius: 10px; border: none; background: #5B4BDB; color: #FFFFFF; font-weight: 700">Looks right</button><button style="height: 40px; padding: 0 14px; border-radius: 10px; border: 1px solid #D5D8DF; background: #FFFFFF; color: #15171A; font-weight: 600">Reset</button></div>
+      </div>
+      <div style="flex-grow: 1"></div>
+      <a href="#" style="font-weight: 600; font-size: 13px">Show advanced (hierarchy, materials, components)</a>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":760}}'>
+class Component extends DCLogic {
+renderVals() {
+const dot = (state) => 'width: 26px; height: 26px; border-radius: 13px; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; flex: none; ' + (state === 'done' ? 'background: #1F8A5B; color: #FFFFFF' : state === 'now' ? 'background: #5B4BDB; color: #FFFFFF' : 'background: #E3E5EA; color: #5B6270');
+const steps = [['1','Import','done'],['2','Set up','now'],['3','Customize',''],['4','Upload','']];
+const tasks = [['Bones','55 bones matched to VRChat’s humanoid'],['Height','1.52 m, scaled from the model'],['Lip sync','15 mouth shapes found'],['Blinking','Blink shape found; eyes look at others']];
+return {
+steps: steps.map(([n, name, st]) => ({ n: st === 'done' ? '✓' : n, name, dot: dot(st), label: st === 'now' ? 'font-weight: 700' : 'color: #5B6270; font-weight: 600' })),
+tasks: tasks.map(([name, detail]) => ({ name, detail, mark: '✓', dot: dot('done') }))
+};
+}
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workbench editor</title>
+<link rel="stylesheet" href="base.css">
+<style>
+/* A2.1 Activity rail */
+.v-rail .tabs { display: none; }
+.v-rail .main { grid-template-columns: 48px 300px 1fr; grid-template-rows: 330px 1fr; grid-template-areas: "rail hier center" "rail insp center"; }
+.v-rail .rail { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 0; background: var(--bg3); border-right: 1px solid var(--line); }
+.v-rail .hier { overflow: hidden; }
+.v-rail .insp { border-left: none; border-right: 1px solid var(--line); border-top: 1px solid var(--line); }
+/* Final: rail for pages, hierarchy left, inspector right */
+.v-nav .tabs { display: none; }
+.v-nav .main { grid-template-columns: 52px 240px 1fr 300px; }
+.v-nav .rail { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 0; background: var(--bg3); border-right: 1px solid var(--line); }
+.v-nav.v-big .main { grid-template-columns: 52px 34px 1fr 34px; }
+.rail a { width: 36px; height: 36px; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: var(--mute); }
+.rail a.on { background: var(--sel); color: var(--white); box-shadow: inset 2px 0 0 var(--accent); }
+.rail .sep { flex: 1; }
+
+/* A2.2 Big viewport */
+.v-big .dock { display: none; }
+.v-big .main { grid-template-columns: 0 34px 1fr 34px; }
+.v-big .hier > *, .v-big .insp > * { display: none; }
+.v-big .hier > .strip, .v-big .insp > .strip { display: flex; }
+.strip { writing-mode: vertical-rl; align-items: center; gap: 10px; padding: 12px 0; width: 34px; color: var(--mute); font-size: 12px; font-weight: 600; letter-spacing: .04em; }
+.strip span { padding: 8px 0; }
+.strip span.on { color: var(--white); }
+.v-big .scrub { display: flex; position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); width: 620px; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 10px; background: var(--bg2); border: 1px solid var(--line); }
+.v-big .scrub .track { flex: 1; }
+.v-big .float { display: flex; }
+.float { display: none; position: absolute; left: calc(50% + 120px); top: 230px; flex-direction: column; gap: 6px; width: 230px; padding: 10px 12px; border-radius: 8px; background: var(--bg2); border: 1px solid var(--line2); font-size: 12px; }
+
+/* A2.3 Split views */
+.v-split .figure, .v-split .floor, .v-split .gizmo { display: none; }
+.v-split .splits { display: grid; position: absolute; inset: 0; grid-template-columns: 1.3fr 1fr; grid-template-rows: 1fr 1fr; gap: 1px; background: var(--line); }
+.splits > div { position: relative; background: var(--vp); overflow: hidden; display: flex; align-items: center; justify-content: center; }
+.splits > div:first-child { grid-row: span 2; }
+.splits .tag { position: absolute; left: 10px; top: 10px; }
+.v-split .chips { display: none; }
+.v-split .stats { display: none; }
+
+/* A2.4 Component stack */
+.v-stack .flat { display: none; }
+.v-stack .stack { display: block; }
+
+/* A2.5 Command palette */
+.v-palette .scrim { display: block; position: absolute; inset: 0; background: rgba(0, 0, 0, .5); }
+.v-palette .palette { display: block; position: absolute; left: 50%; top: 120px; transform: translateX(-50%); width: 660px; border-radius: 10px; background: var(--bg3); border: 1px solid var(--line2); box-shadow: 0 20px 60px rgba(0, 0, 0, .5); overflow: hidden; }
+.palette .q { height: 52px; display: flex; align-items: center; gap: 10px; padding: 0 16px; border-bottom: 1px solid var(--line); font-size: 16px; }
+.palette .q .caret { width: 2px; height: 20px; background: var(--accent); margin-left: -8px; }
+.palette .grp { padding: 8px 16px 4px; color: var(--mute); font-size: 11px; font-weight: 600; letter-spacing: .04em; }
+.palette .it { display: flex; align-items: center; gap: 10px; padding: 9px 16px; font-size: 14px; }
+.palette .it.on { background: var(--sel); color: var(--white); }
+.palette .it em { margin-left: auto; font-style: normal; color: var(--mute); font-family: var(--mono); font-size: 12px; }
+.palette .it small { color: var(--mute); font-size: 12px; }
+.palette .foot { padding: 8px 16px; border-top: 1px solid var(--line); color: var(--mute); font-size: 12px; display: flex; gap: 16px; }
+
+/* A2.6 Health bar */
+.v-health .facts { display: none; }
+.v-health .health { display: flex; align-items: center; flex: 1; height: 100%; margin-left: -12px; }
+.v-health .status { height: 28px; }
+.v-checks .checks { display: block; position: absolute; left: 236px; bottom: 34px; width: 420px; border-radius: 6px; background: var(--bg3); border: 1px solid var(--line2); box-shadow: 0 12px 32px rgba(0, 0, 0, .4); }
+.checks .hd { padding: 10px 12px; display: flex; align-items: center; border-bottom: 1px solid var(--line); font-weight: 600; }
+.checks .hd span:last-child { margin-left: auto; color: var(--mute); font-weight: 400; font-size: 12px; }
+.checks .row { display: flex; align-items: flex-start; gap: 10px; padding: 9px 12px; }
+.checks .row .ic { margin-top: 2px; }
+.checks .row .btn { height: 24px; }
+.checks .passed { padding: 8px 12px 10px 36px; border-top: 1px solid var(--line); color: var(--mute); font-size: 12px; }
+.checks .row:last-child { border-bottom: none; }
+.checks .row div { flex: 1; }
+.checks .row small { display: block; color: var(--mute); font-size: 12px; }
+
+/* A2.7 Asset dock */
+.v-assets .dock { height: 270px; }
+.v-assets .clips { display: none; }
+.v-assets .assets { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; min-height: 0; }
+.v-assets .t-anim { color: var(--mute) !important; }
+.v-assets .t-assets { color: var(--white) !important; }
+.v-assets .figure { top: 14px; transform: translateX(-50%) scale(.82); transform-origin: top center; }
+.filters { display: flex; gap: 6px; }
+.filters span { padding: 3px 10px; border-radius: 12px; background: var(--bg4); color: var(--fg2); font-size: 12px; }
+.filters span.on { background: var(--sel); color: var(--white); }
+.agrid { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 10px; }
+.asset { display: flex; flex-direction: column; gap: 5px; font-size: 11px; color: var(--fg2); }
+.asset .th { height: 92px; border-radius: 6px; border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; }
+.asset .ball { width: 60px; height: 60px; border-radius: 30px; }
+.asset small { color: var(--mute); }
+.asset.on .th { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+</style>
+</head>
+<body>
+<script>document.body.className = (new URLSearchParams(location.search).get('v') || '')
+  .split(',').filter(Boolean).map(v => 'v-' + v).join(' ');</script>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="av" viewBox="0 0 200 400">
+    <path d="M70 52 L78 20 L92 44 Z M130 52 L122 20 L108 44 Z" fill="#c9b7f0"/>
+    <ellipse cx="100" cy="70" rx="34" ry="38" fill="#e9cbb8"/>
+    <path d="M66 66 Q100 20 134 66 L134 84 Q120 60 100 58 Q80 60 66 84 Z" fill="#c9b7f0"/>
+    <circle cx="88" cy="76" r="4" fill="#3b3f4a"/><circle cx="112" cy="76" r="4" fill="#3b3f4a"/>
+    <path d="M84 104 L116 104 L132 128 L128 200 L72 200 L68 128 Z" fill="#4c8dff" stroke="#ffb84d" stroke-width="3"/>
+    <path d="M68 128 L48 200 L56 204 L78 140 Z M132 128 L152 200 L144 204 L122 140 Z" fill="#e9cbb8"/>
+    <path d="M72 200 L128 200 L136 260 L64 260 Z" fill="#2b2f38"/>
+    <path d="M80 260 L94 260 L92 370 L82 370 Z M106 260 L120 260 L118 370 L108 370 Z" fill="#e9cbb8"/>
+    <path d="M78 366 L96 366 L96 380 L74 380 Z M104 366 L122 366 L126 380 L104 380 Z" fill="#2b2f38"/>
+  </symbol>
+</svg>
+
+<div class="app">
+  <header class="titlebar">
+    <div class="brand"><svg width="24" height="14" viewBox="0 10 48 28" aria-hidden="true" fill="none" stroke="var(--accent)" stroke-width="4"><rect x="4" y="18" width="24" height="14" rx="7"/><path d="M30.09 18.02L35.43 16.69A7 7 0 0 1 38.81 30.28L33.48 31.61" stroke-linecap="round" stroke-linejoin="round"/></svg>Mellow v3</div>
+    <span class="saved">saved</span>
+    <div class="tabs"><span class="on">Scene</span><span>Toggles &amp; menu</span><span>PhysBones</span><span>Animator</span><span>Build &amp; upload</span></div>
+    <div class="grow"></div>
+    <div class="seg"><span class="on">Move</span><span>Rotate</span><span>Scale</span></div>
+    <button class="btn">▶ Play in preview</button>
+    <button class="btn primary">Build &amp; upload</button>
+    <div class="caption" aria-hidden="true"><span><svg width="10" height="10" viewBox="0 0 10 10"><path d="M0 5h10" stroke="currentColor"/></svg></span><span><svg width="10" height="10" viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9" rx="1.5" fill="none" stroke="currentColor"/></svg></span><span><svg width="10" height="10" viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10" stroke="currentColor"/></svg></span></div>
+  </header>
+
+  <div class="main">
+    <nav class="rail" aria-label="Pages">
+      <a aria-label="Home"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 11l8-7 8 7v9H4z"/><path d="M10 20v-6h4v6"/></svg></a>
+      <a class="on" aria-label="Scene"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg></a>
+      <a aria-label="Toggles and menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8"/><path d="M12 4v16M4 12h16"/></svg></a>
+      <a aria-label="PhysBones"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 4c0 6 12 6 12 12M6 4h.01M18 16v4"/><circle cx="6" cy="4" r="1.5"/><circle cx="12" cy="10" r="1.5"/><circle cx="18" cy="16" r="1.5"/></svg></a>
+      <a aria-label="Animator"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="7" height="5" rx="1"/><rect x="14" y="14" width="7" height="5" rx="1"/><path d="M10 7.5h3a2 2 0 012 2V14"/></svg></a>
+      <a aria-label="Build and upload"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg></a>
+      <div class="sep"></div>
+      <a aria-label="Settings"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/></svg></a>
+    </nav>
+
+    <aside class="hier">
+      <div class="strip"><span class="on">HIERARCHY</span><span>ASSETS</span></div>
+      <div class="phead">HIERARCHY<span class="grow"></span><span>14 objects</span></div>
+      <div class="search">Filter…</div>
+      <div class="tree">
+        <div><i>▾</i>Mellow</div>
+        <div class="d1"><i>▸</i>Armature<em>55 bones</em></div>
+        <div class="d1 on"><i></i>Body<em>41.2k</em></div>
+        <div class="d1"><i></i>Hair<em>9.8k</em></div>
+        <div class="d1"><i></i>Face<em>6.1k</em></div>
+        <div class="d1"><i>▾</i>Outfit</div>
+        <div class="d2"><i></i>Hoodie<em>8.4k</em></div>
+        <div class="d2"><i></i>Skirt<em>2.9k</em></div>
+        <div class="d2"><i></i>Beret<em>1.1k</em></div>
+        <div class="d2"><i></i>Boots<em>0.5k</em></div>
+        <div class="d1"><i>▸</i>PhysBones<em>14</em></div>
+        <div class="d1"><i>▸</i>Contacts<em>6</em></div>
+        <div class="d1"><i></i>View position</div>
+        <div class="d1"><i></i>Avatar descriptor</div>
+      </div>
+    </aside>
+
+    <section class="center">
+      <div class="viewport">
+        <div class="floor"></div>
+        <svg class="figure" width="230" height="460" aria-hidden="true"><use href="#av"/></svg>
+        <div class="splits">
+          <div><span class="chip tag">Perspective</span><svg width="230" height="460" aria-hidden="true"><use href="#av"/></svg></div>
+          <div><span class="chip tag">Front · ortho</span><svg width="110" height="300" viewBox="40 0 120 400" preserveAspectRatio="none" aria-hidden="true"><use href="#av" width="200" height="400"/></svg></div>
+          <div><span class="chip tag">Face · blendshapes</span><svg width="260" height="290" viewBox="58 12 84 94" aria-hidden="true"><use href="#av" width="200" height="400"/></svg></div>
+        </div>
+        <div class="chips"><span class="chip">Perspective</span><span class="chip">Lighting: VRChat home</span><span class="chip">Shaded</span></div>
+        <div class="chip stats">69,998 tris · 6 materials · 144 fps</div>
+        <svg class="gizmo" width="56" height="56" viewBox="0 0 56 56" aria-hidden="true"><line x1="28" y1="28" x2="50" y2="28" stroke="#ff6b6b" stroke-width="2"/><line x1="28" y1="28" x2="28" y2="6" stroke="#3dd68c" stroke-width="2"/><line x1="28" y1="28" x2="12" y2="42" stroke="#4c8dff" stroke-width="2"/><circle cx="28" cy="28" r="3" fill="#9aa1ac"/></svg>
+        <div class="float"><div style="font-weight:600;font-size:13px">Body</div><div class="kv"><span>Material</span><span>Body_Skin · lilToon</span></div><div class="kv"><span>Tris</span><span>41,210</span></div><div style="color:var(--mute)">Press I for the full inspector</div></div>
+        <div class="scrub"><button class="btn primary" style="width:28px;padding:0;justify-content:center" aria-label="Play">▶</button><span>Idle_Wave</span><div class="track"><b></b></div><span style="color:var(--mute);font-family:var(--mono);font-size:12px">0:01.20 / 0:03.00</span></div>
+      </div>
+      <div class="dock">
+        <div class="phead"><span class="t-anim" style="color:var(--white)">ANIMATION</span><span>CONSOLE</span><span class="t-assets">ASSETS</span><span class="grow"></span><span>Clip: Idle_Wave · 0:01.20 / 0:03.00</span></div>
+        <div class="clips">
+          <div class="track"><b></b></div>
+          <div class="cliprow">
+            <div class="clip on">Idle_Wave<small>3.0 s · humanoid</small></div>
+            <div class="clip">Dance_Loop<small>8.5 s · humanoid</small></div>
+            <div class="clip">Face_Smile<small>0.1 s · blendshapes</small></div>
+            <div class="clip">Sit<small>1.0 s · humanoid</small></div>
+            <div class="clip">Hoodie_Toggle<small>0.25 s · generic</small></div>
+          </div>
+        </div>
+        <div class="assets">
+          <div class="filters"><span class="on">All</span><span>Materials 6</span><span>Textures 24</span><span>Meshes 9</span><span>Clips 31</span><span>Prefabs 3</span><span class="grow" style="background:none"></span><span>Search assets…</span></div>
+          <div class="agrid">
+            <div class="asset on"><div class="th" style="background:var(--bg4)"><div class="ball" style="background:radial-gradient(circle at 35% 35%,#fbe7dc,#d9b19c)"></div></div>Body_Skin<small>lilToon</small></div>
+            <div class="asset"><div class="th" style="background:var(--bg4)"><div class="ball" style="background:radial-gradient(circle at 35% 35%,#e5dbff,#a58ee0)"></div></div>Hair<small>lilToon</small></div>
+            <div class="asset"><div class="th" style="background:var(--bg4)"><div class="ball" style="background:radial-gradient(circle at 35% 35%,#7fb0ff,#2f5fb8)"></div></div>Hoodie<small>Poiyomi</small></div>
+            <div class="asset"><div class="th" style="background:var(--bg4)"><div class="ball" style="background:radial-gradient(circle at 35% 35%,#5a606c,#24272e)"></div></div>Skirt<small>lilToon</small></div>
+            <div class="asset"><div class="th" style="background:var(--bg4)"><div class="ball" style="background:radial-gradient(circle at 35% 35%,#9ed0ff,#3a6fd1)"></div></div>Eyes<small>lilToon</small></div>
+            <div class="asset"><div class="th" style="background:repeating-conic-gradient(#d9b19c 0 25%,#f3d9cb 0 50%) 0 0/22px 22px"></div>Body_Diffuse<small>2048² · BC7</small></div>
+            <div class="asset"><div class="th" style="background:repeating-linear-gradient(45deg,#8080ff 0 8px,#7a86f0 8px 16px)"></div>Body_Normal<small>2048² · normal</small></div>
+            <div class="asset"><div class="th" style="background:linear-gradient(90deg,#c9b7f0,#8e74d6)"></div>Hair_Diffuse<small>1024² · BC7</small></div>
+            <div class="asset"><div class="th" style="background:var(--bg4);color:var(--mute);font-size:22px">▶</div>Idle_Wave<small>clip · 3.0 s</small></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <aside class="insp">
+      <div class="strip"><span class="on">INSPECTOR</span><span>CHECKS</span></div>
+      <div class="phead">INSPECTOR<span class="grow"></span><span>Body</span></div>
+      <div class="flat">
+        <div class="isec"><div><div class="ititle">Body</div><div class="isub">Skinned mesh · 41,210 tris · 4 material slots</div></div></div>
+        <div class="isec">
+          <div class="lab">MATERIAL · BODY_SKIN</div>
+          <div class="kv"><span>Shader</span><span>lilToon</span></div>
+          <div class="kv"><span>Main color</span><span><span class="sw" style="background:#f3d9cb"></span>F3D9CB</span></div>
+          <div class="kv"><span>Main texture</span><span>Body_Diffuse.png</span></div>
+          <div class="slider"><div class="kv"><span>Shadow strength</span><span>0.65</span></div><div class="bar"><b style="width:65%"></b></div></div>
+          <div class="slider"><div class="kv"><span>Rim light</span><span>0.20</span></div><div class="bar"><b style="width:20%"></b></div></div>
+          <div class="slider"><div class="kv"><span>Outline width</span><span>0.08</span></div><div class="bar"><b style="width:8%"></b></div></div>
+        </div>
+        <div class="isec">
+          <div class="lab">BLENDSHAPES · 112</div>
+          <div class="kv"><span>Cheek_puff</span><span>0</span></div>
+          <div class="kv"><span>Eye_smile</span><span>0</span></div>
+          <div class="kv"><span>Shrink_sleeves</span><span>100</span></div>
+          <div class="kv"><span>Ear_tilt</span><span>35</span></div>
+        </div>
+      </div>
+      <div class="stack">
+        <div class="isec" style="padding-bottom:10px"><div><div class="ititle">Body</div><div class="isub">4 components</div></div></div>
+        <div class="comp"><div class="ch"><i>▸</i>Transform<em>0, 0, 0</em></div></div>
+        <div class="comp"><div class="ch"><i>▾</i>Skinned Mesh Renderer<em>41,210 tris</em></div>
+          <div class="cb"><div class="kv"><span>Root bone</span><span>Hips</span></div><div class="kv"><span>Bounds</span><span>auto</span></div><div class="kv"><span>Blendshapes</span><span>112 · 3 set</span></div></div></div>
+        <div class="comp"><div class="ch"><i>▾</i>Material · Body_Skin<em>lilToon</em></div>
+          <div class="cb"><div class="kv"><span>Main color</span><span><span class="sw" style="background:#f3d9cb"></span>F3D9CB</span></div><div class="kv"><span>Main texture</span><span>Body_Diffuse.png</span></div><div class="slider"><div class="kv"><span>Shadow strength</span><span>0.65</span></div><div class="bar"><b style="width:65%"></b></div></div></div></div>
+        <div class="comp"><div class="ch"><i>▸</i>VRC PhysBone (Hair_L)<em>12 bones</em></div></div>
+        <div class="comp"><div class="ch"><i>▸</i>VRC Contact Receiver<em>Head pat</em></div></div>
+        <div class="addcomp">+ Add component</div>
+      </div>
+    </aside>
+  </div>
+
+  <footer class="status">
+    <div class="facts"><span>Unity 2022.3.22f1 format</span><span>PC · DX11</span><span class="grow"></span><span>Shaders compiled · 6 · cached</span><span>Rank: Good</span></div>
+    <div class="health">
+      <span class="pill">PC <b>Good</b></span>
+      <span class="pill"><b>69,998</b> / 70,000 tris</span>
+      <span class="pill attn"><svg class="ic" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="var(--warn)" stroke-width="1.5" aria-label="Warning"><path d="M8 2.5l6 11H2z"/><path d="M8 7v3M8 11.8v.2"/></svg>2 issues</span>
+      <span class="pill"><b>37</b> / 256 bits</span>
+      <span class="grow"></span>
+      <span>Last upload today 14:02</span>
+    </div>
+  </footer>
+
+  <div class="checks">
+    <div class="hd"><span>2 issues before upload</span><span>6 passed</span></div>
+    <div class="row"><svg class="ic" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="var(--warn)" stroke-width="1.5" aria-label="Warning"><path d="M8 2.5l6 11H2z"/><path d="M8 7v3M8 11.8v.2"/></svg><div>PhysBones over the Good limit<small>14 components; Good allows 8</small></div><button class="btn">Merge chains</button></div>
+    <div class="row"><svg class="ic" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="var(--bad)" stroke-width="1.5" aria-label="Error"><circle cx="8" cy="8" r="6"/><path d="M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4"/></svg><div>Missing texture<small>Hoodie_Normal.png is referenced but not in the project</small></div><button class="btn">Locate…</button></div>
+    <div class="passed">Rig, view position, shaders, menu, lip sync, blueprint ID</div>
+  </div>
+
+  <div class="scrim"></div>
+  <div class="palette">
+    <div class="q"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--mute)" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>hoodie<span class="caret"></span></div>
+    <div class="grp">ACTIONS</div>
+    <div class="it on">Make a toggle for Hoodie<small>adds menu control, parameter, 2 clips</small><em>T</em></div>
+    <div class="it">Change Hoodie colour<em>C</em></div>
+    <div class="it">Hide Hoodie in preview<em>H</em></div>
+    <div class="it">Remove Hoodie from the avatar<em>Del</em></div>
+    <div class="grp">GO TO</div>
+    <div class="it">Hoodie<small>Outfit / Hoodie · 8.4k tris</small></div>
+    <div class="it">Hoodie (material)<small>Poiyomi · 3 textures</small></div>
+    <div class="it">Hoodie_Toggle<small>clip · 0.25 s</small></div>
+    <div class="foot"><span>↑↓ move</span><span>Enter run</span><span>Esc close</span><span class="grow"></span><span>Ctrl K anywhere</span></div>
+  </div>
+</div>
+</body>
+</html>

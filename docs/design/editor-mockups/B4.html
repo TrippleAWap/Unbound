@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Guided upload</title>
+<script src="./render.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#4A3BC7}a:hover{color:#3326A0}
+button,input,textarea{font-family:inherit}
+</style>
+</helmet>
+<div style="width: 1200px; height: 760px; box-sizing: border-box; background: #F6F7F9; color: #15171A; font-family: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif; font-size: 14px; display: flex; flex-direction: column; overflow: hidden">
+  <div style="height: 72px; flex: none; display: flex; align-items: center; gap: 24px; padding: 0 32px; border-bottom: 1px solid #E3E5EA; background: #FFFFFF">
+    <span style="font-weight: 800; font-size: 16px">Mellow v3</span>
+    <div style="flex-grow: 1; display: flex; align-items: center; justify-content: center; gap: 10px">
+      <sc-for list="{{steps}}" as="s" hint-placeholder-count="4">
+        <div style="display: flex; align-items: center; gap: 8px"><span style="{{s.dot}}">{{s.n}}</span><span style="{{s.label}}">{{s.name}}</span><span style="width: 40px; height: 2px; background: #E3E5EA"></span></div>
+      </sc-for>
+    </div>
+    <span style="width: 140px"></span>
+  </div>
+  <div style="flex-grow: 1; display: flex; gap: 24px; padding: 28px 80px; min-height: 0">
+    <div style="flex-grow: 1; background: #FFFFFF; border: 1px solid #E3E5EA; border-radius: 20px; padding: 28px; display: flex; flex-direction: column; gap: 18px">
+      <div style="font-weight: 800; font-size: 24px">Put it in VRChat</div>
+      <div style="display: flex; gap: 20px">
+        <div style="width: 180px; height: 180px; border-radius: 16px; background: #EEEBFF; flex: none; display: flex; align-items: flex-end; justify-content: center; overflow: hidden"><svg width="110" height="170" viewBox="0 10 200 300" aria-hidden="true"><path d="M70 52 L78 20 L92 44 Z M130 52 L122 20 L108 44 Z" fill="#B7A5EB"></path><ellipse cx="100" cy="70" rx="34" ry="38" fill="#E9CBB8"></ellipse><path d="M66 66 Q100 20 134 66 L134 84 Q120 60 100 58 Q80 60 66 84 Z" fill="#B7A5EB"></path><path d="M84 104 L116 104 L132 128 L128 200 L72 200 L68 128 Z" fill="#FFFFFF"></path><path d="M68 128 L48 200 L56 204 L78 140 Z M132 128 L152 200 L144 204 L122 140 Z" fill="#E9CBB8"></path><path d="M72 200 L128 200 L136 310 L64 310 Z" fill="#3B3F4A"></path></svg></div>
+        <div style="flex-grow: 1; display: flex; flex-direction: column; gap: 12px">
+          <label style="display: flex; flex-direction: column; gap: 6px; font-weight: 600; font-size: 13px">Name<input value="Mellow v3" style="height: 44px; padding: 0 14px; border-radius: 12px; border: 1px solid #D5D8DF; font-size: 15px; color: #15171A"></label>
+          <label style="display: flex; flex-direction: column; gap: 6px; font-weight: 600; font-size: 13px">Description<input placeholder="Optional" style="height: 44px; padding: 0 14px; border-radius: 12px; border: 1px solid #D5D8DF; font-size: 15px"></label>
+          <a href="#" style="font-weight: 600; font-size: 13px">Retake picture from the preview</a>
+        </div>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 8px">
+        <div style="font-weight: 600; font-size: 13px">Who can use it</div>
+        <div style="display: flex; gap: 10px">
+          <label style="flex-grow: 1; display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 12px; border: 2px solid #5B4BDB"><input type="radio" name="vis" checked><span><span style="font-weight: 700">Only me</span><br><span style="color: #5B6270; font-size: 13px">Private</span></span></label>
+          <label style="flex-grow: 1; display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 12px; border: 2px solid #E3E5EA"><input type="radio" name="vis"><span><span style="font-weight: 700">Anyone</span><br><span style="color: #5B6270; font-size: 13px">Public, can be cloned</span></span></label>
+        </div>
+      </div>
+      <div style="flex-grow: 1"></div>
+      <button style="height: 52px; border-radius: 14px; border: none; background: #5B4BDB; color: #FFFFFF; font-weight: 800; font-size: 17px">Upload for PC</button>
+    </div>
+    <div style="width: 360px; flex: none; display: flex; flex-direction: column; gap: 14px">
+      <div style="background: #FFFFFF; border: 1px solid #E3E5EA; border-radius: 20px; padding: 20px; display: flex; flex-direction: column; gap: 10px">
+        <div style="display: flex; align-items: center; gap: 10px"><span style="width: 36px; height: 36px; border-radius: 18px; background: #E6F6EF; color: #1F8A5B; display: flex; align-items: center; justify-content: center; font-weight: 800">✓</span><div><div style="font-weight: 800">Ready to upload</div><div style="color: #5B6270; font-size: 13px">Performance: Good</div></div></div>
+        <div style="color: #5B6270; font-size: 13px; line-height: 1.5">Everything VRChat needs is in place. One thing could be lighter:</div>
+        <div style="display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 12px; background: #FFF6E8"><div style="flex-grow: 1; font-size: 13px"><span style="font-weight: 700">14 hair bones</span><br><span style="color: #6B4A12">Merging them keeps the look and saves CPU.</span></div><button style="height: 34px; padding: 0 12px; border-radius: 10px; border: none; background: #15171A; color: #FFFFFF; font-weight: 700; font-size: 13px">Fix for me</button></div>
+      </div>
+      <div style="background: #FFFFFF; border: 1px solid #E3E5EA; border-radius: 20px; padding: 20px; display: flex; flex-direction: column; gap: 12px">
+        <div style="font-weight: 800">Also make a Quest version?</div>
+        <div style="color: #5B6270; font-size: 13px; line-height: 1.5">We swap shaders for mobile ones and shrink textures. You can check it before it goes up.</div>
+        <button style="height: 40px; border-radius: 12px; border: 1px solid #D5D8DF; background: #FFFFFF; color: #15171A; font-weight: 700">Prepare Quest version</button>
+      </div>
+      <div style="flex-grow: 1"></div>
+      <div style="color: #5B6270; font-size: 13px; text-align: center">Signed in as [VRChat name] · <a href="#">switch</a></div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":760}}'>
+class Component extends DCLogic {
+renderVals() {
+const dot = (state) => 'width: 26px; height: 26px; border-radius: 13px; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; flex: none; ' + (state === 'done' ? 'background: #1F8A5B; color: #FFFFFF' : state === 'now' ? 'background: #5B4BDB; color: #FFFFFF' : 'background: #E3E5EA; color: #5B6270');
+const steps = [['1','Import','done'],['2','Set up','done'],['3','Customize','done'],['4','Upload','now']];
+return { steps: steps.map(([n, name, st]) => ({ n: st === 'done' ? '✓' : n, name, dot: dot(st), label: st === 'now' ? 'font-weight: 700' : 'color: #5B6270; font-weight: 600' })) };
+}
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workbench toggles and menu</title>
+<script src="./render.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#7FB0FF}a:hover{color:#A9CAFF}
+button{font-family:inherit}
+</style>
+</helmet>
+<div style="width: 1200px; height: 760px; box-sizing: border-box; background: #16181C; color: #E6E8EB; font-family: 'Segoe UI', system-ui, sans-serif; font-size: 13px; display: flex; flex-direction: column; overflow: hidden">
+  <div style="height: 40px; flex: none; display: flex; align-items: center; gap: 20px; padding: 0 16px; background: #1E2127; border-bottom: 1px solid #2C3038">
+    <span style="font-weight: 600">Mellow v3</span>
+    <div style="display: flex; gap: 4px; font-size: 12px"><span style="padding: 6px 10px; color: #9AA1AC">Scene</span><span style="padding: 6px 10px; border-radius: 4px; background: #263043; color: #FFFFFF">Toggles &amp; menu</span><span style="padding: 6px 10px; color: #9AA1AC">PhysBones</span><span style="padding: 6px 10px; color: #9AA1AC">Animator</span></div>
+    <div style="flex-grow: 1"></div>
+    <button style="height: 28px; padding: 0 14px; border-radius: 6px; border: none; background: #4C8DFF; color: #0B1220; font-weight: 600; font-size: 12px">Build &amp; upload</button>
+  </div>
+  <div style="flex-grow: 1; display: flex; min-height: 0">
+    <div style="width: 470px; flex: none; border-right: 1px solid #2C3038; background: #1A1D22; display: flex; flex-direction: column">
+      <div style="padding: 16px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid #2C3038">
+        <div style="flex-grow: 1"><div style="font-weight: 600; font-size: 15px">Toggles</div><div style="color: #9AA1AC; font-size: 12px; margin-top: 2px">Each one becomes a menu control, a parameter and its animations.</div></div>
+        <button style="height: 30px; padding: 0 12px; border-radius: 6px; border: 1px solid #3A404B; background: #22262D; color: #E6E8EB; font-size: 12px">+ Add toggle</button>
+      </div>
+      <div style="display: grid; grid-template-columns: 1.6fr 1fr 70px 70px; padding: 8px 16px; color: #9AA1AC; font-size: 11px; font-weight: 600; border-bottom: 1px solid #2C3038"><span>NAME</span><span>CONTROLS</span><span>DEFAULT</span><span>SAVED</span></div>
+      <sc-for list="{{toggles}}" as="t" hint-placeholder-count="7">
+        <div style="{{t.row}}">
+          <span style="font-weight: 500">{{t.name}}</span>
+          <span style="color: #9AA1AC; font-size: 12px">{{t.what}}</span>
+          <span style="{{t.def}}">{{t.defText}}</span>
+          <span style="color: #9AA1AC">{{t.saved}}</span>
+        </div>
+      </sc-for>
+    </div>
+    <div style="flex-grow: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; background: #202329; position: relative">
+      <div style="position: absolute; left: 16px; top: 14px; color: #9AA1AC; font-size: 12px">Menu preview · click a slice to try it on the avatar</div>
+      <svg width="360" height="360" viewBox="-180 -180 360 360" role="img" aria-label="Expression menu with eight slices">
+        <circle r="170" fill="#1A1D22" stroke="#3A404B" stroke-width="2"></circle>
+        <path d="M0 0 L0 -170 A170 170 0 0 1 120.2 -120.2 Z" fill="#263043"></path>
+        <g stroke="#3A404B" stroke-width="2"><line x1="0" y1="-170" x2="0" y2="170"></line><line x1="-170" y1="0" x2="170" y2="0"></line><line x1="-120.2" y1="-120.2" x2="120.2" y2="120.2"></line><line x1="-120.2" y1="120.2" x2="120.2" y2="-120.2"></line></g>
+        <circle r="52" fill="#16181C" stroke="#3A404B" stroke-width="2"></circle>
+        <g fill="#E6E8EB" font-family="Segoe UI, sans-serif" font-size="13" text-anchor="middle">
+          <text x="42" y="-105" fill="#FFFFFF" font-weight="600">Outfits</text><text x="105" y="-38">Hair</text><text x="105" y="48">Props</text><text x="42" y="112">Emotes</text><text x="-42" y="112">Face</text><text x="-105" y="48">Gestures</text><text x="-105" y="-38">Lights</text><text x="-42" y="-105">Settings</text>
+          <text y="5" fill="#9AA1AC">Back</text>
+        </g>
+      </svg>
+      <div style="display: flex; gap: 8px; font-size: 12px; color: #9AA1AC"><span>Main</span><span>›</span><span style="color: #E6E8EB">Outfits</span></div>
+    </div>
+    <div style="width: 250px; flex: none; border-left: 1px solid #2C3038; background: #1A1D22; padding: 16px; display: flex; flex-direction: column; gap: 14px">
+      <div style="font-weight: 600">Parameter memory</div>
+      <div><div style="display: flex; justify-content: space-between; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12px"><span>37 / 256 bits</span><span style="color: #3DD68C">OK</span></div><div style="height: 8px; border-radius: 4px; background: #2C3038; margin-top: 6px"><div style="width: 14%; height: 8px; border-radius: 4px; background: #4C8DFF"></div></div></div>
+      <div style="color: #9AA1AC; font-size: 12px; line-height: 1.5">Bools take 1 bit, ints and floats 8. Unsynced toggles cost nothing.</div>
+      <div style="height: 1px; background: #2C3038"></div>
+      <div style="font-weight: 600">Selected: Hoodie</div>
+      <div style="display: flex; flex-direction: column; gap: 8px; color: #B4BAC4">
+        <div style="display: flex; justify-content: space-between"><span>Objects</span><span style="color: #E6E8EB">Hoodie, Hood_Up</span></div>
+        <div style="display: flex; justify-content: space-between"><span>Blendshape</span><span style="color: #E6E8EB">Shrink_chest 100</span></div>
+        <div style="display: flex; justify-content: space-between"><span>Fade in</span><span style="color: #E6E8EB">0.25 s</span></div>
+        <div style="display: flex; justify-content: space-between"><span>Icon</span><span style="color: #E6E8EB">hoodie.png</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":760}}'>
+class Component extends DCLogic {
+renderVals() {
+const base = 'display: grid; grid-template-columns: 1.6fr 1fr 70px 70px; align-items: center; padding: 11px 16px; border-bottom: 1px solid #23272E; ';
+const rows = [['Hoodie','2 objects, 1 shape',1,'Yes',1],['Skirt','1 object',1,'Yes'],['Hat','1 object',0,'Yes'],['Glasses','1 object',0,'No'],['Hair: long','swap with short',1,'Yes'],['Tail wag','PhysBone on/off',1,'No'],['Glow','material: emission',0,'No']];
+return { toggles: rows.map(([name, what, on, saved, sel]) => ({ name, what, saved, defText: on ? 'On' : 'Off', def: on ? 'color: #3DD68C' : 'color: #9AA1AC', row: base + (sel ? 'background: #263043' : '') })) };
+}
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Viewport-first upload</title>
+<script src="./render.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#B6F23C}a:hover{color:#D4FF7A}
+button,input{font-family:inherit}
+</style>
+</helmet>
+<div style="width: 1200px; height: 760px; box-sizing: border-box; background: #0B0D10; color: #ECEEF1; font-family: 'Segoe UI', system-ui, sans-serif; font-size: 13px; position: relative; overflow: hidden">
+  <div style="position: absolute; left: 0; right: 0; bottom: 0; height: 300px; background: repeating-linear-gradient(90deg, #1A1E24 0 1px, transparent 1px 48px), repeating-linear-gradient(0deg, #1A1E24 0 1px, transparent 1px 48px)"></div>
+  <div style="position: absolute; left: 250px; top: 80px; width: 400px; height: 300px; border: 2px dashed #B6F23C; border-radius: 12px"></div>
+  <div style="position: absolute; left: 258px; top: 88px; padding: 4px 8px; border-radius: 6px; background: #B6F23C; color: #0B0D10; font-size: 12px; font-weight: 700">Thumbnail · drag to frame</div>
+  <div style="position: absolute; left: 330px; top: 110px">
+    <svg width="240" height="480" viewBox="0 0 200 400" aria-hidden="true"><path d="M70 52 L78 20 L92 44 Z M130 52 L122 20 L108 44 Z" fill="#C9B7F0"></path><ellipse cx="100" cy="70" rx="34" ry="38" fill="#E9CBB8"></ellipse><path d="M66 66 Q100 20 134 66 L134 84 Q120 60 100 58 Q80 60 66 84 Z" fill="#C9B7F0"></path><path d="M84 104 L116 104 L132 128 L128 200 L72 200 L68 128 Z" fill="#2A2F38"></path><path d="M68 128 L48 200 L56 204 L78 140 Z M132 128 L152 200 L144 204 L122 140 Z" fill="#E9CBB8"></path><path d="M72 200 L128 200 L136 260 L64 260 Z" fill="#3B4250"></path><path d="M80 260 L94 260 L92 370 L82 370 Z M106 260 L120 260 L118 370 L108 370 Z" fill="#E9CBB8"></path></svg>
+  </div>
+  <div style="position: absolute; left: 20px; top: 16px; display: flex; align-items: center; gap: 12px"><span style="font-family: Bahnschrift, 'Segoe UI', sans-serif; font-weight: 700; font-size: 16px">Mellow v3</span><span style="color: #A3A9B3">› Upload</span></div>
+  <div style="position: absolute; right: 20px; top: 20px; bottom: 20px; width: 360px; background: #15181D; border: 1px solid #262A31; border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 14px; box-sizing: border-box">
+    <div style="display: flex; align-items: center; gap: 14px">
+      <div style="width: 72px; height: 72px; border-radius: 36px; border: 6px solid #B6F23C; box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: Bahnschrift, 'Segoe UI', sans-serif; font-weight: 700; font-size: 15px">Good</div>
+      <div><div style="font-family: Bahnschrift, 'Segoe UI', sans-serif; font-weight: 600; font-size: 18px">Ready for PC</div><div style="color: #A3A9B3; margin-top: 2px">7 checks passed · 1 suggestion</div></div>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 8px">
+      <sc-for list="{{stats}}" as="s" hint-placeholder-count="5">
+        <div style="display: flex; flex-direction: column; gap: 4px"><div style="display: flex; justify-content: space-between"><span style="color: #A3A9B3">{{s.name}}</span><span>{{s.val}}</span></div><div style="height: 4px; border-radius: 2px; background: #262A31"><div style="{{s.bar}}"></div></div></div>
+      </sc-for>
+    </div>
+    <div style="padding: 10px 12px; border-radius: 10px; background: #2A2414; color: #FFD58A; font-size: 12px; line-height: 1.5">PhysBones 14 / 8 for Good. <a href="#" style="color: #FFD58A; font-weight: 600">Merge hair chains</a></div>
+    <label style="display: flex; flex-direction: column; gap: 6px; color: #A3A9B3; font-size: 12px">Name<input value="Mellow v3" style="height: 38px; padding: 0 12px; border-radius: 10px; border: 1px solid #343A43; background: #0B0D10; color: #ECEEF1; font-size: 14px"></label>
+    <div style="display: flex; gap: 6px"><button style="flex-grow: 1; height: 34px; border-radius: 8px; border: 1px solid #B6F23C; background: #1C2026; color: #ECEEF1">Private</button><button style="flex-grow: 1; height: 34px; border-radius: 8px; border: 1px solid #343A43; background: #1C2026; color: #A3A9B3">Public</button></div>
+    <div style="flex-grow: 1"></div>
+    <div style="display: flex; gap: 6px; font-size: 12px; color: #A3A9B3"><span style="color: #B6F23C">● Build</span><span>—</span><span style="color: #ECEEF1">● Upload 58%</span><span>—</span><span>○ Done</span></div>
+    <div style="height: 6px; border-radius: 3px; background: #262A31"><div style="width: 58%; height: 6px; border-radius: 3px; background: #B6F23C"></div></div>
+    <button style="height: 46px; border-radius: 12px; border: none; background: #B6F23C; color: #0B0D10; font-weight: 700; font-size: 15px">Uploading…</button>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":760}}'>
+class Component extends DCLogic {
+renderVals() {
+const s = [['Triangles','69,998 / 70k',100],['Textures','58 / 75 MB',77],['Materials','6 / 8',75],['PhysBones','14 / 8',100,1],['Download','31 / 200 MB',16]];
+return { stats: s.map(([name, val, pct, warn]) => ({ name, val, bar: 'height: 4px; border-radius: 2px; width: ' + pct + '%; background: ' + (warn ? '#FFB84D' : '#B6F23C') })) };
+}
+}
+</script>
+</body>
+</html>

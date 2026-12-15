@@ -1,0 +1,20 @@
+{
+  "title": "Unbound editor: A final",
+  "subtitle": "Direction A with A2.1's page rail, hierarchy on the left and inspector on the right; the other A2 variants are kept as features (component inspector, health bar, Ctrl+K, asset dock, split cameras, focus mode, light theme). Panels 1–6 are the editor in its modes, 7–9 the other pages. The avatar is a placeholder drawing; sample data is made up.",
+  "columns": 3,
+  "viewport": { "width": 1520, "height": 980, "scale": 2 },
+  "sheetWidth": 3200,
+  "sheetScale": 2,
+  "theme": "dark",
+  "items": [
+    { "label": "F1 Editor", "file": "app.html?v=nav,stack,health", "shot": "F1-editor", "caption": "Pages on the left rail, hierarchy, viewport with the animation dock, component inspector, and the health bar along the bottom." },
+    { "label": "F2 Command palette", "file": "app.html?v=nav,stack,health,palette", "shot": "F2-palette", "caption": "Ctrl+K from anywhere: find an object, asset or action by name and run it." },
+    { "label": "F3 Asset dock", "file": "app.html?v=nav,stack,health,assets", "shot": "F3-assets", "caption": "The dock's Assets tab: materials, textures, meshes and clips with previews." },
+    { "label": "F4 Split cameras", "file": "app.html?v=nav,stack,health,split", "shot": "F4-split", "caption": "Viewport mode with perspective, front and a face close-up, for view point and face shapes." },
+    { "label": "F5 Focus mode", "file": "app.html?v=nav,big,health", "shot": "F5-focus", "caption": "Panels collapse to strips (one key) and the dock becomes a floating scrubber; the rail stays." },
+    { "label": "F6 Checks from the health bar", "file": "app.html?v=nav,stack,health,checks", "shot": "F6-checks", "caption": "Clicking \"2 to fix\" opens the checks with one-click fixes, without leaving the editor." },
+    { "label": "F7 Home", "file": "home.html", "shot": "F7-home", "caption": "Projects with an import drop zone; editor pages on the rail are greyed until a project is open." },
+    { "label": "F8 Toggles & menu", "file": "toggles.html", "shot": "F8-toggles", "caption": "Toggle table with defaults, saving and bit cost; live menu preview; the selected toggle in the inspector." },
+    { "label": "F9 Build & upload", "file": "build.html", "shot": "F9-build", "caption": "Checks, the performance-rank table and the upload form, with the same health bar." }
+  ]
+}

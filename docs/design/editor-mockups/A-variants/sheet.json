@@ -1,0 +1,20 @@
+{
+  "title": "Avatar editor: A (Workbench) reworked",
+  "subtitle": "The editor screen of direction A, eight more ways. The first panel is A2 as picked; every other panel changes one idea against it. The avatar is a placeholder drawing for your model rendered with its own shaders. Sample data is made up.",
+  "columns": 3,
+  "viewport": { "width": 1440, "height": 900, "scale": 2 },
+  "sheetWidth": 3200,
+  "sheetScale": 2,
+  "theme": "dark",
+  "items": [
+    { "label": "A2 Workbench editor", "file": "app.html", "shot": "A2-base", "caption": "The pick, unchanged, as the baseline: page tabs on top, hierarchy, viewport with an animation dock, inspector." },
+    { "label": "A2.1 Activity rail", "file": "app.html?v=rail", "shot": "A2-1-rail", "caption": "Pages move to an icon rail on the left, and hierarchy and inspector stack in one column, leaving the viewport the full right side." },
+    { "label": "A2.2 Big viewport", "file": "app.html?v=big", "shot": "A2-2-big", "caption": "Side panels collapse to labelled strips and the dock becomes a floating scrubber; a small card by the selection covers quick edits." },
+    { "label": "A2.3 Split cameras", "file": "app.html?v=split", "shot": "A2-3-split", "caption": "Perspective, front and a face close-up at once, for placing the view point and checking blendshapes without orbiting." },
+    { "label": "A2.4 Component stack", "file": "app.html?v=stack", "shot": "A2-4-stack", "caption": "The inspector lists every component on the object as collapsible sections, Unity-style, with Add component at the end." },
+    { "label": "A2.5 Command palette", "file": "app.html?v=palette", "shot": "A2-5-palette", "caption": "Ctrl+K finds any object, asset or action by name; typing \"hoodie\" offers make toggle, recolour, hide, or jump to it." },
+    { "label": "A2.6 Health bar", "file": "app.html?v=health", "shot": "A2-6-health", "caption": "The status bar shows rank, triangle budget, issues and parameter bits all the time; clicking \"2 to fix\" opens the checks." },
+    { "label": "A2.7 Asset dock", "file": "app.html?v=assets", "shot": "A2-7-assets", "caption": "The bottom dock becomes a tall asset browser with material balls and texture previews, filtered by type." },
+    { "label": "A2.8 Light theme", "file": "app.html?v=light", "shot": "A2-8-light", "caption": "A2 in a light theme, from the same colour tokens." }
+  ]
+}

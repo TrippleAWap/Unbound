@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workbench editor</title>
+<script src="./render.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#7FB0FF}a:hover{color:#A9CAFF}
+button{font-family:inherit}
+</style>
+</helmet>
+<div style="width: 1200px; height: 760px; box-sizing: border-box; background: #16181C; color: #E6E8EB; font-family: 'Segoe UI', system-ui, sans-serif; font-size: 13px; display: flex; flex-direction: column; overflow: hidden">
+  <div style="height: 40px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 12px; background: #1E2127; border-bottom: 1px solid #2C3038">
+    <span style="font-weight: 600">Mellow v3</span><span style="color: #9AA1AC">· saved</span>
+    <div style="flex-grow: 1"></div>
+    <div style="display: flex; gap: 2px; background: #16181C; border-radius: 6px; padding: 2px">
+      <button style="height: 26px; padding: 0 10px; border: none; border-radius: 4px; background: #263043; color: #FFFFFF; font-size: 12px">Move</button>
+      <button style="height: 26px; padding: 0 10px; border: none; border-radius: 4px; background: transparent; color: #B4BAC4; font-size: 12px">Rotate</button>
+      <button style="height: 26px; padding: 0 10px; border: none; border-radius: 4px; background: transparent; color: #B4BAC4; font-size: 12px">Scale</button>
+    </div>
+    <button style="height: 28px; padding: 0 12px; border-radius: 6px; border: 1px solid #3A404B; background: #22262D; color: #E6E8EB; font-size: 12px">Play in preview</button>
+    <button style="height: 28px; padding: 0 14px; border-radius: 6px; border: none; background: #4C8DFF; color: #0B1220; font-weight: 600; font-size: 12px">Build &amp; upload</button>
+  </div>
+  <div style="flex-grow: 1; display: flex; min-height: 0">
+    <div style="width: 230px; flex: none; background: #1A1D22; border-right: 1px solid #2C3038; display: flex; flex-direction: column">
+      <div style="height: 32px; display: flex; align-items: center; padding: 0 12px; border-bottom: 1px solid #2C3038; color: #9AA1AC; font-size: 12px; font-weight: 600">HIERARCHY</div>
+      <div style="padding: 8px 6px; display: flex; flex-direction: column; gap: 1px; font-size: 12px">
+        <sc-for list="{{tree}}" as="n" hint-placeholder-count="12">
+          <div style="{{n.style}}">{{n.label}}</div>
+        </sc-for>
+      </div>
+    </div>
+    <div style="flex-grow: 1; display: flex; flex-direction: column; min-width: 0">
+      <div style="flex-grow: 1; position: relative; background: #202329; overflow: hidden">
+        <div style="position: absolute; left: 0; right: 0; bottom: 0; height: 160px; background: repeating-linear-gradient(90deg, #2A2E36 0 1px, transparent 1px 40px), repeating-linear-gradient(0deg, #2A2E36 0 1px, transparent 1px 40px); opacity: 0.8"></div>
+        <div style="position: absolute; left: 50%; top: 40px; transform: translateX(-50%)">
+          <svg width="200" height="400" viewBox="0 0 200 400" aria-hidden="true"><path d="M70 52 L78 20 L92 44 Z M130 52 L122 20 L108 44 Z" fill="#C9B7F0"></path><ellipse cx="100" cy="70" rx="34" ry="38" fill="#E9CBB8"></ellipse><path d="M66 66 Q100 20 134 66 L134 84 Q120 60 100 58 Q80 60 66 84 Z" fill="#C9B7F0"></path><path d="M84 104 L116 104 L132 128 L128 200 L72 200 L68 128 Z" fill="#4C8DFF" stroke="#FFB84D" stroke-width="3"></path><path d="M68 128 L48 200 L56 204 L78 140 Z M132 128 L152 200 L144 204 L122 140 Z" fill="#E9CBB8"></path><path d="M72 200 L128 200 L136 260 L64 260 Z" fill="#2B2F38"></path><path d="M80 260 L94 260 L92 370 L82 370 Z M106 260 L120 260 L118 370 L108 370 Z" fill="#E9CBB8"></path></svg>
+        </div>
+        <div style="position: absolute; left: 12px; top: 12px; display: flex; gap: 6px; font-size: 12px">
+          <span style="padding: 4px 8px; border-radius: 4px; background: #16181CCC; color: #B4BAC4">Perspective</span>
+          <span style="padding: 4px 8px; border-radius: 4px; background: #16181CCC; color: #B4BAC4">Lighting: VRChat home</span>
+          <span style="padding: 4px 8px; border-radius: 4px; background: #16181CCC; color: #B4BAC4">Shaded</span>
+        </div>
+        <div style="position: absolute; right: 12px; top: 12px; padding: 6px 10px; border-radius: 4px; background: #16181CCC; color: #B4BAC4; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 11px">69,998 tris · 6 materials · 144 fps</div>
+      </div>
+      <div style="height: 150px; flex: none; border-top: 1px solid #2C3038; background: #1A1D22; display: flex; flex-direction: column">
+        <div style="height: 32px; display: flex; align-items: center; gap: 16px; padding: 0 12px; border-bottom: 1px solid #2C3038; font-size: 12px"><span style="color: #FFFFFF; font-weight: 600">Animation</span><span style="color: #9AA1AC">Console</span><span style="color: #9AA1AC">Assets</span><div style="flex-grow: 1"></div><span style="color: #9AA1AC">Clip: Idle_Wave · 0:01.20 / 0:03.00</span></div>
+        <div style="flex-grow: 1; padding: 12px; display: flex; flex-direction: column; gap: 8px">
+          <div style="height: 6px; border-radius: 3px; background: #2C3038; position: relative"><div style="position: absolute; left: 0; top: 0; bottom: 0; width: 40%; border-radius: 3px; background: #4C8DFF"></div></div>
+          <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; font-size: 12px; color: #B4BAC4">
+            <div style="padding: 8px; border-radius: 6px; background: #22262D">Idle_Wave</div>
+            <div style="padding: 8px; border-radius: 6px; background: #22262D">Dance_Loop</div>
+            <div style="padding: 8px; border-radius: 6px; background: #22262D">Face_Smile</div>
+            <div style="padding: 8px; border-radius: 6px; background: #22262D">Sit</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div style="width: 290px; flex: none; background: #1A1D22; border-left: 1px solid #2C3038; display: flex; flex-direction: column">
+      <div style="height: 32px; display: flex; align-items: center; padding: 0 12px; border-bottom: 1px solid #2C3038; color: #9AA1AC; font-size: 12px; font-weight: 600">INSPECTOR</div>
+      <div style="padding: 12px; display: flex; flex-direction: column; gap: 12px">
+        <div><div style="font-weight: 600; font-size: 14px">Body</div><div style="color: #9AA1AC; font-size: 12px; margin-top: 2px">Skinned mesh · 41,210 tris · 4 material slots</div></div>
+        <div style="height: 1px; background: #2C3038"></div>
+        <div style="font-size: 12px; color: #9AA1AC; font-weight: 600">MATERIAL · Body_Skin</div>
+        <div style="display: flex; justify-content: space-between"><span style="color: #B4BAC4">Shader</span><span>lilToon</span></div>
+        <div style="display: flex; justify-content: space-between; align-items: center"><span style="color: #B4BAC4">Main color</span><span style="display: flex; align-items: center; gap: 6px"><span style="width: 16px; height: 16px; border-radius: 3px; background: #F3D9CB; border: 1px solid #3A404B"></span>F3D9CB</span></div>
+        <div style="display: flex; justify-content: space-between"><span style="color: #B4BAC4">Main texture</span><span>Body_Diffuse.png</span></div>
+        <div style="display: flex; flex-direction: column; gap: 6px"><div style="display: flex; justify-content: space-between"><span style="color: #B4BAC4">Shadow strength</span><span>0.65</span></div><div style="height: 4px; border-radius: 2px; background: #2C3038"><div style="width: 65%; height: 4px; border-radius: 2px; background: #4C8DFF"></div></div></div>
+        <div style="display: flex; flex-direction: column; gap: 6px"><div style="display: flex; justify-content: space-between"><span style="color: #B4BAC4">Rim light</span><span>0.20</span></div><div style="height: 4px; border-radius: 2px; background: #2C3038"><div style="width: 20%; height: 4px; border-radius: 2px; background: #4C8DFF"></div></div></div>
+        <div style="height: 1px; background: #2C3038"></div>
+        <div style="font-size: 12px; color: #9AA1AC; font-weight: 600">BLENDSHAPES · 112</div>
+        <div style="display: flex; justify-content: space-between"><span style="color: #B4BAC4">Cheek_puff</span><span>0</span></div>
+        <div style="display: flex; justify-content: space-between"><span style="color: #B4BAC4">Eye_smile</span><span>0</span></div>
+        <div style="display: flex; justify-content: space-between"><span style="color: #B4BAC4">Shrink_sleeves</span><span>100</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":760}}'>
+class Component extends DCLogic {
+renderVals() {
+const row = (d, sel) => 'padding: 4px 8px 4px ' + (8 + d * 14) + 'px; border-radius: 4px; ' + (sel ? 'background: #263043; color: #FFFFFF' : 'color: #B4BAC4');
+const t = [[0,'▾ Mellow'],[1,'▾ Armature'],[2,'▸ Hips'],[1,'Body',1],[1,'Hair'],[1,'Face'],[1,'▾ Outfit'],[2,'Hoodie'],[2,'Skirt'],[2,'Boots'],[1,'▸ PhysBones (14)'],[1,'▸ Contacts (6)']];
+return { tree: t.map(([d, label, sel]) => ({ label, style: row(d, sel) })) };
+}
+}
+</script>
+</body>
+</html>

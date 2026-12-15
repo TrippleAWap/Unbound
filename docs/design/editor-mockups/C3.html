@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Viewport-first toggles</title>
+<script src="./render.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#B6F23C}a:hover{color:#D4FF7A}
+button,input{font-family:inherit}
+</style>
+</helmet>
+<div style="width: 1200px; height: 760px; box-sizing: border-box; background: #0B0D10; color: #ECEEF1; font-family: 'Segoe UI', system-ui, sans-serif; font-size: 13px; position: relative; overflow: hidden">
+  <div style="position: absolute; left: 0; right: 0; bottom: 0; height: 300px; background: repeating-linear-gradient(90deg, #1A1E24 0 1px, transparent 1px 48px), repeating-linear-gradient(0deg, #1A1E24 0 1px, transparent 1px 48px)"></div>
+  <div style="position: absolute; left: 520px; top: 80px">
+    <svg width="260" height="520" viewBox="0 0 200 400" aria-hidden="true"><path d="M70 52 L78 20 L92 44 Z M130 52 L122 20 L108 44 Z" fill="#C9B7F0"></path><ellipse cx="100" cy="70" rx="34" ry="38" fill="#E9CBB8"></ellipse><path d="M66 66 Q100 20 134 66 L134 84 Q120 60 100 58 Q80 60 66 84 Z" fill="#C9B7F0"></path><path d="M84 104 L116 104 L132 128 L128 200 L72 200 L68 128 Z" fill="#E9CBB8"></path><path d="M78 116 L122 116 L124 150 L76 150 Z" fill="#2A2F38"></path><path d="M68 128 L48 200 L56 204 L78 140 Z M132 128 L152 200 L144 204 L122 140 Z" fill="#E9CBB8"></path><path d="M72 200 L128 200 L136 260 L64 260 Z" fill="#3B4250"></path><path d="M80 260 L94 260 L92 370 L82 370 Z M106 260 L120 260 L118 370 L108 370 Z" fill="#E9CBB8"></path></svg>
+  </div>
+  <div style="position: absolute; left: 20px; top: 16px; display: flex; align-items: center; gap: 12px"><span style="font-family: Bahnschrift, 'Segoe UI', sans-serif; font-weight: 700; font-size: 16px">Mellow v3</span><span style="color: #A3A9B3">› Toggles</span></div>
+  <div style="position: absolute; left: 40px; top: 150px; display: flex; flex-direction: column; align-items: center; gap: 12px">
+    <svg width="380" height="380" viewBox="-190 -190 380 380" role="img" aria-label="In-game menu preview, Outfits page, Hoodie off">
+      <circle r="180" fill="#15181DEE" stroke="#343A43" stroke-width="2"></circle>
+      <path d="M0 0 L-127.3 -127.3 A180 180 0 0 1 0 -180 Z" fill="#B6F23C"></path>
+      <g stroke="#343A43" stroke-width="2"><line x1="0" y1="-180" x2="0" y2="180"></line><line x1="-180" y1="0" x2="180" y2="0"></line><line x1="-127.3" y1="-127.3" x2="127.3" y2="127.3"></line><line x1="-127.3" y1="127.3" x2="127.3" y2="-127.3"></line></g>
+      <circle r="56" fill="#0B0D10" stroke="#343A43" stroke-width="2"></circle>
+      <g fill="#ECEEF1" font-family="Segoe UI, sans-serif" font-size="13" text-anchor="middle">
+        <text x="-46" y="-112" fill="#0B0D10" font-weight="700">Hoodie</text><text x="46" y="-112">Skirt</text><text x="112" y="-40">Beret</text><text x="112" y="50">Glasses</text><text x="46" y="120">Long hair</text><text x="-46" y="120">Tail</text><text x="-112" y="50">Glow</text><text x="-112" y="-40">Reset</text>
+        <text y="0" font-size="12" fill="#A3A9B3">Outfits</text><text y="16" font-size="11" fill="#A3A9B3">back</text>
+      </g>
+    </svg>
+    <div style="color: #A3A9B3; font-size: 12px">This is the real in-game menu. Click a slice to try it.</div>
+  </div>
+  <div style="position: absolute; right: 20px; top: 60px; bottom: 20px; width: 330px; background: #15181D; border: 1px solid #262A31; border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 10px; box-sizing: border-box">
+    <div style="display: flex; align-items: center"><span style="font-family: Bahnschrift, 'Segoe UI', sans-serif; font-weight: 600; font-size: 16px; flex-grow: 1">Outfits</span><button style="height: 32px; padding: 0 12px; border-radius: 8px; border: none; background: #B6F23C; color: #0B0D10; font-weight: 700">+ New</button></div>
+    <div style="color: #A3A9B3; font-size: 12px">Or select something on the model and press T.</div>
+    <sc-for list="{{toggles}}" as="t" hint-placeholder-count="7">
+      <div style="{{t.row}}"><div style="flex-grow: 1"><div style="font-weight: 600">{{t.name}}</div><div style="color: #A3A9B3; font-size: 12px; margin-top: 2px">{{t.what}}</div></div><span style="{{t.chip}}">{{t.state}}</span></div>
+    </sc-for>
+    <div style="flex-grow: 1"></div>
+    <div style="display: flex; justify-content: space-between; color: #A3A9B3; font-size: 12px"><span>Synced memory</span><span style="color: #ECEEF1">37 / 256 bits</span></div>
+    <div style="height: 6px; border-radius: 3px; background: #262A31"><div style="width: 14%; height: 6px; border-radius: 3px; background: #B6F23C"></div></div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":760}}'>
+class Component extends DCLogic {
+renderVals() {
+const list = [['Hoodie','Hoodie, Hood_Up · shrink chest',0,1],['Skirt','Skirt',1],['Beret','Beret',1],['Glasses','Glasses',0],['Long hair','swaps Hair_Short',1],['Tail','PhysBone + mesh',1],['Glow','Emission 0 → 2',0]];
+return { toggles: list.map(([name, what, on, sel]) => ({ name, what, state: on ? 'On' : 'Off',
+row: 'display: flex; align-items: center; gap: 10px; padding: 10px; border-radius: 10px; ' + (sel ? 'background: #22262D; border: 1px solid #B6F23C' : 'border: 1px solid transparent'),
+chip: 'padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; ' + (on ? 'background: #B6F23C; color: #0B0D10' : 'background: #262A31; color: #A3A9B3') })) };
+}
+}
+</script>
+</body>
+</html>

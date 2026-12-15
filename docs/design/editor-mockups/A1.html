@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workbench home</title>
+<script src="./render.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#7FB0FF}a:hover{color:#A9CAFF}
+button{font-family:inherit}
+</style>
+</helmet>
+<div style="width: 1200px; height: 760px; box-sizing: border-box; background: #16181C; color: #E6E8EB; font-family: 'Segoe UI', system-ui, sans-serif; font-size: 13px; display: flex; flex-direction: column; overflow: hidden">
+  <div style="height: 40px; flex: none; display: flex; align-items: center; gap: 16px; padding: 0 16px; background: #1E2127; border-bottom: 1px solid #2C3038">
+    <div style="display: flex; align-items: center; gap: 8px; font-weight: 600"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><rect x="2" y="2" width="14" height="14" rx="4" fill="none" stroke="#4C8DFF" stroke-width="2"></rect><circle cx="9" cy="9" r="2.5" fill="#4C8DFF"></circle></svg>Avatar Editor</div>
+    <div style="display: flex; gap: 4px; color: #9AA1AC"><span style="padding: 4px 8px">File</span><span style="padding: 4px 8px">Edit</span><span style="padding: 4px 8px">View</span><span style="padding: 4px 8px">Help</span></div>
+    <div style="flex-grow: 1"></div>
+    <div style="display: flex; align-items: center; gap: 8px; color: #9AA1AC"><span style="width: 8px; height: 8px; border-radius: 4px; background: #3DD68C"></span>VRChat · signed in</div>
+  </div>
+  <div style="flex-grow: 1; display: flex; min-height: 0">
+    <div style="width: 200px; flex: none; background: #1A1D22; border-right: 1px solid #2C3038; padding: 12px 8px; display: flex; flex-direction: column; gap: 2px">
+      <div style="padding: 8px 12px; border-radius: 6px; background: #263043; color: #FFFFFF; font-weight: 500">Projects</div>
+      <div style="padding: 8px 12px; color: #B4BAC4">Bases &amp; templates</div>
+      <div style="padding: 8px 12px; color: #B4BAC4">Asset library</div>
+      <div style="padding: 8px 12px; color: #B4BAC4">Uploaded avatars</div>
+      <div style="flex-grow: 1"></div>
+      <div style="padding: 8px 12px; color: #B4BAC4">Settings</div>
+    </div>
+    <div style="flex-grow: 1; padding: 24px 28px; display: flex; flex-direction: column; gap: 20px; min-width: 0">
+      <div style="display: flex; align-items: center; gap: 12px">
+        <h1 style="margin: 0; font-size: 20px; font-weight: 600; flex-grow: 1">Projects</h1>
+        <button style="height: 32px; padding: 0 14px; border-radius: 6px; border: 1px solid #3A404B; background: #22262D; color: #E6E8EB; font-size: 13px">Open folder…</button>
+        <button style="height: 32px; padding: 0 14px; border-radius: 6px; border: none; background: #4C8DFF; color: #0B1220; font-weight: 600; font-size: 13px">New avatar</button>
+      </div>
+      <div style="border: 1px dashed #3A404B; border-radius: 8px; padding: 18px 20px; display: flex; align-items: center; gap: 16px; background: #1A1D22">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#7FB0FF" stroke-width="1.8" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"></path></svg>
+        <div style="flex-grow: 1"><div style="font-weight: 600">Drop an avatar to import</div><div style="color: #9AA1AC; margin-top: 2px">.unitypackage · .vrm · .fbx · .glb · .pmx. Shaders, materials and PhysBones come in as they are.</div></div>
+        <span style="font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12px; color: #9AA1AC">Ctrl+I</span>
+      </div>
+      <div style="display: flex; align-items: center; gap: 8px; color: #9AA1AC"><span style="font-weight: 600; color: #E6E8EB">Recent</span><span>· 4 projects</span><div style="flex-grow: 1"></div><span>Sort: last edited</span></div>
+      <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px">
+        <sc-for list="{{projects}}" as="p" hint-placeholder-count="4">
+          <div style="background: #1E2127; border: 1px solid #2C3038; border-radius: 8px; overflow: hidden">
+            <div style="height: 170px; background: #22262D; display: flex; align-items: flex-end; justify-content: center">
+              <svg width="90" height="160" viewBox="0 0 200 400" aria-hidden="true"><path d="M70 52 L78 20 L92 44 Z M130 52 L122 20 L108 44 Z" fill="{{p.hair}}"></path><ellipse cx="100" cy="70" rx="34" ry="38" fill="#E9CBB8"></ellipse><path d="M66 66 Q100 20 134 66 L134 84 Q120 60 100 58 Q80 60 66 84 Z" fill="{{p.hair}}"></path><path d="M84 104 L116 104 L132 128 L128 200 L72 200 L68 128 Z" fill="{{p.cloth}}"></path><path d="M68 128 L48 200 L56 204 L78 140 Z M132 128 L152 200 L144 204 L122 140 Z" fill="#E9CBB8"></path><path d="M72 200 L128 200 L136 260 L64 260 Z" fill="#2B2F38"></path><path d="M80 260 L94 260 L92 370 L82 370 Z M106 260 L120 260 L118 370 L108 370 Z" fill="#E9CBB8"></path></svg>
+            </div>
+            <div style="padding: 10px 12px; display: flex; flex-direction: column; gap: 6px">
+              <div style="font-weight: 600">{{p.name}}</div>
+              <div style="display: flex; align-items: center; gap: 6px; color: #9AA1AC; font-size: 12px"><span style="padding: 1px 6px; border-radius: 4px; background: #263043; color: #A9CAFF">{{p.rank}}</span><span>{{p.when}}</span></div>
+            </div>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+    <div style="width: 260px; flex: none; border-left: 1px solid #2C3038; background: #1A1D22; padding: 20px 16px; display: flex; flex-direction: column; gap: 14px">
+      <div style="font-weight: 600">Start from</div>
+      <div style="display: flex; flex-direction: column; gap: 8px">
+        <div style="padding: 10px 12px; border: 1px solid #2C3038; border-radius: 6px"><div style="font-weight: 500">A base you own</div><div style="color: #9AA1AC; font-size: 12px; margin-top: 2px">Pick a .unitypackage from Downloads</div></div>
+        <div style="padding: 10px 12px; border: 1px solid #2C3038; border-radius: 6px"><div style="font-weight: 500">VRM model</div><div style="color: #9AA1AC; font-size: 12px; margin-top: 2px">Humanoid map is read from the file</div></div>
+        <div style="padding: 10px 12px; border: 1px solid #2C3038; border-radius: 6px"><div style="font-weight: 500">Any FBX / glTF</div><div style="color: #9AA1AC; font-size: 12px; margin-top: 2px">Bones are mapped automatically</div></div>
+      </div>
+      <div style="height: 1px; background: #2C3038"></div>
+      <div style="font-weight: 600">Last uploads</div>
+      <div style="display: flex; flex-direction: column; gap: 10px; color: #B4BAC4">
+        <div style="display: flex; justify-content: space-between"><span>Mellow v3</span><span style="color: #3DD68C">Live</span></div>
+        <div style="display: flex; justify-content: space-between"><span>Mellow (Quest)</span><span style="color: #3DD68C">Live</span></div>
+        <div style="display: flex; justify-content: space-between"><span>Fox test</span><span style="color: #9AA1AC">Private</span></div>
+      </div>
+    </div>
+  </div>
+  <div style="height: 26px; flex: none; display: flex; align-items: center; gap: 16px; padding: 0 16px; border-top: 1px solid #2C3038; background: #1E2127; color: #9AA1AC; font-size: 12px"><span>Unity 2022.3.22f1 format</span><span>PC · DX11</span><div style="flex-grow: 1"></div><span>Shader cache 1.2 GB</span></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":760}}'>
+class Component extends DCLogic {
+renderVals() {
+return { projects: [
+{ name: 'Mellow v3', rank: 'Good', when: 'Edited 2h ago', hair: '#C9B7F0', cloth: '#4C8DFF' },
+{ name: 'Fox test', rank: 'Medium', when: 'Yesterday', hair: '#E59A5C', cloth: '#2B2F38' },
+{ name: 'Winter outfit', rank: 'Poor', when: '3 days ago', hair: '#F2F2F2', cloth: '#6B7A99' },
+{ name: 'Quest copy', rank: 'Excellent', when: 'Last week', hair: '#6A4A3A', cloth: '#3DD68C' }
+] };
+}
+}
+</script>
+</body>
+</html>

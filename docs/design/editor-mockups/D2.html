@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Studio avatar</title>
+<script src="./render.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#B2481A}a:hover{color:#8C3712}
+button{font-family:inherit}
+</style>
+</helmet>
+<div style="width: 1200px; height: 760px; box-sizing: border-box; background: #FAF8F5; color: #1B1D24; font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; font-size: 14px; display: flex; overflow: hidden">
+  <div style="width: 220px; flex: none; background: #101626; color: #C9CEDB; padding: 22px 14px; display: flex; flex-direction: column; gap: 4px">
+    <div style="display: flex; align-items: center; gap: 10px; color: #FFFFFF; font-weight: 800; font-size: 16px; padding: 0 10px 18px"><span style="width: 26px; height: 26px; border-radius: 8px; background: #E8692E"></span>Avatar Studio</div>
+    <sc-for list="{{nav}}" as="n" hint-placeholder-count="6"><div style="{{n.style}}">{{n.label}}</div></sc-for>
+  </div>
+  <div style="flex-grow: 1; padding: 22px 28px; display: flex; flex-direction: column; gap: 16px; min-width: 0">
+    <div style="display: flex; align-items: center; gap: 16px">
+      <div style="flex-grow: 1"><div style="color: #5F6472; font-size: 12px; font-weight: 600">Avatar</div><div style="font-size: 22px; font-weight: 800">Mellow v3</div></div>
+      <div style="display: flex; gap: 4px; padding: 4px; border-radius: 12px; background: #EFEAE2">
+        <span style="padding: 8px 14px; border-radius: 9px; background: #FFFFFF; font-weight: 700">Look</span><span style="padding: 8px 14px; color: #5F6472; font-weight: 600">Rig</span><span style="padding: 8px 14px; color: #5F6472; font-weight: 600">Physics</span><span style="padding: 8px 14px; color: #5F6472; font-weight: 600">Advanced</span>
+      </div>
+    </div>
+    <div style="flex-grow: 1; display: flex; gap: 18px; min-height: 0">
+      <div style="flex-grow: 1; border-radius: 18px; background: #ECE7DF; position: relative; overflow: hidden">
+        <div style="position: absolute; left: 50%; top: 30px; transform: translateX(-50%)">
+          <svg width="230" height="460" viewBox="0 0 200 400" aria-hidden="true"><path d="M70 52 L78 20 L92 44 Z M130 52 L122 20 L108 44 Z" fill="#E59A5C"></path><ellipse cx="100" cy="70" rx="34" ry="38" fill="#E9CBB8"></ellipse><path d="M66 66 Q100 20 134 66 L134 84 Q120 60 100 58 Q80 60 66 84 Z" fill="#E59A5C"></path><path d="M84 104 L116 104 L132 128 L128 200 L72 200 L68 128 Z" fill="#E8692E"></path><path d="M68 128 L48 200 L56 204 L78 140 Z M132 128 L152 200 L144 204 L122 140 Z" fill="#E9CBB8"></path><path d="M72 200 L128 200 L136 260 L64 260 Z" fill="#2B3350"></path><path d="M80 260 L94 260 L92 370 L82 370 Z M106 260 L120 260 L118 370 L108 370 Z" fill="#E9CBB8"></path></svg>
+        </div>
+        <div style="position: absolute; left: 14px; bottom: 14px; display: flex; gap: 8px">
+          <span style="padding: 8px 12px; border-radius: 10px; background: #FFFFFF; font-weight: 600; font-size: 13px">Studio light</span>
+          <span style="padding: 8px 12px; border-radius: 10px; background: #FFFFFF; font-weight: 600; font-size: 13px">Night world</span>
+          <span style="padding: 8px 12px; border-radius: 10px; background: #FFFFFF; font-weight: 600; font-size: 13px">Mirror</span>
+        </div>
+        <div style="position: absolute; right: 14px; top: 14px; padding: 8px 12px; border-radius: 10px; background: #101626; color: #FFFFFF; font-size: 12px; font-weight: 600">Compare with last upload</div>
+      </div>
+      <div style="width: 330px; flex: none; display: flex; flex-direction: column; gap: 12px">
+        <div style="background: #FFFFFF; border: 1px solid #ECE7DF; border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 12px">
+          <div style="font-weight: 800">Colors</div>
+          <sc-for list="{{mats}}" as="m" hint-placeholder-count="4">
+            <div style="display: flex; align-items: center; gap: 10px"><span style="width: 28px; height: 28px; border-radius: 8px; background: {{m.c}}; border: 1px solid #DDD8CF"></span><span style="flex-grow: 1; font-weight: 600">{{m.name}}</span><span style="color: #5F6472; font-size: 12px">{{m.shader}}</span></div>
+          </sc-for>
+        </div>
+        <div style="background: #FFFFFF; border: 1px solid #ECE7DF; border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 12px">
+          <div style="font-weight: 800">Body shape</div>
+          <sc-for list="{{shapes}}" as="s" hint-placeholder-count="4">
+            <div style="display: flex; flex-direction: column; gap: 6px"><div style="display: flex; justify-content: space-between; font-size: 13px"><span style="font-weight: 600">{{s.name}}</span><span style="color: #5F6472">{{s.v}}</span></div><div style="height: 6px; border-radius: 3px; background: #EFEAE2"><div style="{{s.bar}}"></div></div></div>
+          </sc-for>
+          <a href="#" style="font-weight: 700; font-size: 13px">All 112 shape keys</a>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":760}}'>
+class Component extends DCLogic {
+renderVals() {
+const navItem = (label, on) => ({ label, style: 'padding: 10px 12px; border-radius: 10px; font-weight: 600; ' + (on ? 'background: #1F2A47; color: #FFFFFF' : '') });
+const shapes = [['Height', 50], ['Eye size', 30], ['Ear tilt', 65], ['Cheeks', 10]];
+return {
+nav: [navItem('Home'), navItem('Avatar', 1), navItem('Wardrobe'), navItem('Expressions'), navItem('Publish'), navItem('Settings')],
+mats: [{ name: 'Skin', shader: 'lilToon', c: '#F3D9CB' }, { name: 'Hair', shader: 'lilToon', c: '#E59A5C' }, { name: 'Hoodie', shader: 'Poiyomi', c: '#E8692E' }, { name: 'Eyes', shader: 'lilToon', c: '#4E7BD9' }],
+shapes: shapes.map(([name, v]) => ({ name, v, bar: 'height: 6px; border-radius: 3px; background: #C4511E; width: ' + v + '%' }))
+};
+}
+}
+</script>
+</body>
+</html>

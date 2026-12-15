@@ -1,0 +1,27 @@
+{
+  "title": "Avatar editor: four directions, four screens",
+  "subtitle": "Columns are design directions (A Workbench, B Guided, C Viewport-first, D Studio); rows are the same four screens in each: Home, Editor, Toggles & menu, Build & upload. Pick a column, or mix (e.g. B's flow with A's look). The avatar is a placeholder drawing; the real editor shows your model with its own shaders. Sample data is made up.",
+  "columns": 4,
+  "viewport": { "width": 1200, "height": 760, "scale": 2 },
+  "sheetWidth": 4000,
+  "sheetScale": 2,
+  "theme": "dark",
+  "items": [
+    { "label": "A1 Workbench · Home", "file": "A1.html", "shot": "A1", "caption": "Projects grid with an import drop zone and start-from shortcuts; dark and dense like a pro tool." },
+    { "label": "B1 Guided · Home", "file": "B1.html", "shot": "B1", "caption": "Three big ways to start, in plain words, then the avatars you were working on." },
+    { "label": "C1 Viewport-first · Home", "file": "C1.html", "shot": "C1", "caption": "Your last avatar fills the window; recent avatars and a Ctrl+K command bar float over it." },
+    { "label": "D1 Studio · Home", "file": "D1.html", "shot": "D1", "caption": "Dashboard with a continue card, your library and a wardrobe of outfits that fit several avatars." },
+    { "label": "A2 Workbench · Editor", "file": "A2.html", "shot": "A2", "caption": "Docked hierarchy, viewport with an animation strip, and an inspector for the selected mesh's material and shape keys." },
+    { "label": "B2 Guided · Editor", "file": "B2.html", "shot": "B2", "caption": "Step 2 of a 4-step wizard: auto-detected setup shown as ticked tasks; only what needs you stays open." },
+    { "label": "C2 Viewport-first · Editor", "file": "C2.html", "shot": "C2", "caption": "Click the model to edit: a popover by the selection offers colour, hide and make-toggle; tools on a rail." },
+    { "label": "D2 Studio · Editor", "file": "D2.html", "shot": "D2", "caption": "Avatar page in Look / Rig / Physics / Advanced tabs; colours and body shape as simple controls." },
+    { "label": "A3 Workbench · Toggles & menu", "file": "A3.html", "shot": "A3", "caption": "Toggles as a table (default, saved) beside the in-game menu preview and the 256-bit parameter budget." },
+    { "label": "B3 Guided · Toggles & menu", "file": "B3.html", "shot": "B3", "caption": "Parts found on the avatar become cards with switches; flip one and the preview changes." },
+    { "label": "C3 Viewport-first · Toggles & menu", "file": "C3.html", "shot": "C3", "caption": "The real radial menu drawn over the viewport, with the toggle list in a side drawer." },
+    { "label": "D3 Studio · Toggles & menu", "file": "D3.html", "shot": "D3", "caption": "Menu built as a draggable tree, a menu preview, and a hand-gesture to face table." },
+    { "label": "A4 Workbench · Build & upload", "file": "A4.html", "shot": "A4", "caption": "Checks with one-click fixes, the performance-rank table and the upload form on one screen." },
+    { "label": "B4 Guided · Build & upload", "file": "B4.html", "shot": "B4", "caption": "Upload as a short form with a ready summary and a Fix-for-me suggestion; a Quest version is offered." },
+    { "label": "C4 Viewport-first · Build & upload", "file": "C4.html", "shot": "C4", "caption": "Frame the thumbnail in the viewport; rank, budget bars and upload progress in one floating panel." },
+    { "label": "D4 Studio · Build & upload", "file": "D4.html", "shot": "D4", "caption": "Publish per platform with the changes since the last upload and a version history you can roll back." }
+  ]
+}

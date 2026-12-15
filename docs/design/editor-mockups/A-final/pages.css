@@ -1,0 +1,27 @@
+/* Shared chrome for the non-editor pages: rail + page body + health bar. */
+.page { flex: 1; min-height: 0; display: grid; grid-template-columns: 52px 1fr; }
+.rail { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 0; background: var(--bg3); border-right: 1px solid var(--line); }
+.rail a { width: 36px; height: 36px; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: var(--mute); }
+.rail a.on { background: var(--sel); color: var(--white); box-shadow: inset 2px 0 0 var(--accent); }
+.rail a.off { opacity: .35; }
+.rail .sep { flex: 1; }
+.body { min-width: 0; min-height: 0; display: flex; overflow: hidden; }
+.col { display: flex; flex-direction: column; min-height: 0; }
+.panel { background: var(--bg2); }
+.health { display: flex; align-items: center; gap: 8px; flex: 1; }
+.facts { display: none; }
+.status { height: 32px; }
+h1 { font-size: 20px; font-weight: 600; }
+.card { background: var(--bg3); border: 1px solid var(--line); border-radius: 8px; }
+.t { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 12px; }
+.t th, .t td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; }
+.t th { color: var(--mute); font-weight: 600; }
+.t tbody tr:last-child td, .t tbody tr:last-child th { border-bottom: none; }
+.t td.n, .t th.n { text-align: right; font-family: var(--mono); }
+.input { height: 32px; border-radius: 6px; border: 1px solid var(--line2); background: var(--bg1); color: var(--fg); display: flex; align-items: center; padding: 0 10px; }
+.field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--mute); }
+.toggle { display: inline-block; vertical-align: middle; width: 34px; height: 20px; border-radius: 10px; background: var(--line2); position: relative; flex: none; }
+.toggle::after { content: ""; position: absolute; left: 3px; top: 3px; width: 14px; height: 14px; border-radius: 7px; background: var(--fg2); }
+.toggle.on { background: var(--accent); }
+.toggle.on::after { left: 17px; background: #fff; }
+.page > .rail { grid-area: auto; }
