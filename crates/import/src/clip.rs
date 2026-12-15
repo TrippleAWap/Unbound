@@ -1,7 +1,8 @@
 //! AnimationClip (74) curves from YAML, and their evaluation.
 //!
-//! YAML clips carry the authoring curves (`m_FloatCurves`, `m_PositionCurves`, …); the runtime
-//! `m_MuscleClip` is not read. Curves are Hermite splines like Unity's `AnimationCurve`.
+//! YAML clips carry the authoring curves (`m_FloatCurves`, `m_PositionCurves`, …) and the
+//! editor-only `m_AnimationClipSettings` ([`Clip::load`]); the runtime `m_MuscleClip` is not
+//! read. Curves are Hermite splines like Unity's `AnimationCurve`.
 
 use unity_assets::value::Value;
 
@@ -143,6 +144,9 @@ pub struct Clip {
     pub range: (f32, f32),
     /// `m_LoopTime`.
     pub looping: bool,
+    /// Root position XZ baked into the pose relative to the body's (center of mass) XZ at the
+    /// clip start: `m_LoopBlendPositionXZ` set and `m_KeepOriginalPositionXZ` clear.
+    pub xz_from_start: bool,
 }
 
 impl Clip {
@@ -218,11 +222,48 @@ impl Clip {
             f("m_StartTime").unwrap_or(0.0),
             f("m_StopTime").unwrap_or(end),
         );
-        c.looping = s
-            .and_then(|s| s.get("m_LoopTime"))
-            .and_then(Value::as_i64)
-            .is_some_and(|x| x != 0);
         Ok(c)
+    }
+
+    /// Loads clip `guid` from a project: curves, object references resolved, and the
+    /// editor-only `m_AnimationClipSettings` (range, looping, root transform), which the
+    /// runtime type tree [`Self::from_value`] decodes against does not carry.
+    pub fn load(project: &mut crate::project::Project, guid: &str) -> Result<Clip, String> {
+        let objs = project.objects(guid)?;
+        let v = objs
+            .iter()
+            .find(|o| o.class_id == 74)
+            .and_then(|o| o.value.as_ref())
+            .ok_or_else(|| format!("{guid}: no AnimationClip"))?;
+        let mut c = Clip::from_value(v)?;
+        c.resolve(project);
+        let docs = project.documents(guid)?.unwrap_or_default();
+        if let Some(s) = docs
+            .iter()
+            .find(|d| d.class_id == 74)
+            .and_then(|d| d.body.get("m_AnimationClipSettings"))
+        {
+            c.apply_settings(s);
+        }
+        Ok(c)
+    }
+
+    /// Reads `m_AnimationClipSettings` from a YAML clip.
+    pub fn apply_settings(&mut self, s: &crate::yaml::Node) {
+        let num = |k: &str| {
+            s.get(k)
+                .and_then(|n| n.as_str()?.trim().parse::<f32>().ok())
+        };
+        let flag = |k: &str| {
+            s.get(k)
+                .and_then(crate::yaml::Node::as_i64)
+                .is_some_and(|x| x != 0)
+        };
+        if let (Some(a), Some(b)) = (num("m_StartTime"), num("m_StopTime")) {
+            self.range = (a, b);
+        }
+        self.looping = flag("m_LoopTime");
+        self.xz_from_start = flag("m_LoopBlendPositionXZ") && !flag("m_KeepOriginalPositionXZ");
     }
 
     /// Clip-local time for playback time `t` (looping or clamped to the clip's range).
@@ -309,6 +350,19 @@ mod tests {
             in_slope: [slope],
             out_slope: [slope],
         }
+    }
+
+    #[test]
+    fn reads_clip_settings() {
+        let s = crate::yaml::parse_mapping(
+            "m_StartTime: 0.5\nm_StopTime: 1.5333333\nm_LoopTime: 1\nm_LoopBlendPositionXZ: 1\n\
+             m_KeepOriginalPositionXZ: 0\n",
+        )
+        .unwrap();
+        let mut c = Clip::default();
+        c.apply_settings(&s);
+        assert_eq!(c.range, (0.5, 1.5333333));
+        assert!(c.looping && c.xz_from_start);
     }
 
     #[test]

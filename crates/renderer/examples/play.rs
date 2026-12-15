@@ -115,18 +115,7 @@ fn main() {
 
     let mut clips: HashMap<String, Arc<Clip>> = HashMap::new();
     for g in clip_guids(&sources) {
-        let Ok(objs) = project.objects(&g) else {
-            continue;
-        };
-        let Some(v) = objs
-            .iter()
-            .find(|o| o.class_id == 74)
-            .and_then(|o| o.value.as_ref())
-        else {
-            continue;
-        };
-        if let Ok(mut c) = Clip::from_value(v) {
-            c.resolve(&project);
+        if let Ok(c) = Clip::load(&mut project, &g) {
             clips.insert(g, Arc::new(c));
         }
     }

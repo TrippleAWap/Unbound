@@ -53,25 +53,8 @@ fn main() {
         if !filters.is_empty() && !filters.iter().any(|f| path.contains(f.as_str())) {
             continue;
         }
-        let objs = match project.objects(guid) {
-            Ok(o) => o,
-            Err(e) => {
-                println!("{path}: {e}");
-                continue;
-            }
-        };
-        let Some(v) = objs
-            .iter()
-            .find(|o| o.class_id == 74)
-            .and_then(|o| o.value.as_ref())
-        else {
-            continue;
-        };
-        match Clip::from_value(v) {
-            Ok(mut c) => {
-                c.resolve(&project);
-                clips.push((path.clone(), c));
-            }
+        match Clip::load(&mut project, guid) {
+            Ok(c) => clips.push((path.clone(), c)),
             Err(e) => println!("{path}: {e}"),
         }
     }
