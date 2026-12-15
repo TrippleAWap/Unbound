@@ -254,7 +254,9 @@ impl Gpu {
                 .map_err(|e| format!("no D3D12 adapter: {e}"))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("renderer"),
-            required_features: wgpu::Features::PASSTHROUGH_SHADERS,
+            // BC formats: Unity's compressed texel data (every D3D12 adapter has them).
+            required_features: wgpu::Features::PASSTHROUGH_SHADERS
+                | (adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC),
             required_limits: adapter.limits(),
             ..Default::default()
         }))

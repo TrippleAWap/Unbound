@@ -2,7 +2,10 @@
 //! ambient and background) and scores them against Unity's PNGs with SSIM.
 //!
 //! usage: cargo run --release -p renderer --example reference -- <package> <prefab path>
-//!        <builtin_shaders dir> <unity ref dir> <out dir>
+//!        <builtin_shaders dir> <unity ref dir> <out dir> [--unity-textures]
+//!
+//! `--unity-textures` draws with Unity's own imported texel data (RefAvatar `-RawTextures`
+//! dump in the ref dir) to tell texture import differences from rendering ones.
 //!
 //! `<unity ref dir>` holds RefAvatar's rest-front.png, rest-face.png, clip-<i>-<k>.png and
 //! humanoid.json (for the clip paths and times). For every shot it writes ours as
@@ -28,10 +31,16 @@ use shader_compiler::unity::Environment;
 const FOV: f32 = 30.0;
 
 fn main() {
-    let a: Vec<String> = std::env::args().skip(1).collect();
+    let mut a: Vec<String> = std::env::args().skip(1).collect();
+    // --unity-textures: draw with Unity's imported texel data from the ref dir's rawtex/.
+    let unity_textures = a
+        .iter()
+        .position(|x| x == "--unity-textures")
+        .map(|i| a.remove(i));
     let [pkg, prefab, builtin, unity, out] = &a[..] else {
         panic!(
-            "usage: reference <package> <prefab path> <builtin_shaders dir> <unity ref dir> <out dir>"
+            "usage: reference [--unity-textures] <package> <prefab path> <builtin_shaders dir> \
+             <unity ref dir> <out dir>"
         );
     };
     let unity = Path::new(unity);
@@ -104,7 +113,10 @@ fn main() {
         &project,
         &mut files,
         &compiler,
-        &SceneOptions::default(),
+        &SceneOptions {
+            unity_textures: unity_textures.map(|_| unity.to_path_buf()),
+            ..SceneOptions::default()
+        },
     )
     .unwrap();
 

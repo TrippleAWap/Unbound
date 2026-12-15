@@ -157,8 +157,87 @@ pub struct TextureData {
     /// Importer settings from the `.meta`.
     pub settings: ImportSettings,
     /// Mip chain per layer (one layer, or six cubemap faces +X, −X, +Y, −Y, +Z, −Z); one
-    /// level when mipmaps are off.
+    /// level when mipmaps are off. Empty when [`TextureData::encoded`] holds the texels.
     pub layers: Vec<Vec<Image>>,
+    /// Texel data in a GPU format, uploaded as is (2D only).
+    pub encoded: Option<Encoded>,
+}
+
+/// A 2D texture's mips in a GPU format, rows bottom to top.
+#[derive(Debug, Clone)]
+pub struct Encoded {
+    /// Format.
+    pub format: wgpu::TextureFormat,
+    /// Mip 0 size.
+    pub size: (u32, u32),
+    /// Mip levels, largest first, tightly packed.
+    pub levels: Vec<Vec<u8>>,
+}
+
+/// Unity's own imported texel data for a texture, from a `tools/unity-ref` RefAvatar dump
+/// (`REF_RAW_TEXTURES`: `<dir>/rawtex.json` and `<dir>/rawtex/<guid>.bin`). Dev only: it
+/// separates texture import differences from rendering ones. `Ok(None)` when the dump doesn't
+/// have the texture or its format isn't handled here.
+pub fn load_unity_texture(
+    dir: &Path,
+    guid: &str,
+    settings: ImportSettings,
+) -> Result<Option<TextureData>, String> {
+    let index = std::fs::read_to_string(dir.join("rawtex.json"))
+        .map_err(|e| format!("{}: {e}", dir.join("rawtex.json").display()))?;
+    let index: serde_json::Value = serde_json::from_str(&index).map_err(|e| e.to_string())?;
+    let Some(entry) = index
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|e| e["guid"].as_str() == Some(guid))
+    else {
+        return Ok(None);
+    };
+    let num = |k: &str| entry[k].as_u64().unwrap_or(0) as u32;
+    let (w, h, mips) = (num("width"), num("height"), num("mips").max(1));
+    let srgb = entry["srgb"].as_bool().unwrap_or(false);
+    use wgpu::TextureFormat as F;
+    let pick = |lin: F, s: F| if srgb { s } else { lin };
+    let format = match entry["format"].as_str().unwrap_or("") {
+        "DXT1" => pick(F::Bc1RgbaUnorm, F::Bc1RgbaUnormSrgb),
+        "DXT5" => pick(F::Bc3RgbaUnorm, F::Bc3RgbaUnormSrgb),
+        "BC4" => F::Bc4RUnorm,
+        "BC5" => F::Bc5RgUnorm,
+        "BC7" => pick(F::Bc7RgbaUnorm, F::Bc7RgbaUnormSrgb),
+        "RGBA32" => pick(F::Rgba8Unorm, F::Rgba8UnormSrgb),
+        _ => return Ok(None),
+    };
+    let (bw, bh) = format.block_dimensions();
+    if w % bw != 0 || h % bh != 0 {
+        return Ok(None);
+    }
+    let block = u64::from(format.block_copy_size(None).expect("color format"));
+    let data = std::fs::read(dir.join("rawtex").join(format!("{guid}.bin")))
+        .map_err(|e| format!("rawtex {guid}: {e}"))?;
+    let mut levels = Vec::new();
+    let mut at = 0usize;
+    for m in 0..mips {
+        let (mw, mh) = ((w >> m).max(1), (h >> m).max(1));
+        let len = (u64::from(mw.div_ceil(bw)) * u64::from(mh.div_ceil(bh)) * block) as usize;
+        let Some(level) = data.get(at..at + len) else {
+            return Err(format!(
+                "rawtex {guid}: {} bytes, short at mip {m}",
+                data.len()
+            ));
+        };
+        levels.push(level.to_vec());
+        at += len;
+    }
+    Ok(Some(TextureData {
+        settings,
+        layers: Vec::new(),
+        encoded: Some(Encoded {
+            format,
+            size: (w, h),
+            levels,
+        }),
+    }))
 }
 
 impl TextureData {
@@ -208,7 +287,11 @@ pub fn load_texture(project: &Project, guid: &str) -> Result<TextureData, String
             }
         })
         .collect();
-    Ok(TextureData { settings, layers })
+    Ok(TextureData {
+        settings,
+        layers,
+        encoded: None,
+    })
 }
 
 #[cfg(test)]

@@ -109,6 +109,9 @@ pub struct SceneOptions {
     pub shadows: bool,
     /// Anisotropic filtering of material textures (`QualitySettings.anisotropicTextures`).
     pub anisotropic: Anisotropic,
+    /// Dev only: a `tools/unity-ref` RefAvatar dump made with `REF_RAW_TEXTURES`; textures it
+    /// holds are drawn from Unity's own imported texel data instead of ours.
+    pub unity_textures: Option<std::path::PathBuf>,
 }
 
 impl Default for SceneOptions {
@@ -119,6 +122,7 @@ impl Default for SceneOptions {
             forward_add: true,
             shadows: true,
             anisotropic: Anisotropic::default(),
+            unity_textures: None,
         }
     }
 }
@@ -345,7 +349,16 @@ impl Scene {
                 if textures.contains_key(guid) {
                     continue;
                 }
-                let t = match load_texture(project, guid) {
+                let loaded = load_texture(project, guid).and_then(|t| {
+                    let Some(dir) = &opts.unity_textures else {
+                        return Ok(t);
+                    };
+                    Ok(
+                        crate::assets::load_unity_texture(dir, guid, t.settings.clone())?
+                            .unwrap_or(t),
+                    )
+                });
+                let t = match loaded {
                     Ok(t) => Some(Arc::new(upload_texture(gpu, &t, opts.anisotropic))),
                     Err(e) => {
                         warnings.push(format!("{}: {e}", m.material.name));
@@ -1491,30 +1504,35 @@ impl ShadowGpu {
 
 fn upload_texture(gpu: &Gpu, t: &crate::assets::TextureData, aniso: Anisotropic) -> GpuTexture {
     use wgpu::util::DeviceExt;
-    let base = &t.layers[0][0];
-    let format = if t.settings.srgb {
-        wgpu::TextureFormat::Rgba8UnormSrgb
+    let (size, format, mips, data) = if let Some(e) = &t.encoded {
+        (e.size, e.format, e.levels.len(), e.levels.concat())
     } else {
-        wgpu::TextureFormat::Rgba8Unorm
+        let base = &t.layers[0][0];
+        let format = if t.settings.srgb {
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        };
+        // Layer-major: every mip of layer 0, then layer 1, ...
+        let data: Vec<u8> = t
+            .layers
+            .iter()
+            .flatten()
+            .flat_map(|m| m.rgba.iter().copied())
+            .collect();
+        ((base.width, base.height), format, t.layers[0].len(), data)
     };
-    // Layer-major: every mip of layer 0, then layer 1, ...
-    let data: Vec<u8> = t
-        .layers
-        .iter()
-        .flatten()
-        .flat_map(|m| m.rgba.iter().copied())
-        .collect();
     let cube = t.is_cube();
     let texture = gpu.device.create_texture_with_data(
         &gpu.queue,
         &wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
-                width: base.width,
-                height: base.height,
-                depth_or_array_layers: t.layers.len() as u32,
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: t.layers.len().max(1) as u32,
             },
-            mip_level_count: t.layers[0].len() as u32,
+            mip_level_count: mips as u32,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
@@ -1536,7 +1554,7 @@ fn upload_texture(gpu: &Gpu, t: &crate::assets::TextureData, aniso: Anisotropic)
             ..Default::default()
         }),
         _texture: texture,
-        size: (base.width, base.height),
+        size,
         sampler: SamplerKey::from_import(s.filter, s.wrap, i32::from(aniso.level(s.aniso))),
         cube,
     }
