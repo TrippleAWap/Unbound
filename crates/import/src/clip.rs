@@ -55,22 +55,27 @@ impl<const N: usize> Curve<N> {
             return last.value;
         }
         let (a, b) = (&self.keys[i - 1], &self.keys[i]);
-        let dt = b.time - a.time;
-        if dt <= 0.0 {
-            return b.value;
-        }
-        let s = (t - a.time) / dt;
-        let (s2, s3) = (s * s, s * s * s);
+        // Unity's segment cubic (`AnimationCurve::CalculateCacheData`, shared by
+        // `AnimationCurve.Evaluate` and the streamed clip builder), evaluated by Horner's rule
+        // on the time since the left key. An infinite slope steps: +∞ holds the left value,
+        // −∞ jumps to the right one.
+        let dx = (b.time - a.time).max(1e-4);
+        let x = t - a.time;
+        let inv = 1.0 / dx;
+        let inv2 = inv * inv;
         std::array::from_fn(|c| {
-            let (m0, m1) = (a.out_slope[c], b.in_slope[c]);
-            if !m0.is_finite() || !m1.is_finite() {
+            let (out, inn) = (a.out_slope[c], b.in_slope[c]);
+            if out == f32::INFINITY || inn == f32::INFINITY {
                 return a.value[c];
             }
-            let h00 = 2.0 * s3 - 3.0 * s2 + 1.0;
-            let h10 = s3 - 2.0 * s2 + s;
-            let h01 = -2.0 * s3 + 3.0 * s2;
-            let h11 = s3 - s2;
-            h00 * a.value[c] + h10 * dt * m0 + h01 * b.value[c] + h11 * dt * m1
+            if out == f32::NEG_INFINITY || inn == f32::NEG_INFINITY {
+                return b.value[c];
+            }
+            let dy = b.value[c] - a.value[c];
+            let (m1, m2) = (out * dx, dx * inn);
+            let c0 = ((m2 + m1 - dy - dy) * inv2) * inv;
+            let c1 = (dy + dy + dy - m1 - m1 - m2) * inv2;
+            ((c0 * x + c1) * x + out) * x + a.value[c]
         })
     }
 
@@ -479,7 +484,7 @@ mod tests {
             (0.75, 0.413_190_28),
         ] {
             let v = c.eval_dense(t, 30.0)[0];
-            assert!((v - unity).abs() < 2e-6, "t={t}: {v} vs Unity {unity}");
+            assert_eq!(v, unity, "t={t}");
         }
         let s = crate::yaml::parse_mapping("m_SampleRate: 24\nm_UseHighQualityCurve: 0\n").unwrap();
         let mut clip = Clip::default();
@@ -523,7 +528,13 @@ mod tests {
             post: 2,
         };
         assert_eq!(c.eval(0.99), [0.0]);
-        assert_eq!(c.eval(1.0), [1.0]);
+        assert_eq!(c.eval(1.0), [1.0]); // A −∞ slope jumps to the next key's value at once.
+        let c = Curve {
+            keys: vec![key(0.0, 0.0, f32::NEG_INFINITY), key(1.0, 1.0, 0.0)],
+            pre: 2,
+            post: 2,
+        };
+        assert_eq!(c.eval(0.01), [1.0]);
     }
 
     #[test]

@@ -123,7 +123,10 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   tessellation passes are skipped (no such stages in passthrough). Animation: generic
   curves, humanoid muscles, foot IK and animator controllers, checked against Unity's
   HumanPoseHandler. Clips with `m_UseHighQualityCurve: 0` play as Unity's dense curves
-  (sampled at `m_SampleRate`, linear between samples). Muscles → rotations are Mecanim's
+  (sampled at `m_SampleRate`, linear between samples). Curve segments are Unity's
+  `CalculateCacheData` cubic in Horner form (what `AnimationCurve.Evaluate`, the streamed
+  clip builder and the dense sampler share): bit-exact with the editor's
+  `AnimationCurve.Evaluate` on all 2064 fixture samples, and dense playback exact. Muscles → rotations are Mecanim's
   `FromAxes`/`ToAxes` for every axes `m_Type` (0 tangents, 1 ZY-roll, 2 roll-ZY, 3 Euler),
   with its polynomial half-angle tangent and edge-case limit scaling. Measured in f64 (the
   old f32 metric bottomed out at 0.056°), every pose group matches Unity within 0.0004°,
@@ -142,8 +145,8 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   rest: 0.986 (front) / 0.999 (face); with Unity's own imported texels 0.994 / 0.999 and
   95% / 97% of avatar pixels bit-exact. Clip shots 0.56–0.80 (before the body frame fix): humanoid pose differences
   (≤ 1°, a few mm) move edges. Open for exact parity: Unity's skinning arithmetic (ULP-level
-  vertex differences), streamed (Hermite)
-  curves (within 2.6e-6 of Unity, not bit-exact), BC7/DXT encoding (bc7e/ISPC), Unity's own
+  vertex differences), weighted key tangents (`m_WeightedMode`, Unity's
+  `InterpolateKeyframe`; not read yet), BC7/DXT encoding (bc7e/ISPC), Unity's own
   screen-space shadow collector. Editor and MCP server not started.
 
 ### Phase 5: Avatar
