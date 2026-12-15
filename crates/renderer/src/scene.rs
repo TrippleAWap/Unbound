@@ -338,6 +338,11 @@ impl Scene {
                 };
                 match r {
                     Ok(p) => mg.passes.push(p),
+                    // A stage wgpu can't run (geometry, tessellation) drops just that pass:
+                    // the shader is valid in Unity, so the error shader would be further off.
+                    Err(e) if e.contains("not supported yet") => {
+                        warnings.push(format!("{} pass {i}: {e}; pass skipped", m.material.name));
+                    }
                     Err(e) => {
                         warnings.push(format!("{} pass {i}: {e}", m.material.name));
                         failed = true;
