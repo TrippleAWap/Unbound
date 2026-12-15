@@ -181,7 +181,11 @@ unsafe extern "system" fn include_open(
     let candidates = std::iter::once(parent_dir).chain(paths.search.iter().cloned());
     for dir in candidates {
         let p = dir.join(name);
-        if let Ok(contents) = std::fs::read(&p) {
+        if let Ok(mut contents) = std::fs::read(&p) {
+            // FXC rejects a UTF-8 byte-order mark; Unity strips it.
+            if contents.starts_with(b"\xEF\xBB\xBF") {
+                contents.drain(..3);
+            }
             let contents = contents.into_boxed_slice();
             let ptr = contents.as_ptr() as usize;
             let len = contents.len() as u32;
@@ -299,4 +303,24 @@ pub fn strip(dxbc: &[u8], flags: u32) -> Result<Vec<u8>, String> {
         return Err(format!("D3DStripShader failed ({:#x})", hr as u32));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn include_with_utf8_bom_compiles() {
+        let dir = std::env::temp_dir().join(format!("sc-bom-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("bom.cginc"), b"\xEF\xBB\xBFfloat4 Tint;\r\n").unwrap();
+        let src = "#include \"bom.cginc\"\nfloat4 main() : SV_Target { return Tint; }";
+        let inc = IncludePaths {
+            root_dir: dir.clone(),
+            search: Vec::new(),
+        };
+        let r = compile(src, "t.hlsl", &[], &inc, "main", "ps_5_0", 0);
+        std::fs::remove_dir_all(&dir).ok();
+        r.unwrap();
+    }
 }
