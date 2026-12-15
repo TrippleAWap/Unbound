@@ -10,7 +10,8 @@
 //   <out>/skin/<i>.bin, skin.json               REF_SKIN=1: skinned vertex buffers of the rest shots
 //                                              and the bone matrices behind them (float bits)
 // REF_HIDE names renderers to disable before every shot; REF_ONLY the only ones to draw (the
-// framing still uses every renderer).
+// framing still uses every renderer). REF_NO_HDR=1 turns the camera's HDR off.
+//   <out>/camera.json                          how Unity set the camera up (HDR, MSAA, device)
 //   <out>/materials.json                       each renderer's materials and resolved shaders
 //   <out>/clip-<n>-<k>.png                     REF_CLIPS sampled at 0, 1/3, 2/3 of their length
 //   <out>/humanoid.json                        HumanPoseHandler ground truth: random muscle
@@ -40,6 +41,8 @@ public static class RefAvatar
     static readonly Color AmbientLinear = new Color(0.25f, 0.25f, 0.27f);
     static readonly Color BackgroundLinear = new Color(0.19f, 0.30f, 0.47f);
     const float ReflectionLinear = 0.2f;
+    // MSAA of the shots' render texture.
+    const int TargetMsaa = 4;
     const float Fov = 30f;
     const int Width = 512, Height = 1024;
 
@@ -114,6 +117,16 @@ public static class RefAvatar
         cam.nearClipPlane = 0.01f;
         cam.farClipPlane = 100f;
         cam.allowMSAA = true;
+        cam.allowHDR = Environment.GetEnvironmentVariable("REF_NO_HDR") != "1";
+        File.WriteAllText(Path.Combine(outDir, "camera.json"), new StringBuilder()
+            .Append("{\"allowHDR\":").Append(cam.allowHDR ? "true" : "false")
+            .Append(",\"allowMSAA\":").Append(cam.allowMSAA ? "true" : "false")
+            .Append(",\"qualityAntiAliasing\":").Append(QualitySettings.antiAliasing)
+            .Append(",\"targetMsaa\":").Append(TargetMsaa)
+            .Append(",\"device\":\"").Append(SystemInfo.graphicsDeviceType).Append('"')
+            .Append(",\"uvStartsAtTop\":").Append(SystemInfo.graphicsUVStartsAtTop ? "true" : "false")
+            .Append(",\"colorSpace\":\"").Append(QualitySettings.activeColorSpace).Append("\"}")
+            .ToString());
 
         // Imported texture pixels (mip 0, after the importer's processing) for REF_TEXTURES.
         foreach (var texPath in (Environment.GetEnvironmentVariable("REF_TEXTURES") ?? "")
@@ -550,7 +563,7 @@ public static class RefAvatar
         var desc = new RenderTextureDescriptor(w, h, RenderTextureFormat.ARGB32, 24)
         {
             sRGB = true,
-            msaaSamples = 4,
+            msaaSamples = TargetMsaa,
         };
         var rt = new RenderTexture(desc);
         cam.targetTexture = rt;
