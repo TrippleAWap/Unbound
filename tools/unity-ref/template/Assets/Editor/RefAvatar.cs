@@ -690,6 +690,49 @@ public static class RefAvatar
                 .Append("],\"body_position\":[").Append(V(pose.bodyPosition))
                 .Append("],\"body_rotation\":[").Append(Q(pose.bodyRotation)).Append("]}");
         }
+        // "probe": bone transforms written directly (upper arm/leg positions moved, chest and
+        // hips rotated about arbitrary axes), then GetHumanPose: what the body frame reads.
+        json.Append("],\"probe\":[");
+        for (int p = 0; p < 300; p++)
+        {
+            Restore(root.transform, rest);
+            var zero = new HumanPose();
+            handler.GetHumanPose(ref zero);
+            for (int m = 0; m < zero.muscles.Length; m++) zero.muscles[m] = 0f;
+            zero.bodyPosition = new Vector3(0f, 1f, 0f);
+            zero.bodyRotation = Quaternion.identity;
+            handler.SetHumanPose(ref zero);
+            Func<HumanBodyBones, Transform> bt = animator.GetBoneTransform;
+            int kind = p % 3;
+            if (p >= 300 - 111)
+            {
+                // Single-axis chest rotations (world X, Y, Z), -90..90° in
+                // 5° steps, hips at rest: clean 1-D curves of the body frame.
+                int k = p - (300 - 111), ax = k / 37, st = k % 37;
+                float ang = -90f + 5f * st;
+                var chest = bt(HumanBodyBones.Chest);
+                var w = ax == 0 ? Vector3.right : ax == 1 ? Vector3.up : Vector3.forward;
+                chest.rotation = Quaternion.AngleAxis(ang, w) * chest.rotation;
+                kind = 3;
+            }
+            if (kind == 0)
+                foreach (var b in new[] { HumanBodyBones.LeftUpperArm, HumanBodyBones.RightUpperArm,
+                             HumanBodyBones.LeftUpperLeg, HumanBodyBones.RightUpperLeg })
+                    bt(b).position += new Vector3(uni(-0.04f, 0.04f), uni(-0.04f, 0.04f), uni(-0.04f, 0.04f));
+            if (kind == 1 || kind == 2)
+            {
+                var axis = new Vector3(uni(-1f, 1f), uni(-1f, 1f), uni(-1f, 1f)).normalized;
+                bt(HumanBodyBones.Chest).rotation = Quaternion.AngleAxis(uni(-50f, 50f), axis) * bt(HumanBodyBones.Chest).rotation;
+                var axis2 = new Vector3(uni(-1f, 1f), uni(-1f, 1f), uni(-1f, 1f)).normalized;
+                bt(HumanBodyBones.Hips).rotation = Quaternion.AngleAxis(uni(-30f, 30f), axis2) * bt(HumanBodyBones.Hips).rotation;
+            }
+            var pose = new HumanPose();
+            handler.GetHumanPose(ref pose);
+            json.Append(p > 0 ? "," : "").Append("{\"nodes\":").Append(HumanNodes(animator, root.transform))
+                .Append(",\"muscles\":[").Append(string.Join(",", Array.ConvertAll(pose.muscles, F)))
+                .Append("],\"body_position\":[").Append(V(pose.bodyPosition))
+                .Append("],\"body_rotation\":[").Append(Q(pose.bodyRotation)).Append("]}");
+        }
         // REF_CLIPS through a PlayableGraph (no foot IK, no root motion) at 12 times each:
         // the Animator curves' editor values there, the HumanPose the Animator then holds, and
         // the human bones.
