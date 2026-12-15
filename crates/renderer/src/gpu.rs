@@ -239,6 +239,8 @@ pub struct Gpu {
     pub samplers: SamplerPalette,
     /// Adapter name.
     pub adapter: String,
+    /// The adapter itself (a window surface asks it for its formats).
+    pub wgpu_adapter: wgpu::Adapter,
 }
 
 impl Gpu {
@@ -249,9 +251,20 @@ impl Gpu {
             backends: wgpu::Backends::DX12,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
-        let adapter =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-                .map_err(|e| format!("no D3D12 adapter: {e}"))?;
+        Self::with_instance(&instance, None)
+    }
+
+    /// As [`Gpu::new`], on a caller's D3D12 instance, picking an adapter that can present to
+    /// `surface` (a window that shares this device, such as the editor's).
+    pub fn with_instance(
+        instance: &wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+    ) -> Result<Self, String> {
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            compatible_surface: surface,
+            ..Default::default()
+        }))
+        .map_err(|e| format!("no D3D12 adapter: {e}"))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("renderer"),
             // BC formats: Unity's compressed texel data (every D3D12 adapter has them).
@@ -271,6 +284,7 @@ impl Gpu {
             queue,
             samplers,
             adapter: adapter.get_info().name,
+            wgpu_adapter: adapter,
         })
     }
 }

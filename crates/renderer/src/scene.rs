@@ -756,6 +756,55 @@ impl Scene {
         size: (u32, u32),
     ) -> Vec<u8> {
         let (w, h) = size;
+        let out_tex = self.render_texture(gpu, camera, light, time, size);
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        let row = (w * 4).div_ceil(256) * 256;
+        let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(row * h),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        enc.copy_texture_to_buffer(
+            out_tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: None,
+                },
+            },
+            out_tex.size(),
+        );
+        gpu.queue.submit([enc.finish()]);
+        readback.map_async(wgpu::MapMode::Read, .., |r| r.expect("map readback"));
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
+        let data = readback.get_mapped_range(..).expect("mapped").to_vec();
+        // The render texture is upside down: return rows top to bottom (as `ReadPixels` into
+        // a texture saved as PNG does).
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in (0..h).rev() {
+            let s = (y * row) as usize;
+            out.extend_from_slice(&data[s..s + (w * 4) as usize]);
+        }
+        out
+    }
+
+    /// Draws a frame and submits it, leaving it on the GPU: the returned 8-bit sRGB
+    /// (`Rgba8UnormSrgb`) texture, sampleable, **upside down** like every Unity render
+    /// texture on D3D (row 0 is the bottom of the image). Valid until the next call.
+    pub fn render_texture(
+        &mut self,
+        gpu: &Gpu,
+        camera: &Camera,
+        light: &Lighting,
+        time: f32,
+        size: (u32, u32),
+    ) -> &wgpu::Texture {
+        let (w, h) = size;
         let camera_depth = camera.depth_texture || light.shadows.is_some();
         let resized = self.targets.as_ref().is_none_or(|t| t.size != size);
         if resized {
@@ -1043,39 +1092,8 @@ impl Scene {
             }
             None => &t.resolve,
         };
-        let row = (w * 4).div_ceil(256) * 256;
-        let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: u64::from(row * h),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        enc.copy_texture_to_buffer(
-            out_tex.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row),
-                    rows_per_image: None,
-                },
-            },
-            out_tex.size(),
-        );
         gpu.queue.submit([enc.finish()]);
-        readback.map_async(wgpu::MapMode::Read, .., |r| r.expect("map readback"));
-        gpu.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .expect("poll");
-        let data = readback.get_mapped_range(..).expect("mapped").to_vec();
-        // The render texture is upside down: return rows top to bottom (as `ReadPixels` into
-        // a texture saved as PNG does).
-        let mut out = Vec::with_capacity((w * h * 4) as usize);
-        for y in (0..h).rev() {
-            let s = (y * row) as usize;
-            out.extend_from_slice(&data[s..s + (w * 4) as usize]);
-        }
-        out
+        out_tex
     }
 
     /// Material names with their render queues and pass counts.
@@ -1178,9 +1196,13 @@ fn make_targets(
             1,
             U::RENDER_ATTACHMENT | U::COPY_SRC | U::TEXTURE_BINDING,
         ),
-        output: camera
-            .hdr
-            .then(|| tex(OUTPUT_FORMAT, 1, U::RENDER_ATTACHMENT | U::COPY_SRC)),
+        output: camera.hdr.then(|| {
+            tex(
+                OUTPUT_FORMAT,
+                1,
+                U::RENDER_ATTACHMENT | U::COPY_SRC | U::TEXTURE_BINDING,
+            )
+        }),
         depth: tex(DEPTH_FORMAT, camera.msaa, U::RENDER_ATTACHMENT),
         depth1,
         camera_depth,
