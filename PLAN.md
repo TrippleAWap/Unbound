@@ -112,15 +112,22 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
 - Editor (egui on wgpu, same device as `renderer`) and MCP server, with a **single owner process** for a project (the other front end
   connects to it), so the two never edit one project at the same time.
 - **Exit:** fixture avatars render at SSIM ≥ 0.95; MCP `render_preview` matches editor output.
-- **Status (2026-12-14):** offscreen renderer works on a real avatar package (locked Poiyomi,
-  28 materials): DXBC via wgpu DX12 passthrough, CPU skinning + blend shapes, 4× MSAA, flat SH
+- **Status (2026-12-15):** offscreen renderer works on a real avatar package (locked Poiyomi,
+  28 materials): DXBC via wgpu DX12 passthrough, CPU skinning + blend shapes, flat SH
   ambient, ForwardBase plus ForwardAdd (up to 4 point/spot lights), screen-space directional
-  shadows (ShadowCaster passes, PCF collector), GrabPass, camera depth texture. Geometry and
-  tessellation passes are skipped (no such stages in passthrough). Animation: generic curves,
-  humanoid muscles, foot IK and animator controllers, checked against Unity's
-  HumanPoseHandler (≤ 1° per bone). SSIM vs Unity (`reference` example): whole frame
-  0.94–0.95 at rest, avatar-masked 0.88 (front) / 0.95 (face); clip shots 0.82–0.89. Not at
-  the exit bar yet. Editor and MCP server not started.
+  shadows (ShadowCaster passes, PCF collector), GrabPass, camera depth texture. The camera
+  renders as Unity's does on D3D: into a flipped render texture, HDR (`Rgba16Float`) at the
+  quality level's MSAA (2×) and blitted to 8-bit sRGB (without HDR: the target's MSAA, 8-bit).
+  Texture import dilates under transparent texels like Unity's; anisotropic filtering is
+  forced as at Ultra. Bone world matrices are bit-exact with Unity's. Geometry and
+  tessellation passes are skipped (no such stages in passthrough). Animation: generic
+  curves, humanoid muscles, foot IK and animator controllers, checked against Unity's
+  HumanPoseHandler (≤ 1° per bone). Avatar-masked SSIM vs Unity (`reference` example) at
+  rest: 0.986 (front) / 0.999 (face); with Unity's own imported texels 0.994 / 0.999 and
+  95% / 97% of avatar pixels bit-exact. Clip shots 0.56–0.80: humanoid pose differences
+  (≤ 1°, a few mm) move edges. Open for exact parity: Unity's skinning arithmetic (ULP-level
+  vertex differences), the clip/humanoid solver, BC7/DXT encoding (bc7e/ISPC), Unity's own
+  screen-space shadow collector. Editor and MCP server not started.
 
 ### Phase 5: Avatar
 - Humanoid `Avatar` (AvatarConstant), validated vs ≥ 10 rigs.
