@@ -28,6 +28,95 @@ pub struct Key<const N: usize> {
 /// Unity's default key weight (a weighted segment with both weights 1/3 is the Hermite).
 pub const DEFAULT_WEIGHT: f32 = 1.0 / 3.0;
 
+/// How a compiled clip stores a curve (`BuildMuscleClip`; see [`Clip::apply_quality`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Compiled {
+    /// Key segments as cubics (`StreamedClip`), clamped outside the keys.
+    #[default]
+    Streamed,
+    /// Samples on the clip's frame grid (`DenseClip`), played by linear interpolation.
+    Dense,
+    /// The first key's value (`ConstantClip`).
+    Constant,
+}
+
+/// A clip's dense-curve grid (`DenseClip`): `frames` samples `1/rate` apart from `begin`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Dense {
+    /// Clip start (the earliest key of any curve, `AnimationClip::GetRange`).
+    pub begin: f32,
+    /// `m_SampleRate`.
+    pub rate: f32,
+    /// Sample count.
+    pub frames: i32,
+}
+
+impl Dense {
+    /// The grid over `begin`…`end` (`CreateDenseClip`): ⌈(end − begin)·rate⌉ + 1 samples
+    /// (the ceiling as `trunc(x + 0.99999994)`), at least 2.
+    pub fn new(begin: f32, end: f32, rate: f32) -> Dense {
+        let x = (end - begin) * rate;
+        let x = if x >= 0.0 { x + 0.999_999_94 } else { x };
+        Dense {
+            begin,
+            rate,
+            frames: cvtt(x).wrapping_add(1).max(2),
+        }
+    }
+
+    /// Value of `curve` at `t` as the player's `EvaluateClip` reads a dense clip: the
+    /// samples (`EvaluateClamp` at `i/rate + begin`) around `(t − begin)·rate`, split by
+    /// `modff`, indices clamped to the grid, blended `a + (b − a)·w`. Within one sample
+    /// before the grid the first two extrapolate.
+    pub fn eval<const N: usize>(&self, curve: &Curve<N>, t: f32) -> [f32; N] {
+        let x = (t - self.begin) * self.rate;
+        let whole = x.trunc();
+        let w = if x.is_infinite() { 0.0 } else { x - whole };
+        let i = cvtt(whole);
+        let last = self.frames - 1;
+        let sample = |i: i32| curve.eval_clamp(i.max(0).min(last) as f32 / self.rate + self.begin);
+        let (a, b) = (sample(i), sample(i.wrapping_add(1)));
+        std::array::from_fn(|c| a[c] + (b[c] - a[c]) * w)
+    }
+}
+
+/// Unity's `ToFloatRoundUp`: `d` to the nearest float, then one step up when that fell
+/// below `d` (the largest finite float stays).
+fn to_float_round_up(d: f64) -> f32 {
+    let f = d as f32;
+    if d <= f64::from(f) || f == f32::MAX {
+        f
+    } else if f == 0.0 {
+        f32::from_bits(1)
+    } else if f > 0.0 {
+        f32::from_bits(f.to_bits() + 1)
+    } else {
+        f32::from_bits(f.to_bits() - 1)
+    }
+}
+
+/// x86 `cvttss2si`: truncation, with out-of-range and NaN giving `i32::MIN`.
+fn cvtt(x: f32) -> i32 {
+    if !(-2_147_483_648.0..2_147_483_648.0).contains(&x) {
+        i32::MIN
+    } else {
+        x as i32
+    }
+}
+
+/// Unity's `HandleSteppedTangent`: an infinite tangent on either side of segment
+/// `lhs`–`rhs` (component `c`) replaces `slope` (+∞ first, then −∞).
+fn stepped<const N: usize>(lhs: &Key<N>, rhs: &Key<N>, c: usize, slope: f32) -> f32 {
+    let (out, inn) = (lhs.out_slope[c], rhs.in_slope[c]);
+    if out == f32::INFINITY || inn == f32::INFINITY {
+        f32::INFINITY
+    } else if out == f32::NEG_INFINITY || inn == f32::NEG_INFINITY {
+        f32::NEG_INFINITY
+    } else {
+        slope
+    }
+}
+
 /// An animation curve.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Curve<const N: usize> {
@@ -37,6 +126,8 @@ pub struct Curve<const N: usize> {
     pub pre: i32,
     /// `m_PostInfinity`.
     pub post: i32,
+    /// How the clip compiles this curve (set by [`Clip::apply_quality`]).
+    pub compiled: Compiled,
 }
 
 impl<const N: usize> Curve<N> {
@@ -88,99 +179,142 @@ impl<const N: usize> Curve<N> {
         })
     }
 
-    /// Whether any segment has a weighted tangent.
+    /// Unity's `IsWeightedCurve`: two or more keys and any key with a `weightedMode`.
     pub fn is_weighted(&self) -> bool {
-        self.keys
-            .windows(2)
-            .any(|w| w[0].weighted & 2 != 0 || w[1].weighted & 1 != 0)
+        self.keys.len() >= 2 && self.keys.iter().any(|k| k.weighted != 0)
     }
 
-    /// What the editor compiles a curve with weighted tangents to (measured on 2022.3's
-    /// compiled clips, `RefClipRules` clip-weighted): each weighted segment is sampled at the
-    /// clip's frames strictly between the frames its keys round to (half up) and at any of
-    /// `times` (every curve's key times in the clip) inside it, and the samples are joined by
-    /// straight lines (both tangents the secant). Other segments stay as they are.
-    pub fn bake_weighted(&mut self, rate: f32, times: &[f32]) {
-        if !self.is_weighted() {
-            return;
-        }
-        let frame = |t: f32| (t * rate + 0.5).floor();
-        let secant = |a: &Key<N>, t: f32, v: [f32; N]| -> [f32; N] {
-            std::array::from_fn(|c| (v[c] - a.value[c]) / (t - a.time))
+    /// Unity's `ConvertToHermiteCurve` (editor, `AnimationClip::GenerateMuscleClip`): the
+    /// curve a clip compiles in place of one with weighted keys. Each weighted segment (left
+    /// out-weighted or right in-weighted) is sampled at the frames strictly between the frames
+    /// its keys round to, `trunc(t·rate + 0.5)` (`− 0.99999994` first when negative), and the
+    /// samples are joined by secants; an infinite tangent on either side keeps the step. Keys
+    /// before the first weighted segment are kept as they are, keys after it as well; when no
+    /// segment is weighted the result is empty (the editor then drops the curve).
+    pub fn to_hermite(&self, rate: f32) -> Curve<N> {
+        let frame = |t: f32| {
+            let x = t * rate + 0.5;
+            cvtt(if x >= 0.0 { x } else { x - 0.999_999_94 })
         };
-        let mut out: Vec<Key<N>> = Vec::with_capacity(self.keys.len());
-        let mut linear_in = None;
-        for (i, k) in self.keys.iter().enumerate() {
-            let mut k = Key { weighted: 0, ..*k };
-            if let Some(s) = linear_in.take() {
-                k.in_slope = s;
-            }
-            out.push(k);
-            let Some(next) = self.keys.get(i + 1) else {
-                break;
-            };
-            if self.keys[i].weighted & 2 == 0 && next.weighted & 1 == 0 {
+        let plain = |time, value, in_slope, out_slope| Key {
+            time,
+            value,
+            in_slope,
+            out_slope,
+            weighted: 0,
+            in_weight: [DEFAULT_WEIGHT; N],
+            out_weight: [DEFAULT_WEIGHT; N],
+        };
+        let mut out: Vec<Key<N>> = Vec::new();
+        let mut converted = false;
+        for i in 1..self.keys.len() {
+            let (lhs, rhs) = (&self.keys[i - 1], &self.keys[i]);
+            if lhs.weighted & 2 == 0 && rhs.weighted & 1 == 0 {
+                if converted {
+                    out.push(*rhs);
+                }
                 continue;
             }
-            let start = out.len() - 1;
-            let mut at: Vec<f32> = times
-                .iter()
-                .copied()
-                .filter(|&t| t > k.time && t < next.time)
-                .collect();
-            let (mut f, last) = (frame(k.time) + 1.0, frame(next.time));
-            while f < last {
-                at.push(f / rate);
-                f += 1.0;
+            if !converted {
+                out.extend_from_slice(&self.keys[..i - 1]);
+                out.push(plain(lhs.time, lhs.value, lhs.in_slope, [0.0; N]));
+                converted = true;
             }
-            at.sort_by(f32::total_cmp);
-            at.dedup();
-            for t in at {
-                out.push(Key {
-                    time: t,
-                    value: self.eval(t),
-                    weighted: 0,
-                    ..*next
+            let next = |out: &mut Vec<Key<N>>, t: f32, v: [f32; N], out_slope| {
+                let prev = out.last_mut().expect("left key pushed");
+                let slope: [f32; N] = std::array::from_fn(|c| {
+                    stepped(lhs, rhs, c, (prev.value[c] - v[c]) / (prev.time - t))
                 });
+                prev.out_slope = slope;
+                out.push(plain(t, v, slope, out_slope));
+            };
+            let (f0, f1) = (frame(lhs.time), frame(rhs.time));
+            for f in f0.saturating_add(1)..f1 {
+                let t = f as f32 / rate;
+                next(&mut out, t, self.eval(t), [0.0; N]);
             }
-            let n = out.len();
-            for j in start..n {
-                let (t, v) = match out.get(j + 1) {
-                    Some(b) => (b.time, b.value),
-                    None => (next.time, next.value),
-                };
-                let s = secant(&out[j], t, v);
-                out[j].out_slope = s;
-                match out.get_mut(j + 1) {
-                    Some(b) => b.in_slope = s,
-                    None => linear_in = Some(s),
-                }
-            }
+            next(&mut out, rhs.time, rhs.value, rhs.out_slope);
         }
-        self.keys = out;
+        Curve {
+            keys: out,
+            pre: 2,
+            post: 2,
+            compiled: Compiled::Streamed,
+        }
     }
 
-    /// Value at `t` as Unity plays a clip compiled to dense curves (`m_UseHighQualityCurve: 0`):
-    /// the curve is sampled at `rate` on a grid starting at its first key, and played back by
-    /// linear interpolation between samples. Measured against Unity 2022.3 (`RefClipRules`):
-    /// the sample index truncates toward zero, so within one step before the first key the
-    /// first two samples extrapolate, and earlier times give the first sample.
-    pub fn eval_dense(&self, t: f32, rate: f32) -> [f32; N] {
-        let (Some(first), Some(last)) = (self.keys.first(), self.keys.last()) else {
-            return [0.0; N];
+    /// Value at `t` with `t` clamped to the keys (`AnimationCurve::EvaluateClamp`).
+    fn eval_clamp(&self, t: f32) -> [f32; N] {
+        match (self.keys.first(), self.keys.last()) {
+            (Some(a), Some(b)) => self.eval(t.min(b.time).max(a.time)),
+            _ => [0.0; N],
+        }
+    }
+
+    /// Unity's `GetRange`: the first and last key times.
+    fn range(&self) -> Option<(f32, f32)> {
+        Some((self.keys.first()?.time, self.keys.last()?.time))
+    }
+
+    /// How the editor's `BuildMuscleClip` stores the curve (`m_UseHighQualityCurve` = `hq`):
+    /// constant when every key is within 1e-6 of the first key's value and its slopes are
+    /// within 1e-6 of zero (Euclidean for vectors; a quaternion may also match the first key
+    /// negated); dense in a low-quality clip when every slope is finite, keys are at least a
+    /// frame less 2 ms apart, and the frames fit in no more room than the keys would;
+    /// streamed otherwise. `None`: no keys, or a key time not finite (the curve is dropped).
+    pub fn classify(&self, hq: bool, rate: f32) -> Option<Compiled> {
+        let (first, last) = self.range()?;
+        if !first.is_finite() || !last.is_finite() {
+            return None;
+        }
+        let k0 = &self.keys[0];
+        let eps = 1e-6_f32;
+        let near = |d: [f32; N]| {
+            if N == 1 {
+                eps >= d[0].abs()
+            } else {
+                eps * eps
+                    >= d.iter()
+                        .fold(None, |s: Option<f32>, x| {
+                            Some(s.map_or(x * x, |s| s + x * x))
+                        })
+                        .unwrap_or(0.0)
+            }
         };
-        let fr = (t - first.time) * rate;
-        if fr <= -1.0 || rate <= 0.0 {
-            return first.value;
+        let constant = self.keys.iter().all(|k| {
+            let same = near(std::array::from_fn(|c| k.value[c] - k0.value[c]))
+                || (N == 4 && near(std::array::from_fn(|c| k.value[c] + k0.value[c])));
+            same && near(k.in_slope) && near(k.out_slope)
+        });
+        if constant {
+            return Some(Compiled::Constant);
         }
-        if t >= last.time {
-            return self.eval(last.time);
-        }
-        let i = fr as i32 as f32;
-        let w = fr - i;
-        let a = self.eval(first.time + i / rate);
-        let b = self.eval(first.time + (i + 1.0) / rate);
-        std::array::from_fn(|c| a[c] + (b[c] - a[c]) * w)
+        let step = 1.0 / rate;
+        // Bytes per sample against bytes per streamed key (a key holds time, index and four
+        // coefficients per component).
+        let (sample, key) = match N {
+            1 => (4.0, 28),
+            3 => (12.0, 60),
+            _ => (16.0, 76),
+        };
+        let finite = |k: &Key<N>| k.in_slope.iter().chain(&k.out_slope).all(|x| x.is_finite());
+        let dense = !hq
+            && finite(k0)
+            // As `comiss`/`ja`: a NaN comparison does not reject.
+            && ((last - first) / step * sample).partial_cmp(&((self.keys.len() * key) as f32))
+                != Some(std::cmp::Ordering::Greater)
+            && self
+                .keys
+                .windows(2)
+                .all(|w| {
+                    let gap = (w[1].time - w[0].time).abs() - step;
+                    finite(&w[1]) && (-0.002f32).partial_cmp(&gap) != Some(std::cmp::Ordering::Greater)
+                });
+        Some(if dense {
+            Compiled::Dense
+        } else {
+            Compiled::Streamed
+        })
     }
 
     /// Time of the last key.
@@ -362,9 +496,10 @@ pub struct Clip {
     pub looping: bool,
     /// Root transform settings (`m_AnimationClipSettings`): how Mecanim bakes root motion.
     pub root: RootMotion,
-    /// `m_SampleRate` when the clip compiles to dense curves (`m_UseHighQualityCurve: 0`);
-    /// `None` for Hermite (streamed) curves.
-    pub dense_rate: Option<f32>,
+    /// Animation event times (`m_Events`); they count toward the clip's compiled range.
+    pub events: Vec<f32>,
+    /// The dense-curve grid, when any curve compiles dense ([`Clip::apply_quality`]).
+    pub dense: Option<Dense>,
 }
 
 /// A clip's root transform settings, as Mecanim's `ClipMuscleConstant` carries them (the
@@ -445,6 +580,10 @@ impl Clip {
         for e in list("m_ScaleCurves") {
             c.scales.push((path(e), curve::<3>(e)?));
         }
+        c.events = list("m_Events")
+            .iter()
+            .filter_map(|e| e.get("time").and_then(Value::as_f32))
+            .collect();
         for e in list("m_PPtrCurves") {
             let mut keys = Vec::new();
             for k in e.get("curve").and_then(Value::as_array).unwrap_or(&[]) {
@@ -539,7 +678,12 @@ impl Clip {
         };
     }
 
-    /// Reads `m_UseHighQualityCurve` and `m_SampleRate` from a YAML clip body.
+    /// Compiles the curves as the editor's `AnimationClip::GenerateMuscleClip` does, from a
+    /// YAML clip body's `m_UseHighQualityCurve` and `m_SampleRate`: curves with weighted keys
+    /// become [`Curve::to_hermite`], then each curve is stored constant, dense or streamed on
+    /// its own (`Curve::classify`; dropped when it has no keys left). Dense curves share one
+    /// grid over the clip's range: every curve's keys, PPtr keys to a frame past the last, and
+    /// event times (`AnimationClip::GetRange`; 0…1 when there are none).
     pub fn apply_quality(&mut self, body: &crate::yaml::Node) {
         let hq = body
             .get("m_UseHighQualityCurve")
@@ -549,66 +693,93 @@ impl Clip {
             .get("m_SampleRate")
             .and_then(|n| n.as_str()?.trim().parse::<f32>().ok())
             .unwrap_or(60.0);
-        // The editor bakes weighted tangents (see [`Curve::bake_weighted`]), and a clip with
-        // any keeps every curve streamed, low quality or not (RefClipRules clip-weighted).
-        let times = self.key_times();
-        let mut weighted = false;
-        for c in self.floats.iter_mut().map(|x| &mut x.1) {
-            weighted |= c.is_weighted();
-            c.bake_weighted(rate, &times);
+        let (begin, end) = self.compiled_range(rate);
+        fn compile<K, const N: usize>(list: &mut Vec<(K, Curve<N>)>, hq: bool, rate: f32) -> bool {
+            let mut dense = false;
+            list.retain_mut(|(_, c)| {
+                if c.is_weighted() {
+                    *c = c.to_hermite(rate);
+                }
+                let Some(kind) = c.classify(hq, rate) else {
+                    return false;
+                };
+                c.compiled = kind;
+                dense |= kind == Compiled::Dense;
+                true
+            });
+            dense
         }
-        for c in self
-            .positions
-            .iter_mut()
-            .chain(&mut self.eulers)
-            .chain(&mut self.scales)
-        {
-            weighted |= c.1.is_weighted();
-            c.1.bake_weighted(rate, &times);
-        }
-        for c in &mut self.rotations {
-            weighted |= c.1.is_weighted();
-            c.1.bake_weighted(rate, &times);
-        }
-        self.dense_rate = (!hq && !weighted).then_some(rate);
+        let mut dense = compile(&mut self.floats, hq, rate);
+        dense |= compile(&mut self.positions, hq, rate);
+        dense |= compile(&mut self.rotations, hq, rate);
+        dense |= compile(&mut self.eulers, hq, rate);
+        dense |= compile(&mut self.scales, hq, rate);
+        self.dense = dense.then(|| Dense::new(begin, end, rate));
     }
 
-    /// Every key time of the clip's curves, sorted and deduplicated.
-    fn key_times(&self) -> Vec<f32> {
-        fn of<const N: usize>(c: &Curve<N>) -> impl Iterator<Item = f32> + '_ {
-            c.keys.iter().map(|k| k.time)
+    /// `AnimationClip::GetRange`: the earliest and latest key of any curve, PPtr curves to
+    /// `1/rate + last`, and event times; (0, 1) when there is nothing.
+    fn compiled_range(&self, rate: f32) -> (f32, f32) {
+        let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+        let mut add = |r: Option<(f32, f32)>| {
+            if let Some((a, b)) = r {
+                lo = lo.min(a);
+                hi = hi.max(b);
+            }
+        };
+        self.rotations.iter().for_each(|c| add(c.1.range()));
+        self.positions.iter().for_each(|c| add(c.1.range()));
+        self.scales.iter().for_each(|c| add(c.1.range()));
+        self.eulers.iter().for_each(|c| add(c.1.range()));
+        self.floats.iter().for_each(|c| add(c.1.range()));
+        for (_, keys) in &self.pptrs {
+            if let (Some(a), Some(b)) = (keys.first(), keys.last()) {
+                add(Some((a.time(), 1.0 / rate + b.time())));
+            }
         }
-        let mut t: Vec<f32> = (self.floats.iter().flat_map(|c| of(&c.1)))
-            .chain(self.positions.iter().flat_map(|c| of(&c.1)))
-            .chain(self.eulers.iter().flat_map(|c| of(&c.1)))
-            .chain(self.scales.iter().flat_map(|c| of(&c.1)))
-            .chain(self.rotations.iter().flat_map(|c| of(&c.1)))
-            .collect();
-        t.sort_by(f32::total_cmp);
-        t.dedup();
-        t
+        if let (Some(&a), Some(&b)) = (self.events.first(), self.events.last()) {
+            if a.is_finite() {
+                lo = lo.min(a);
+            }
+            if b.is_finite() {
+                hi = hi.max(b);
+            }
+        }
+        if lo == f32::INFINITY && hi == f32::NEG_INFINITY {
+            (0.0, 1.0)
+        } else {
+            (lo, hi)
+        }
     }
 
     /// Value of one of this clip's curves at clip-local time `t`, as Unity's runtime plays it.
     pub fn eval<const N: usize>(&self, curve: &Curve<N>, t: f32) -> [f32; N] {
-        match self.dense_rate {
-            Some(rate) => curve.eval_dense(t, rate),
-            None => curve.eval(t),
+        match (curve.compiled, self.dense) {
+            (Compiled::Constant, _) => curve.keys.first().map_or([0.0; N], |k| k.value),
+            (Compiled::Dense, Some(d)) => d.eval(curve, t),
+            _ => curve.eval_clamp(t),
         }
     }
 
-    /// Clip-local time for playback time `t` (looping or clamped to the clip's range).
+    /// Clip-local time for playback time `t`, as an `AnimationClipPlayable` maps it: the
+    /// normalized time `t / length` in double precision rounded up to a float
+    /// (`ToFloatRoundUp`), wrapped (`modff`) when looping or clamped to 0…1, then
+    /// `n·(stop − start) + start` (`mecanim::ComputeClipTime`).
     pub fn local_time(&self, t: f32) -> f32 {
         let (a, b) = self.range;
         let len = b - a;
-        if len <= 0.0 {
-            return a;
-        }
-        if self.looping {
-            a + t.rem_euclid(len)
+        let n = if len == 0.0 {
+            0.0
         } else {
-            a + t.clamp(0.0, len)
-        }
+            to_float_round_up(f64::from(t) / f64::from(len))
+        };
+        let n = if self.looping {
+            let f = n - n.trunc();
+            if n < 0.0 { f + 1.0 } else { f }
+        } else {
+            1f32.min(0f32.max(n))
+        };
+        n * (b - a) + a
     }
 
     /// Fills in the GUIDs of object-reference keys.
@@ -653,6 +824,7 @@ fn curve<const N: usize>(e: &Value) -> Result<Curve<N>, String> {
         keys: Vec::new(),
         pre: c.get("m_PreInfinity").and_then(Value::as_i64).unwrap_or(2) as i32,
         post: c.get("m_PostInfinity").and_then(Value::as_i64).unwrap_or(2) as i32,
+        compiled: Compiled::Streamed,
     };
     for k in c.get("m_Curve").and_then(Value::as_array).unwrap_or(&[]) {
         let get = |n: &str| k.get(n).and_then(components::<N>);
@@ -705,6 +877,7 @@ mod tests {
             .to_vec(),
             pre: 2,
             post: 2,
+            ..Default::default()
         };
         for (t, unity) in [
             (0.0, 0.06651093),
@@ -714,13 +887,9 @@ mod tests {
             (0.5625, 0.8792652),
             (0.75, 0.413_190_28),
         ] {
-            let v = c.eval_dense(t, 30.0)[0];
+            let v = Dense::new(0.35, 0.75, 30.0).eval(&c, t)[0];
             assert_eq!(v, unity, "t={t}");
         }
-        let s = crate::yaml::parse_mapping("m_SampleRate: 24\nm_UseHighQualityCurve: 0\n").unwrap();
-        let mut clip = Clip::default();
-        clip.apply_quality(&s);
-        assert_eq!(clip.dense_rate, Some(24.0));
     }
 
     #[test]
@@ -744,6 +913,7 @@ mod tests {
             keys: vec![key(0.0, 0.0, 1.0), key(1.0, 1.0, 1.0)],
             pre: 2,
             post: 2,
+            ..Default::default()
         };
         // Slope 1 between (0,0) and (1,1) is a straight line.
         assert!((c.eval(0.25)[0] - 0.25).abs() < 1e-6);
@@ -757,6 +927,7 @@ mod tests {
             keys: vec![key(0.0, 0.0, f32::INFINITY), key(1.0, 1.0, f32::INFINITY)],
             pre: 2,
             post: 2,
+            ..Default::default()
         };
         assert_eq!(c.eval(0.99), [0.0]);
         assert_eq!(c.eval(1.0), [1.0]); // A −∞ slope jumps to the next key's value at once.
@@ -764,6 +935,7 @@ mod tests {
             keys: vec![key(0.0, 0.0, f32::NEG_INFINITY), key(1.0, 1.0, 0.0)],
             pre: 2,
             post: 2,
+            ..Default::default()
         };
         assert_eq!(c.eval(0.01), [1.0]);
     }
@@ -784,6 +956,7 @@ mod tests {
                 .collect(),
             pre: 2,
             post: 2,
+            ..Default::default()
         }
     }
 
@@ -793,7 +966,7 @@ mod tests {
     /// (the solver's linear case), 3→4 out + in = 2/3 (its quadratic case).
     #[test]
     fn weighted_keys_match_unity() {
-        let mut c = weighted_curve(&[
+        let c = weighted_curve(&[
             [
                 0.013_333_334,
                 0.3643961,
@@ -867,7 +1040,7 @@ mod tests {
                 "t={t}: {v} vs editor {editor}"
             );
         }
-        c.bake_weighted(30.0, &[]);
+        let c = c.to_hermite(30.0);
         for (t, _, runtime) in samples {
             let v = c.eval(t)[0];
             assert!(
@@ -881,7 +1054,7 @@ mod tests {
     /// (a key on frame 22.5 takes frame 23's place, frame 22 stays).
     #[test]
     fn weighted_bake_frames() {
-        let mut c = weighted_curve(&[
+        let c = weighted_curve(&[
             [
                 0.566_666_7,
                 0.366_994_02,
@@ -910,11 +1083,10 @@ mod tests {
                 3.0,
             ],
         ]);
-        // Another curve's key at frame 18.3 is sampled too.
-        c.bake_weighted(30.0, &[0.61]);
+        let c = c.to_hermite(30.0);
         let frames: Vec<f32> = c.keys.iter().map(|k| k.time * 30.0).collect();
         let want = [
-            17.0, 18.0, 18.3, 19.0, 20.0, 21.0, 22.0, 22.5, 24.0, 25.0, 26.0, 27.0, 28.0,
+            17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 22.5, 24.0, 25.0, 26.0, 27.0, 28.0,
         ];
         assert_eq!(frames.len(), want.len(), "{frames:?}");
         for (f, w) in frames.iter().zip(want) {
