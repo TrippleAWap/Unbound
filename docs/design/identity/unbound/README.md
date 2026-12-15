@@ -8,7 +8,7 @@ Everything here except this README and `check.html` is written by `build.py` (`p
 
 | File | Use |
 | --- | --- |
-| `mark.svg` | Canonical mark, `currentColor`, 48-unit grid. Use this in the app (egui draws it in the accent). |
+| `mark.svg` | Canonical mark, `currentColor`, 48-unit grid. Use this in the app: the title bar draws it in the text colour (white in the dark theme, like the icon), not the accent. |
 | `mark-accent.svg`, `mark-white.svg`, `mark-dark.svg` | One-colour forms: accent, reversed (on dark), and dark (on light). |
 | `app-icon.svg` | App-icon master, 1024 px: dark tile with a white mark. Used for 32 px and up. |
 | `app-icon-small.svg` | Small master for 16–24 px: bigger mark, links 3 units further apart, stroke 4.4. |
@@ -34,8 +34,8 @@ On the 48-unit grid, stroke 4, no fill:
 
 | Role | Value |
 | --- | --- |
-| Accent (mark in the app, dark theme) | `#4c8dff` |
-| Accent (light theme) | `#2f6fe0` |
+| Mark in the app | text colour: `#e6e8eb` dark theme, dark text in the light theme |
+| Accent (UI only, not the mark) | `#4c8dff` dark, `#2f6fe0` light |
 | Tile | `#1a1d22` |
 | Tile edge | `#3a3f49` |
 | Mark on the tile | `#ffffff` |
