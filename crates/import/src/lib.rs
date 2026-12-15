@@ -4,6 +4,7 @@
 
 pub mod avatar;
 pub mod clip;
+pub mod humanoid;
 pub mod project;
 pub mod texture;
 pub mod to_value;

@@ -79,6 +79,8 @@ pub struct Avatar {
     pub meshes: BTreeMap<String, Mesh>,
     /// Materials by GUID.
     pub materials: BTreeMap<String, MaterialAsset>,
+    /// GUID of the Avatar asset on the root Animator (humanoid definition).
+    pub animator_avatar: Option<String>,
     /// Problems that did not stop the import.
     pub warnings: Vec<String>,
 }
@@ -239,6 +241,18 @@ pub fn load(project: &mut Project, prefab_path: &str) -> Result<Avatar, String> 
             blend_shape_weights: smr.blend_shape_weights.clone(),
             component_id: o.file_id,
         });
+    }
+
+    // The Animator's Avatar (humanoid definition).
+    for o in objects.iter().filter(|o| o.class_id == 95 && !o.stripped) {
+        let ptr = o
+            .value
+            .as_ref()
+            .and_then(|v| v.get("m_Avatar"))
+            .and_then(|p| PPtr::from_value(p).ok());
+        if let Some(p) = ptr.filter(|p| !p.is_null()) {
+            av.animator_avatar = guid_of(project, &p);
+        }
     }
 
     // Meshes and materials.
