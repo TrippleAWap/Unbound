@@ -446,7 +446,7 @@ fn humanoid_inputs(rig: &Rig, s: &Sample) -> (Vec<[f32; 3]>, Option<[f32; 3]>, O
 fn sample_curves(b: &Bindings, clip: &Clip, t: f32, out: &mut Sample) -> ApplyReport {
     let mut rep = ApplyReport::default();
     for (bind, curve) in &clip.floats {
-        let v = curve.eval(t)[0];
+        let v = clip.eval(curve, t)[0];
         if bind.class_id == 95 {
             let a = bind.attribute.as_str();
             let comp = |s: &str| match s {
@@ -464,7 +464,7 @@ fn sample_curves(b: &Bindings, clip: &Clip, t: f32, out: &mut Sample) -> ApplyRe
                 // XZ was at the clip start when XZ is baked into the pose "based upon center
                 // of mass"; matches Unity's AnimationMode sampling.
                 let v = if clip.xz_from_start && c != 1 {
-                    v - curve.eval(clip.range.0)[0]
+                    v - clip.eval(curve, clip.range.0)[0]
                 } else {
                     v
                 };
@@ -579,24 +579,24 @@ fn sample_curves(b: &Bindings, clip: &Clip, t: f32, out: &mut Sample) -> ApplyRe
     };
     for (path, c) in &clip.positions {
         if let Some(n) = node_of(path) {
-            for (k, v) in c.eval(t).into_iter().enumerate() {
+            for (k, v) in clip.eval(c, t).into_iter().enumerate() {
                 out.floats.insert(Prop::Position(n, k as u8), v);
             }
         }
     }
     for (path, c) in &clip.rotations {
         if let Some(n) = node_of(path) {
-            out.rotations.insert(Some(n), qnorm(c.eval(t)));
+            out.rotations.insert(Some(n), qnorm(clip.eval(c, t)));
         }
     }
     for (path, c) in &clip.eulers {
         if let Some(n) = node_of(path) {
-            out.rotations.insert(Some(n), euler_deg(c.eval(t)));
+            out.rotations.insert(Some(n), euler_deg(clip.eval(c, t)));
         }
     }
     for (path, c) in &clip.scales {
         if let Some(n) = node_of(path) {
-            for (k, v) in c.eval(t).into_iter().enumerate() {
+            for (k, v) in clip.eval(c, t).into_iter().enumerate() {
                 out.floats.insert(Prop::Scale(n, k as u8), v);
             }
         }

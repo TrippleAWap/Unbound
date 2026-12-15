@@ -74,6 +74,29 @@ impl<const N: usize> Curve<N> {
         })
     }
 
+    /// Value at `t` as Unity plays a clip compiled to dense curves (`m_UseHighQualityCurve: 0`):
+    /// the curve is sampled at `rate` on a grid starting at its first key, and played back by
+    /// linear interpolation between samples. Measured against Unity 2022.3 (`RefClipRules`):
+    /// the sample index truncates toward zero, so within one step before the first key the
+    /// first two samples extrapolate, and earlier times give the first sample.
+    pub fn eval_dense(&self, t: f32, rate: f32) -> [f32; N] {
+        let (Some(first), Some(last)) = (self.keys.first(), self.keys.last()) else {
+            return [0.0; N];
+        };
+        let fr = (t - first.time) * rate;
+        if fr <= -1.0 || rate <= 0.0 {
+            return first.value;
+        }
+        if t >= last.time {
+            return self.eval(last.time);
+        }
+        let i = fr as i32 as f32;
+        let w = fr - i;
+        let a = self.eval(first.time + i / rate);
+        let b = self.eval(first.time + (i + 1.0) / rate);
+        std::array::from_fn(|c| a[c] + (b[c] - a[c]) * w)
+    }
+
     /// Time of the last key.
     pub fn end(&self) -> f32 {
         self.keys.last().map_or(0.0, |k| k.time)
@@ -150,6 +173,9 @@ pub struct Clip {
     /// Root height baked into the pose "based upon feet": `m_LoopBlendPositionY` and
     /// `m_HeightFromFeet` set, `m_KeepOriginalPositionY` clear.
     pub y_from_feet: bool,
+    /// `m_SampleRate` when the clip compiles to dense curves (`m_UseHighQualityCurve: 0`);
+    /// `None` for Hermite (streamed) curves.
+    pub dense_rate: Option<f32>,
 }
 
 impl Clip {
@@ -241,12 +267,11 @@ impl Clip {
         let mut c = Clip::from_value(v)?;
         c.resolve(project);
         let docs = project.documents(guid)?.unwrap_or_default();
-        if let Some(s) = docs
-            .iter()
-            .find(|d| d.class_id == 74)
-            .and_then(|d| d.body.get("m_AnimationClipSettings"))
-        {
-            c.apply_settings(s);
+        if let Some(body) = docs.iter().find(|d| d.class_id == 74).map(|d| &d.body) {
+            if let Some(s) = body.get("m_AnimationClipSettings") {
+                c.apply_settings(s);
+            }
+            c.apply_quality(body);
         }
         Ok(c)
     }
@@ -270,6 +295,27 @@ impl Clip {
         self.y_from_feet = flag("m_LoopBlendPositionY")
             && flag("m_HeightFromFeet")
             && !flag("m_KeepOriginalPositionY");
+    }
+
+    /// Reads `m_UseHighQualityCurve` and `m_SampleRate` from a YAML clip body.
+    pub fn apply_quality(&mut self, body: &crate::yaml::Node) {
+        let hq = body
+            .get("m_UseHighQualityCurve")
+            .and_then(crate::yaml::Node::as_i64)
+            .is_none_or(|x| x != 0);
+        let rate = body
+            .get("m_SampleRate")
+            .and_then(|n| n.as_str()?.trim().parse::<f32>().ok())
+            .unwrap_or(60.0);
+        self.dense_rate = (!hq).then_some(rate);
+    }
+
+    /// Value of one of this clip's curves at clip-local time `t`, as Unity's runtime plays it.
+    pub fn eval<const N: usize>(&self, curve: &Curve<N>, t: f32) -> [f32; N] {
+        match self.dense_rate {
+            Some(rate) => curve.eval_dense(t, rate),
+            None => curve.eval(t),
+        }
     }
 
     /// Clip-local time for playback time `t` (looping or clamped to the clip's range).
@@ -356,6 +402,40 @@ mod tests {
             in_slope: [slope],
             out_slope: [slope],
         }
+    }
+
+    /// Runtime values Unity 2022.3 played for a `m_UseHighQualityCurve: 0` clip at 30 fps
+    /// (`RefClipRules`, case "late start"): before, just before, and inside the keys.
+    #[test]
+    fn dense_curves_match_unity() {
+        let c = Curve {
+            keys: [
+                (0.35, 0.06651093),
+                (0.45, 0.11041709),
+                (0.55, 0.870_471_95),
+                (0.65, 0.9923452),
+                (0.75, 0.413_190_28),
+            ]
+            .map(|(t, v)| key(t, v, -1.1))
+            .to_vec(),
+            pre: 2,
+            post: 2,
+        };
+        for (t, unity) in [
+            (0.0, 0.06651093),
+            (0.31875, 0.06347818),
+            (0.33, 0.06456997),
+            (0.375, 0.06893714),
+            (0.5625, 0.8792652),
+            (0.75, 0.413_190_28),
+        ] {
+            let v = c.eval_dense(t, 30.0)[0];
+            assert!((v - unity).abs() < 2e-6, "t={t}: {v} vs Unity {unity}");
+        }
+        let s = crate::yaml::parse_mapping("m_SampleRate: 24\nm_UseHighQualityCurve: 0\n").unwrap();
+        let mut clip = Clip::default();
+        clip.apply_quality(&s);
+        assert_eq!(clip.dense_rate, Some(24.0));
     }
 
     #[test]
