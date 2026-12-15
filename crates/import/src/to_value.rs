@@ -40,7 +40,33 @@ impl Ctx<'_> {
 
 /// Converts a document body to a value of `tree`'s root type.
 pub fn value_from_yaml(tree: &TypeTree, body: &Node, ctx: &mut Ctx<'_>) -> Value {
-    node(tree, 0, body, "", ctx)
+    node(
+        tree,
+        0,
+        body,
+        &Path {
+            parent: None,
+            name: "",
+        },
+        ctx,
+    )
+}
+
+/// A field's path for warnings (`.Mesh.m_SubMeshes.Array`), built only when one is written:
+/// most values convert without a warning, and formatting a path per array element dominated
+/// the conversion of large meshes.
+struct Path<'a> {
+    parent: Option<&'a Path<'a>>,
+    name: &'a str,
+}
+
+impl std::fmt::Display for Path<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.parent {
+            Some(p) => write!(f, "{p}.{}", self.name),
+            None => f.write_str(self.name),
+        }
+    }
 }
 
 fn elem_size(type_name: &str) -> Option<usize> {
@@ -107,10 +133,13 @@ fn scalar_text(yaml: &Node) -> Option<&str> {
     }
 }
 
-fn node(tree: &TypeTree, i: usize, yaml: &Node, path: &str, ctx: &mut Ctx<'_>) -> Value {
+fn node(tree: &TypeTree, i: usize, yaml: &Node, path: &Path<'_>, ctx: &mut Ctx<'_>) -> Value {
     let nodes = tree.nodes();
     let n = &nodes[i];
-    let path = format!("{path}.{}", n.name);
+    let path = Path {
+        parent: Some(path),
+        name: &n.name,
+    };
     let first_child = tree.children(i).next();
     let ty = n.type_name.as_str();
     let bad = |ctx: &mut Ctx<'_>, what: &str| {
@@ -172,7 +201,7 @@ fn node(tree: &TypeTree, i: usize, yaml: &Node, path: &str, ctx: &mut Ctx<'_>) -
     }
 }
 
-fn object(tree: &TypeTree, i: usize, yaml: &Node, path: &str, ctx: &mut Ctx<'_>) -> Value {
+fn object(tree: &TypeTree, i: usize, yaml: &Node, path: &Path<'_>, ctx: &mut Ctx<'_>) -> Value {
     let nodes = tree.nodes();
     let children: Vec<usize> = tree.children(i).collect();
     let fields = match yaml {
@@ -214,7 +243,7 @@ fn object(tree: &TypeTree, i: usize, yaml: &Node, path: &str, ctx: &mut Ctx<'_>)
     })
 }
 
-fn pptr(tree: &TypeTree, i: usize, yaml: &Node, path: &str, ctx: &mut Ctx<'_>) -> Value {
+fn pptr(tree: &TypeTree, i: usize, yaml: &Node, path: &Path<'_>, ctx: &mut Ctx<'_>) -> Value {
     let path_id = yaml.get("fileID").and_then(Node::as_i64);
     let Some(path_id) = path_id else {
         ctx.warn(format!("{path}: expected a {{fileID}} reference"));
@@ -233,7 +262,7 @@ fn pptr(tree: &TypeTree, i: usize, yaml: &Node, path: &str, ctx: &mut Ctx<'_>) -
     })
 }
 
-fn array(tree: &TypeTree, array: usize, yaml: &Node, path: &str, ctx: &mut Ctx<'_>) -> Value {
+fn array(tree: &TypeTree, array: usize, yaml: &Node, path: &Path<'_>, ctx: &mut Ctx<'_>) -> Value {
     let Some(elem) = tree.children(array).nth(1) else {
         ctx.warn(format!("{path}: Array without data node"));
         return Value::Array(Vec::new());
@@ -294,7 +323,7 @@ fn array(tree: &TypeTree, array: usize, yaml: &Node, path: &str, ctx: &mut Ctx<'
     }
 }
 
-fn map(tree: &TypeTree, i: usize, yaml: &Node, path: &str, ctx: &mut Ctx<'_>) -> Value {
+fn map(tree: &TypeTree, i: usize, yaml: &Node, path: &Path<'_>, ctx: &mut Ctx<'_>) -> Value {
     let Some(array) = tree.children(i).next() else {
         return Value::Map(Vec::new());
     };
