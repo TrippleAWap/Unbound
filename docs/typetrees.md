@@ -45,7 +45,7 @@ Regenerate:
 
 ```powershell
 dotnet run -c Release --project tools/typetree-gen -- --dump <InfoJson> --out crates/builder/data/typetrees-2022.3.22f1.json `
-  --classes 1,4,21,23,33,43,95,114,115,142 --dll <VRCSDK3A.dll> --dll <VRCSDKBase.dll> --dll <VRCCore-Editor.dll> `
+  --classes 1,4,21,23,28,33,43,48,74,82,90,91,95,108,114,115,137,142,198,199,206,319,1001,1101,1102,1107,1109,1660057539 --dll <VRCSDK3A.dll> --dll <VRCSDKBase.dll> --dll <VRCCore-Editor.dll> `
   --dll <VRC.Dynamics.dll> --script VRC.SDK3.Avatars.Components.VRCAvatarDescriptor --script VRC.Core.PipelineManager `
   --script VRC.SDK3.VRCTestMarker
 ```
