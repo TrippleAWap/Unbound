@@ -72,6 +72,11 @@ pub fn default_value(tree: &TypeTree) -> Value {
     default_node(tree, 0)
 }
 
+/// [`default_value`] of the subtree rooted at node `i`.
+pub fn default_value_at(tree: &TypeTree, i: usize) -> Value {
+    default_node(tree, i)
+}
+
 fn default_node(tree: &TypeTree, i: usize) -> Value {
     let nodes = tree.nodes();
     let node = &nodes[i];
