@@ -24,3 +24,4 @@ gpu-tests = []
 
 [dev-dependencies]
 log = "0.4"
+png = "0.18"

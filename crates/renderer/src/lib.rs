@@ -7,3 +7,12 @@ pub mod shaders;
 
 #[cfg(windows)]
 pub mod gpu;
+
+#[cfg(windows)]
+pub mod assets;
+pub mod math;
+pub mod pose;
+#[cfg(windows)]
+pub mod scene;
+#[cfg(windows)]
+pub mod uniforms;

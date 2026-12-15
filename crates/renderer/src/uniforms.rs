@@ -1,0 +1,370 @@
+//! Fills constant buffers by variable name, the way Unity binds material properties and
+//! built-in shader variables.
+
+use std::collections::HashMap;
+
+use import::avatar::MaterialAsset;
+use shader_compiler::dxbc::{ConstantBuffer, Variable};
+use shaderlab::{PropertyKind, Shader};
+
+use crate::math::{self, Mat4};
+
+/// A value for a shader variable.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Val {
+    /// Scalars or vectors (arrays: elements back to back, `columns` floats each).
+    V(Vec<f32>),
+    /// A matrix, `m[row][col]`.
+    M(Mat4),
+}
+
+const CLASS_MATRIX_ROWS: u16 = 2;
+const CLASS_MATRIX_COLUMNS: u16 = 3;
+const BASE_FLOAT: u16 = 3;
+const BASE_INT: u16 = 2;
+const BASE_UINT: u16 = 19;
+const BASE_BOOL: u16 = 1;
+
+/// Builds a constant buffer's bytes: each variable `look` knows is written, the rest stay 0.
+pub fn fill(cb: &ConstantBuffer, look: &dyn Fn(&str) -> Option<Val>) -> Vec<u8> {
+    let size = (cb.size as usize).div_ceil(16) * 16;
+    let mut out = vec![0u8; size.max(16)];
+    for v in &cb.variables {
+        if let Some(val) = look(&v.name) {
+            write(&mut out, v, &val);
+        }
+    }
+    out
+}
+
+fn put(out: &mut [u8], at: usize, bytes: [u8; 4]) {
+    if let Some(d) = out.get_mut(at..at + 4) {
+        d.copy_from_slice(&bytes);
+    }
+}
+
+fn write(out: &mut [u8], v: &Variable, val: &Val) {
+    let base = v.offset as usize;
+    let end = base + v.size as usize;
+    let t = &v.ty;
+    match (t.class, val) {
+        (CLASS_MATRIX_COLUMNS | CLASS_MATRIX_ROWS, Val::M(m)) => {
+            for (r, row) in m.iter().enumerate().take(usize::from(t.rows.min(4))) {
+                for (c, x) in row.iter().enumerate().take(usize::from(t.columns.min(4))) {
+                    let at = if t.class == CLASS_MATRIX_COLUMNS {
+                        base + c * 16 + r * 4
+                    } else {
+                        base + r * 16 + c * 4
+                    };
+                    if at + 4 <= end {
+                        put(out, at, x.to_le_bytes());
+                    }
+                }
+            }
+        }
+        (0 | 1, Val::V(f)) => {
+            let cols = usize::from(t.columns.max(1));
+            let elems = usize::from(t.elements.max(1));
+            for e in 0..elems {
+                for c in 0..cols {
+                    let Some(&x) = f.get(e * cols + c) else {
+                        return;
+                    };
+                    let at = base + e * 16 + c * 4;
+                    if at + 4 > end {
+                        return;
+                    }
+                    let bytes = match t.base {
+                        BASE_FLOAT => x.to_le_bytes(),
+                        BASE_INT => (x as i32).to_le_bytes(),
+                        BASE_UINT => (x as u32).to_le_bytes(),
+                        BASE_BOOL => u32::from(x != 0.0).to_le_bytes(),
+                        _ => x.to_le_bytes(),
+                    };
+                    put(out, at, bytes);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// sRGB → linear for one channel.
+pub fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// A material's property values as the shader sees them (linear project).
+#[derive(Debug, Clone, Default)]
+pub struct MaterialValues {
+    /// By variable name: floats, colors (linearized), vectors, `_ST`, `_TexelSize`, `_HDR`.
+    pub values: HashMap<String, Vec<f32>>,
+}
+
+impl MaterialValues {
+    /// Material values over shader defaults. `texture_size` gives the size of a texture
+    /// property's bound texture (for `_TexelSize`).
+    pub fn new(
+        shader: &Shader,
+        m: &MaterialAsset,
+        texture_size: &dyn Fn(&str) -> Option<(u32, u32)>,
+    ) -> Self {
+        let mat = &m.material;
+        let mut values: HashMap<String, Vec<f32>> = HashMap::new();
+        for (n, f) in &mat.floats {
+            values.insert(n.clone(), vec![*f]);
+        }
+        for (n, i) in &mat.ints {
+            values.insert(n.clone(), vec![*i as f32]);
+        }
+        for (n, c) in &mat.colors {
+            values.insert(n.clone(), c.to_vec());
+        }
+        for p in &shader.properties {
+            match p.kind {
+                PropertyKind::Texture(_) => {
+                    let st = mat
+                        .textures
+                        .iter()
+                        .find(|(n, _)| *n == p.name)
+                        .map_or([1.0, 1.0, 0.0, 0.0], |(_, t)| {
+                            [t.scale[0], t.scale[1], t.offset[0], t.offset[1]]
+                        });
+                    values.insert(format!("{}_ST", p.name), st.to_vec());
+                    let (w, h) = texture_size(&p.name).unwrap_or((4, 4));
+                    let (w, h) = (w as f32, h as f32);
+                    values.insert(
+                        format!("{}_TexelSize", p.name),
+                        vec![1.0 / w, 1.0 / h, w, h],
+                    );
+                    values.insert(format!("{}_HDR", p.name), vec![1.0, 1.0, 0.0, 0.0]);
+                }
+                PropertyKind::Color => {
+                    let c = values
+                        .entry(p.name.clone())
+                        .or_insert_with(|| p.default.to_vec());
+                    let gamma = p.attributes.iter().any(|a| a.eq_ignore_ascii_case("Gamma"));
+                    if !gamma {
+                        for x in c.iter_mut().take(3) {
+                            *x = srgb_to_linear(*x);
+                        }
+                    }
+                }
+                PropertyKind::Vector => {
+                    values
+                        .entry(p.name.clone())
+                        .or_insert_with(|| p.default.to_vec());
+                }
+                _ => {
+                    values
+                        .entry(p.name.clone())
+                        .or_insert_with(|| vec![p.default[0]]);
+                }
+            }
+        }
+        MaterialValues { values }
+    }
+
+    /// A float property (render state lookups).
+    pub fn float(&self, name: &str) -> Option<f32> {
+        self.values.get(name).and_then(|v| v.first().copied())
+    }
+}
+
+/// Camera placement.
+#[derive(Debug, Clone, Copy)]
+pub struct Camera {
+    /// World position.
+    pub position: [f32; 3],
+    /// World rotation (`[x, y, z, w]`); the camera looks along its +Z.
+    pub rotation: [f32; 4],
+    /// Vertical field of view in degrees.
+    pub fov_y: f32,
+    /// Near plane.
+    pub near: f32,
+    /// Far plane.
+    pub far: f32,
+}
+
+/// One directional light plus flat ambient.
+#[derive(Debug, Clone, Copy)]
+pub struct Lighting {
+    /// Light rotation; it shines along its +Z.
+    pub rotation: [f32; 4],
+    /// Linear color × intensity.
+    pub color: [f32; 3],
+    /// Flat ambient (linear), fed through L0 spherical harmonics.
+    pub ambient: [f32; 3],
+}
+
+impl Default for Lighting {
+    /// Unity's new-scene directional light (rotation (50, −30, 0), warm white, intensity 1)
+    /// and a neutral gray ambient.
+    fn default() -> Self {
+        Lighting {
+            rotation: euler_deg([50.0, -30.0, 0.0]),
+            color: [1.0, 0.9568627, 0.8392157].map(srgb_to_linear),
+            ambient: [0.25, 0.25, 0.27],
+        }
+    }
+}
+
+/// Unity's `Quaternion.Euler` (Z, then X, then Y).
+pub fn euler_deg(e: [f32; 3]) -> [f32; 4] {
+    let [x, y, z] = e.map(|d| d.to_radians() * 0.5);
+    let (sx, cx) = x.sin_cos();
+    let (sy, cy) = y.sin_cos();
+    let (sz, cz) = z.sin_cos();
+    [
+        cy * sx * cz + sy * cx * sz,
+        sy * cx * cz - cy * sx * sz,
+        cy * cx * sz - sy * sx * cz,
+        cy * cx * cz + sy * sx * sz,
+    ]
+}
+
+/// Values every draw in a frame shares.
+pub fn frame_values(
+    cam: &Camera,
+    light: &Lighting,
+    time: f32,
+    width: u32,
+    height: u32,
+) -> HashMap<&'static str, Val> {
+    let (w, h) = (width as f32, height as f32);
+    let cam_to_world = math::trs(cam.position, cam.rotation, [1.0; 3]);
+    let world_to_cam = math::inverse(&cam_to_world);
+    // View space is right-handed: flip Z.
+    let mut view = world_to_cam;
+    for x in &mut view[2] {
+        *x = -*x;
+    }
+    let proj = math::perspective_gl(cam.fov_y, w / h, cam.near, cam.far);
+    let gpu = math::gpu_projection(&proj);
+    let vp = math::mul(&gpu, &view);
+    let forward = math::vector(
+        &math::trs([0.0; 3], light.rotation, [1.0; 3]),
+        [0.0, 0.0, 1.0],
+    );
+    let (n, f) = (cam.near, cam.far);
+    let zx = -1.0 + f / n;
+    let a = light.ambient;
+    let mut m: HashMap<&'static str, Val> = HashMap::new();
+    let v = |x: &[f32]| Val::V(x.to_vec());
+    m.insert("_Time", v(&[time / 20.0, time, time * 2.0, time * 3.0]));
+    m.insert(
+        "_SinTime",
+        v(&[
+            (time / 8.0).sin(),
+            (time / 4.0).sin(),
+            (time / 2.0).sin(),
+            time.sin(),
+        ]),
+    );
+    m.insert(
+        "_CosTime",
+        v(&[
+            (time / 8.0).cos(),
+            (time / 4.0).cos(),
+            (time / 2.0).cos(),
+            time.cos(),
+        ]),
+    );
+    m.insert("unity_DeltaTime", v(&[1.0 / 60.0, 60.0, 1.0 / 60.0, 60.0]));
+    m.insert("_WorldSpaceCameraPos", v(&cam.position));
+    m.insert("_ProjectionParams", v(&[1.0, n, f, 1.0 / f]));
+    m.insert("_ScreenParams", v(&[w, h, 1.0 + 1.0 / w, 1.0 + 1.0 / h]));
+    m.insert("_ZBufferParams", v(&[zx, 1.0, zx / f, 1.0 / f]));
+    m.insert("unity_OrthoParams", v(&[0.0, 0.0, 0.0, 0.0]));
+    m.insert("unity_CameraProjection", Val::M(proj));
+    m.insert("unity_CameraInvProjection", Val::M(math::inverse(&proj)));
+    m.insert("unity_CameraToWorld", Val::M(cam_to_world));
+    m.insert("unity_WorldToCamera", Val::M(world_to_cam));
+    m.insert("glstate_matrix_projection", Val::M(gpu));
+    m.insert("unity_MatrixInvP", Val::M(math::inverse(&gpu)));
+    m.insert("unity_MatrixV", Val::M(view));
+    m.insert("unity_MatrixInvV", Val::M(math::inverse(&view)));
+    m.insert("unity_MatrixVP", Val::M(vp));
+    m.insert("unity_MatrixInvVP", Val::M(math::inverse(&vp)));
+    m.insert(
+        "_WorldSpaceLightPos0",
+        v(&[-forward[0], -forward[1], -forward[2], 0.0]),
+    );
+    m.insert(
+        "_LightColor0",
+        v(&[light.color[0], light.color[1], light.color[2], 1.0]),
+    );
+    m.insert("unity_SHAr", v(&[0.0, 0.0, 0.0, a[0]]));
+    m.insert("unity_SHAg", v(&[0.0, 0.0, 0.0, a[1]]));
+    m.insert("unity_SHAb", v(&[0.0, 0.0, 0.0, a[2]]));
+    m.insert("unity_AmbientSky", v(&[a[0], a[1], a[2], 1.0]));
+    m.insert("unity_AmbientEquator", v(&[a[0], a[1], a[2], 1.0]));
+    m.insert("unity_AmbientGround", v(&[a[0], a[1], a[2], 1.0]));
+    m.insert("unity_IndirectSpecColor", v(&[a[0], a[1], a[2], 1.0]));
+    m.insert("unity_OcclusionMaskSelector", v(&[1.0, 0.0, 0.0, 0.0]));
+    m.insert("unity_ProbesOcclusion", v(&[1.0, 1.0, 1.0, 1.0]));
+    m.insert("unity_SpecCube0_HDR", v(&[1.0, 1.0, 0.0, 0.0]));
+    m.insert("unity_SpecCube1_HDR", v(&[1.0, 1.0, 0.0, 0.0]));
+    m.insert("unity_SpecCube0_BoxMin", v(&[-1e9, -1e9, -1e9, 1.0]));
+    m.insert("unity_SpecCube0_BoxMax", v(&[1e9, 1e9, 1e9, 0.0]));
+    m.insert("unity_LightmapST", v(&[1.0, 1.0, 0.0, 0.0]));
+    m.insert("unity_DynamicLightmapST", v(&[1.0, 1.0, 0.0, 0.0]));
+    m.insert("_LightShadowData", v(&[0.0, 0.0, 0.0, 0.0]));
+    m.insert(
+        "unity_ColorSpaceDielectricSpec",
+        v(&[0.04, 0.04, 0.04, 1.0 - 0.04]),
+    );
+    m.insert(
+        "unity_ColorSpaceLuminance",
+        v(&[0.039_681_915, 0.458_021_8, 0.006_096_54, 1.0]),
+    );
+    m.insert("unity_ColorSpaceGrey", v(&[0.214, 0.214, 0.214, 0.5]));
+    m.insert(
+        "unity_ColorSpaceDouble",
+        v(&[4.594_794, 4.594_794, 4.594_794, 2.0]),
+    );
+    m
+}
+
+/// Values per draw: the renderer's transform.
+pub fn draw_values(object_to_world: &Mat4) -> HashMap<&'static str, Val> {
+    let mut m = HashMap::new();
+    m.insert("unity_ObjectToWorld", Val::M(*object_to_world));
+    m.insert(
+        "unity_WorldToObject",
+        Val::M(math::inverse(object_to_world)),
+    );
+    let det = {
+        let a = object_to_world;
+        a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+            - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+            + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0])
+    };
+    let sign = if det < 0.0 { -1.0 } else { 1.0 };
+    m.insert(
+        "unity_WorldTransformParams",
+        Val::V(vec![0.0, 0.0, 0.0, sign]),
+    );
+    m.insert("unity_LODFade", Val::V(vec![1.0, 1.0, 0.0, 0.0]));
+    m.insert("unity_RenderingLayer", Val::V(vec![1.0, 0.0, 0.0, 0.0]));
+    m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn euler_matches_unity() {
+        // qY(-30) * qX(50), worked by hand.
+        let q = euler_deg([50.0, -30.0, 0.0]);
+        let want = [0.4082, -0.2346, 0.1094, 0.8754];
+        for (a, b) in q.iter().zip(want) {
+            assert!((a - b).abs() < 1e-3, "{q:?}");
+        }
+    }
+}

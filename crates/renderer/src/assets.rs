@@ -1,0 +1,195 @@
+//! Finds what a material needs on disk: its shader source (from the package or Unity's
+//! built-in shader sources) and decoded textures.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use import::avatar::MaterialAsset;
+use import::project::Project;
+use import::texture::{self, Image, ImportSettings};
+
+use crate::shaders::ShaderSource;
+
+/// GUID of `Resources/unity_builtin_extra`.
+pub const BUILTIN_EXTRA: &str = "0000000000000000f000000000000000";
+
+/// Built-in shaders outside the Legacy table, by path ID in `unity_builtin_extra`.
+/// [uncertain] IDs 210/211 are from observed material references, not a dump.
+const BUILTIN_EXTRA_SHADERS: &[(i64, &str)] = &[
+    (45, "Standard (Specular setup)"),
+    (46, "Standard"),
+    (210, "Particles/Standard Surface"),
+    (211, "Particles/Standard Unlit"),
+];
+
+/// Extensions of text files shaders can include.
+const SOURCE_EXTENSIONS: &[&str] = &["shader", "cginc", "hlsl", "hlslinc", "glslinc", "cg"];
+
+/// Shader sources for a project.
+pub struct ShaderFiles {
+    /// Where the package's shader sources were written (`<root>/Assets/...`), the include
+    /// root for `#include "Assets/..."`.
+    pub project_root: PathBuf,
+    /// Unity's built-in shader sources (`builtin_shaders-<version>`).
+    pub builtin_root: PathBuf,
+    builtin_by_name: HashMap<String, PathBuf>,
+    parsed: HashMap<String, Result<std::sync::Arc<ShaderSource>, String>>,
+}
+
+impl ShaderFiles {
+    /// Writes the package's shader sources under `project_root` (so includes resolve) and
+    /// indexes the built-in shader sources by name.
+    pub fn new(
+        project: &Project,
+        project_root: &Path,
+        builtin_root: &Path,
+    ) -> Result<Self, String> {
+        for a in project.assets.values() {
+            let ext = Path::new(&a.path)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase);
+            let Some(data) = &a.data else { continue };
+            if !ext.is_some_and(|e| SOURCE_EXTENSIONS.contains(&e.as_str())) {
+                continue;
+            }
+            let dst = project_root.join(&a.path);
+            if std::fs::read(&dst).is_ok_and(|old| old == *data) {
+                continue;
+            }
+            if let Some(d) = dst.parent() {
+                std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+            }
+            std::fs::write(&dst, data).map_err(|e| format!("{}: {e}", dst.display()))?;
+        }
+        let mut builtin_by_name = HashMap::new();
+        index_builtin(builtin_root, &mut builtin_by_name);
+        Ok(ShaderFiles {
+            project_root: project_root.to_path_buf(),
+            builtin_root: builtin_root.to_path_buf(),
+            builtin_by_name,
+            parsed: HashMap::new(),
+        })
+    }
+
+    /// The parsed shader a material uses.
+    pub fn for_material(
+        &mut self,
+        project: &Project,
+        m: &MaterialAsset,
+    ) -> Result<std::sync::Arc<ShaderSource>, String> {
+        let guid = m.shader.as_deref().ok_or("shader reference missing")?;
+        let key = format!("{guid}:{}", m.material.shader.path_id);
+        if let Some(r) = self.parsed.get(&key) {
+            return r.clone();
+        }
+        let r = self.load(project, guid, m.material.shader.path_id);
+        self.parsed.insert(key, r.clone());
+        r
+    }
+
+    fn load(
+        &self,
+        project: &Project,
+        guid: &str,
+        path_id: i64,
+    ) -> Result<std::sync::Arc<ShaderSource>, String> {
+        let path = if guid == BUILTIN_EXTRA {
+            let name = builder::builtin_shaders::LEGACY_SHADERS
+                .iter()
+                .find(|s| s.0 == path_id)
+                .map(|s| s.1)
+                .or_else(|| {
+                    BUILTIN_EXTRA_SHADERS
+                        .iter()
+                        .find(|s| s.0 == path_id)
+                        .map(|s| s.1)
+                })
+                .ok_or_else(|| format!("built-in shader {path_id} is unknown"))?;
+            self.builtin_by_name
+                .get(name)
+                .cloned()
+                .ok_or_else(|| format!("built-in shader {name:?}: source not found"))?
+        } else {
+            let a = project
+                .assets
+                .get(guid)
+                .ok_or_else(|| format!("shader {guid} is not in the package"))?;
+            self.project_root.join(&a.path)
+        };
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let dir = path.parent().unwrap_or(Path::new("."));
+        ShaderSource::parse(&text, dir)
+            .map(std::sync::Arc::new)
+            .map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
+fn index_builtin(dir: &Path, out: &mut HashMap<String, PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            index_builtin(&p, out);
+        } else if p.extension().is_some_and(|x| x == "shader")
+            && let Ok(t) = std::fs::read_to_string(&p)
+            && let Some(name) = shader_name(&t)
+        {
+            out.entry(name).or_insert(p);
+        }
+    }
+}
+
+/// The name in `Shader "name" {`.
+fn shader_name(text: &str) -> Option<String> {
+    let i = text.find("Shader")?;
+    let rest = &text[i + 6..];
+    let a = rest.find('"')?;
+    let b = rest[a + 1..].find('"')?;
+    Some(rest[a + 1..a + 1 + b].to_string())
+}
+
+/// A decoded texture with its importer settings.
+pub struct TextureData {
+    /// Importer settings from the `.meta`.
+    pub settings: ImportSettings,
+    /// Mip chain (one level when mipmaps are off).
+    pub mips: Vec<Image>,
+}
+
+/// Decodes a texture asset as Unity's importer would (PNG only so far).
+pub fn load_texture(project: &Project, guid: &str) -> Result<TextureData, String> {
+    let a = project
+        .assets
+        .get(guid)
+        .ok_or_else(|| format!("texture {guid} is not in the package"))?;
+    let lower = a.path.to_ascii_lowercase();
+    if !lower.ends_with(".png") {
+        return Err(format!("{}: only PNG textures are decoded so far", a.path));
+    }
+    let meta = a.meta.as_deref().ok_or("texture has no .meta")?;
+    let settings = ImportSettings::from_meta(meta)?;
+    let data = a.data.as_deref().ok_or("texture asset has no data")?;
+    let img = texture::decode_png(data).map_err(|e| format!("{}: {e}", a.path))?;
+    let img = texture::apply_import(img, &settings);
+    let mips = if settings.mipmaps {
+        texture::mip_chain(img, settings.srgb)
+    } else {
+        vec![img]
+    };
+    Ok(TextureData { settings, mips })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reads_shader_name() {
+        assert_eq!(
+            super::shader_name("// c\nShader \"Particles/Standard Unlit\"\n{").as_deref(),
+            Some("Particles/Standard Unlit")
+        );
+    }
+}
