@@ -76,6 +76,10 @@ struct Rig {
     /// Offset of our center-of-mass estimate from Unity's body position, in the body frame
     /// (calibrated on the T-pose, where the body is `m_RootX`).
     delta: [f32; 3],
+    /// The avatar's rest pose, and its left and right foot heights (for clips whose root height
+    /// is based upon the feet).
+    rest: Pose,
+    rest_feet: [f32; 2],
 }
 
 impl Bindings {
@@ -169,6 +173,14 @@ impl Bindings {
             }
             _ => [0.0; 3],
         };
+        let rest = Pose::rest(av);
+        let foot_node = |name: &str| {
+            import::humanoid::bone_index(name)
+                .and_then(|i| bones.get(i).copied().flatten())
+                .map(|(n, _)| n)
+        };
+        let rest_feet = ["LeftFoot", "RightFoot"]
+            .map(|f| foot_node(f).map_or(0.0, |n| world_pos(&self.parents, &rest, n)[1]));
         self.rig = Some(Rig {
             bones,
             human_parent,
@@ -182,6 +194,8 @@ impl Bindings {
                 .map(|b| b.as_ref().and_then(|b| b.local_position))
                 .collect(),
             delta,
+            rest,
+            rest_feet,
         });
         missing
     }
@@ -370,6 +384,59 @@ pub fn apply(b: &Bindings, clip: &Clip, t: f32, state: &mut AnimState) -> ApplyR
 
 /// Evaluates the clip at clip-local time `t` into `out`.
 pub fn sample(b: &Bindings, clip: &Clip, t: f32, out: &mut Sample) -> ApplyReport {
+    let rep = sample_curves(b, clip, t, out);
+    if clip.y_from_feet
+        && let Some(rig) = &b.rig
+        && let Some(y) = out.floats.get_mut(&Prop::RootT(1))
+    {
+        // Without root motion, Unity keeps the root at the height of the lowest foot at the
+        // clip start ("based upon feet"); the body sits that much lower. [uncertain] Unity
+        // measures from each foot's bottom, which the avatar asset doesn't store; the foot's
+        // rest height stands in for it (within ~1.5 mm on the reference avatar).
+        let mut start = Sample::default();
+        sample_curves(b, clip, clip.range.0, &mut start);
+        let (muscles, root_t, root_q) = humanoid_inputs(rig, &start);
+        let mut pose = rig.rest.clone();
+        apply_humanoid(&b.parents, rig, &muscles, root_t, root_q, &mut pose);
+        let lowest = ["LeftFoot", "RightFoot"]
+            .iter()
+            .zip(rig.rest_feet)
+            .filter_map(|(f, rest)| {
+                let i = import::humanoid::bone_index(f)?;
+                let (n, _) = rig.bones.get(i).copied().flatten()?;
+                Some(world_pos(&b.parents, &pose, n)[1] - rest)
+            })
+            .reduce(f32::min);
+        if let Some(h) = lowest
+            && rig.scale > 0.0
+        {
+            *y -= h / rig.scale;
+        }
+    }
+    rep
+}
+
+/// Muscles, body position and body rotation of a humanoid sample.
+#[allow(clippy::type_complexity)]
+fn humanoid_inputs(rig: &Rig, s: &Sample) -> (Vec<[f32; 3]>, Option<[f32; 3]>, Option<[f32; 4]>) {
+    let mut muscles = vec![[0.0f32; 3]; rig.bones.len()];
+    let mut root_t = [None; 3];
+    for (k, &v) in &s.floats {
+        match k {
+            Prop::Muscle(bone, axis) => muscles[*bone][usize::from(*axis)] = v,
+            Prop::RootT(c) => root_t[usize::from(*c)] = Some(v),
+            _ => {}
+        }
+    }
+    let root_t = root_t
+        .iter()
+        .all(Option::is_some)
+        .then(|| root_t.map(|x| x.unwrap_or(0.0)));
+    (muscles, root_t, s.rotations.get(&None).copied())
+}
+
+/// Evaluates the clip's curves at clip-local time `t` into `out`.
+fn sample_curves(b: &Bindings, clip: &Clip, t: f32, out: &mut Sample) -> ApplyReport {
     let mut rep = ApplyReport::default();
     for (bind, curve) in &clip.floats {
         let v = curve.eval(t)[0];
@@ -595,20 +662,7 @@ pub fn write(b: &Bindings, s: &Sample, state: &mut AnimState) {
     if let Some(rig) = &b.rig
         && s.is_humanoid()
     {
-        let mut muscles = vec![[0.0f32; 3]; rig.bones.len()];
-        let mut root_t = [None; 3];
-        for (k, &v) in &s.floats {
-            match k {
-                Prop::Muscle(bone, axis) => muscles[*bone][usize::from(*axis)] = v,
-                Prop::RootT(c) => root_t[usize::from(*c)] = Some(v),
-                _ => {}
-            }
-        }
-        let root_t = root_t
-            .iter()
-            .all(Option::is_some)
-            .then(|| root_t.map(|x| x.unwrap_or(0.0)));
-        let root_q = s.rotations.get(&None).copied();
+        let (muscles, root_t, root_q) = humanoid_inputs(rig, s);
         apply_humanoid(&b.parents, rig, &muscles, root_t, root_q, &mut state.pose);
     }
 }
