@@ -10,6 +10,8 @@
 //   <out>/humanoid.json                        HumanPoseHandler ground truth: random muscle
 //                                              poses and sampled clips, with every node's
 //                                              local position and rotation
+//                                              (clips_ik: the clips through a PlayableGraph
+//                                              with foot IK off and on)
 // Run with tools/unity-ref/run-ref.ps1 -Graphics -Method RefAvatar.Capture. Never from product
 // code or cargo test.
 using System;
@@ -20,6 +22,8 @@ using System.Text;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.Animations;
+using UnityEngine.Playables;
 using UnityEngine.Rendering;
 
 public static class RefAvatar
@@ -309,6 +313,40 @@ public static class RefAvatar
             }
             ci++;
         }
+        // The same clips evaluated by an Animator through a PlayableGraph, with foot IK off
+        // (a control: should match the samples above) and on (as a state with Foot IK does).
+        json.Append("],\"clips_ik\":[");
+        bool firstIk = true;
+        foreach (var clipPath in clips)
+        {
+            if (animator == null) break;
+            var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
+            if (clip == null) continue;
+            for (int k = 0; k < 3; k++)
+            {
+                float t = clip.length * k / 3f;
+                foreach (bool ik in new[] { false, true })
+                {
+                    Restore(root.transform, rest);
+                    animator.applyRootMotion = false;
+                    var graph = PlayableGraph.Create("RefAvatar");
+                    graph.SetTimeUpdateMode(DirectorUpdateMode.Manual);
+                    var output = AnimationPlayableOutput.Create(graph, "anim", animator);
+                    var playable = AnimationClipPlayable.Create(graph, clip);
+                    playable.SetApplyFootIK(ik);
+                    playable.SetTime(t);
+                    output.SetSourcePlayable(playable);
+                    graph.Evaluate(0);
+                    root.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+                    json.Append(firstIk ? "" : ",").Append("{\"path\":\"").Append(clipPath)
+                        .Append("\",\"time\":").Append(F(t)).Append(",\"ik\":").Append(ik ? "true" : "false")
+                        .Append(",\"nodes\":").Append(Nodes(root.transform)).Append('}');
+                    firstIk = false;
+                    graph.Destroy();
+                }
+            }
+        }
+        Restore(root.transform, rest);
         json.Append("]}");
         File.WriteAllText(Path.Combine(outDir, "humanoid.json"), json.ToString());
         Debug.Log("RefAvatar: done");
