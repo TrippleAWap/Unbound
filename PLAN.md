@@ -122,11 +122,20 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   forced as at Ultra. Bone world matrices are bit-exact with Unity's. Geometry and
   tessellation passes are skipped (no such stages in passthrough). Animation: generic
   curves, humanoid muscles, foot IK and animator controllers, checked against Unity's
-  HumanPoseHandler (≤ 1° per bone). Avatar-masked SSIM vs Unity (`reference` example) at
+  HumanPoseHandler. Clips with `m_UseHighQualityCurve: 0` play as Unity's dense curves
+  (sampled at `m_SampleRate`, linear between samples); clip poses now match Unity to the
+  1-ULP floor (0.056°), bone-local rotations everywhere. Left: the hips placement. Unity's
+  body y axis is exactly mid upper arms − mid upper legs. The x axis is close to the projected
+  sum (LUL − RUL) + (LUA − RUA): median 0.002–0.01°, but off by up to 0.23° in muscle-pair
+  sweeps and 4.9° on extreme random poses, growing as the cube of the leg/arm yaw split.
+  Ruled out: other bone pairs or bone axes (linear), angle/quaternion/swing averages,
+  power-law weights, per-limb projection planes, non-human skeleton nodes (Manuka has
+  none). Foot IK lower legs ≤ 1° (follows the hips). Avatar-masked SSIM vs Unity (`reference` example) at
   rest: 0.986 (front) / 0.999 (face); with Unity's own imported texels 0.994 / 0.999 and
   95% / 97% of avatar pixels bit-exact. Clip shots 0.56–0.80: humanoid pose differences
   (≤ 1°, a few mm) move edges. Open for exact parity: Unity's skinning arithmetic (ULP-level
-  vertex differences), the clip/humanoid solver, BC7/DXT encoding (bc7e/ISPC), Unity's own
+  vertex differences), the body frame x axis and center of mass above, streamed (Hermite)
+  curves (within 2.6e-6 of Unity, not bit-exact), BC7/DXT encoding (bc7e/ISPC), Unity's own
   screen-space shadow collector. Editor and MCP server not started.
 
 ### Phase 5: Avatar
