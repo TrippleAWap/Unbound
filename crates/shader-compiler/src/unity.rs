@@ -167,6 +167,34 @@ pub struct Program {
     pub includes: Vec<PathBuf>,
     /// Compiler warnings.
     pub warnings: String,
+    /// FXC's output before stripping (keeps reflection; what a compile cache stores).
+    pub unstripped: Vec<u8>,
+}
+
+impl Program {
+    /// Rebuilds a program from FXC's unstripped output (e.g. from a cache).
+    pub fn from_unstripped(
+        unstripped: Vec<u8>,
+        stage: Stage,
+        includes: Vec<PathBuf>,
+        warnings: String,
+    ) -> Result<Self, String> {
+        let parsed = Dxbc::parse(&unstripped)?;
+        let reflection = parsed.reflection()?;
+        let inputs = parsed.inputs()?;
+        let stats = parsed.stats()?;
+        let dxbc = d3d::strip(&unstripped, d3d::STRIP_ALL)?;
+        Ok(Program {
+            dxbc,
+            reflection,
+            inputs,
+            stats,
+            stage,
+            includes,
+            warnings,
+            unstripped,
+        })
+    }
 }
 
 /// The defines Unity passes for a variant.
@@ -225,18 +253,10 @@ pub fn compile_variant(env: &Environment, req: &VariantRequest<'_>) -> Result<Pr
         &profile(req.stage, req.target),
         d3d::COMPILE_BACKWARDS_COMPATIBILITY,
     )?;
-    let parsed = Dxbc::parse(&compiled.dxbc)?;
-    let reflection = parsed.reflection()?;
-    let inputs = parsed.inputs()?;
-    let stats = parsed.stats()?;
-    let dxbc = d3d::strip(&compiled.dxbc, d3d::STRIP_ALL)?;
-    Ok(Program {
-        dxbc,
-        reflection,
-        inputs,
-        stats,
-        stage: req.stage,
-        includes: compiled.includes,
-        warnings: compiled.warnings,
-    })
+    Program::from_unstripped(
+        compiled.dxbc,
+        req.stage,
+        compiled.includes,
+        compiled.warnings,
+    )
 }
