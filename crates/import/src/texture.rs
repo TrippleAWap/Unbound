@@ -145,8 +145,8 @@ pub fn decode_png(bytes: &[u8]) -> Result<Image, String> {
 }
 
 /// Applies import settings that change texel values: color dilation under transparent pixels,
-/// the size limit (box-filtered halving, as a stand-in for Unity's resampler) and the BC5
-/// layout of normal maps.
+/// the size limit (box-filtered halving, as a stand-in for Unity's resampler) and the layout
+/// of normal maps.
 pub fn apply_import(mut img: Image, s: &ImportSettings) -> Image {
     if s.alpha_is_transparency && !s.normal_map {
         dilate_transparent(&mut img);
@@ -155,65 +155,96 @@ pub fn apply_import(mut img: Image, s: &ImportSettings) -> Image {
         img = half(&img);
     }
     if s.normal_map {
+        // Unity's DXT5nm ("AG") layout, which its BC7 and DXT5 normal maps use on PC:
+        // (1, y, y, x). Measured from Unity 2022.3's imported texels; `UnpackNormal` reads
+        // x as `r · a`, so shaders see the same normal as from (x, y, ·, 1).
         for p in img.rgba.chunks_exact_mut(4) {
-            p[2] = 0;
-            p[3] = 255;
+            let (x, y) = (p[0], p[1]);
+            p.copy_from_slice(&[255, y, y, x]);
         }
     }
     img
 }
 
-/// How far [`dilate_transparent`] spreads color, in 4-neighbour steps.
-pub const DILATE_STEPS: u8 = 31;
+/// The first (largest) jump of [`dilate_transparent`]'s flood (`AlphaDilateConfig`'s 16):
+/// color reaches at most 31 texels along each axis.
+pub const DILATE_FIRST_STEP: i32 = 16;
 
 /// `alphaIsTransparency`: Unity's importer fills the color of fully transparent texels from
-/// opaque ones (alpha > 0) so filtering doesn't pull in the hidden color. Measured against
-/// Unity 2022.3's imported pixels: [`DILATE_STEPS`] rounds of 4-neighbour growth, each new
-/// texel copying its first already-filled neighbour in the order x−1, x+1, row−1, row+1
-/// [uncertain: the order only changes a few texels]. Texels further away keep their color.
-/// Alpha is unchanged.
+/// opaque ones so filtering doesn't pull in the hidden color. This is its
+/// `AlphaDilateImageWithConfig<UInt32>` (2022.3 editor), a jump flood over the image as stored
+/// (rows bottom to top):
+///
+/// - Init: a texel with alpha ≠ 0 is its own seed; the others have none.
+/// - Passes with step k = min(16, max(w, h) / 2), halved down to 1, each reading the previous
+///   pass: a texel that is its own seed keeps it; otherwise it takes the seed of (x−k, y),
+///   (x+k, y), (x, y−k), (x, y+k), in that order, whose Manhattan distance to it is strictly
+///   less than its current seed's.
+/// - Finish: a transparent texel with a seed gets the seed texel's RGB (alpha 0).
 pub fn dilate_transparent(img: &mut Image) {
-    const UNFILLED: u8 = u8::MAX;
-    let (w, h) = (img.width as usize, img.height as usize);
-    let mut at: Vec<u8> = img
-        .rgba
-        .chunks_exact(4)
-        .map(|p| if p[3] > 0 { 0 } else { UNFILLED })
-        .collect();
-    let mut frontier: Vec<usize> = (0..w * h).filter(|&i| at[i] == 0).collect();
-    if frontier.len() == w * h {
+    const NONE: u32 = u32::MAX;
+    let (w, h) = (img.width as i32, img.height as i32);
+    if w >= 0xffff || h >= 0xffff {
         return;
     }
-    let neighbours = |i: usize| {
-        let (x, y) = (i % w, i / w);
-        [
-            (x > 0).then(|| i - 1),
-            (x + 1 < w).then(|| i + 1),
-            (y > 0).then(|| i - w),
-            (y + 1 < h).then(|| i + w),
-        ]
+    let opaque: Vec<bool> = img.rgba.chunks_exact(4).map(|p| p[3] != 0).collect();
+    let mut seeds: Vec<u32> = (0..(w * h) as usize)
+        .map(|i| {
+            let (x, y) = (i as i32 % w, i as i32 / w);
+            if opaque[i] {
+                x as u32 | (y as u32) << 16
+            } else {
+                NONE
+            }
+        })
+        .collect();
+    if seeds.iter().all(|&s| s != NONE) {
+        return;
+    }
+    let dist = |s: u32, x: i32, y: i32| {
+        let (sx, sy) = ((s & 0xffff) as i32, (s >> 16) as i32);
+        (sx - x).abs() + (sy - y).abs()
     };
-    for step in 1..=DILATE_STEPS {
-        let mut next = Vec::new();
-        for &f in &frontier {
-            for t in neighbours(f).into_iter().flatten() {
-                if at[t] != UNFILLED {
-                    continue;
+    let mut next = vec![NONE; seeds.len()];
+    let mut k = DILATE_FIRST_STEP.min(w.max(h) / 2);
+    while k > 0 {
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) as usize;
+                let mut best = seeds[i];
+                if best != (x as u32 | (y as u32) << 16) {
+                    let mut d = if best & 0xffff == 0xffff {
+                        i32::MAX
+                    } else {
+                        dist(best, x, y)
+                    };
+                    for (nx, ny) in [(x - k, y), (x + k, y), (x, y - k), (x, y + k)] {
+                        if nx < 0 || nx >= w || ny < 0 || ny >= h {
+                            continue;
+                        }
+                        let s = seeds[(ny * w + nx) as usize];
+                        if s & 0xffff == 0xffff {
+                            continue;
+                        }
+                        let dd = dist(s, x, y);
+                        if dd < d {
+                            (best, d) = (s, dd);
+                        }
+                    }
                 }
-                let src = neighbours(t)
-                    .into_iter()
-                    .flatten()
-                    .find(|&n| at[n] < step)
-                    .expect("t borders the frontier");
-                at[t] = step;
-                img.rgba.copy_within(src * 4..src * 4 + 3, t * 4);
-                next.push(t);
+                next[i] = best;
             }
         }
-        if next.is_empty() {
-            break;
+        std::mem::swap(&mut seeds, &mut next);
+        k /= 2;
+    }
+    for (i, &s) in seeds.iter().enumerate() {
+        if s & 0xffff == 0xffff || opaque[i] {
+            continue;
         }
-        frontier = next;
+        let from = ((s >> 16) as i32 * w + (s & 0xffff) as i32) as usize;
+        img.rgba.copy_within(from * 4..from * 4 + 3, i * 4);
+        img.rgba[i * 4 + 3] = 0;
     }
 }
 
@@ -276,63 +307,79 @@ pub fn half(img: &Image) -> Image {
     }
 }
 
-/// Full mip chain, level 0 first. sRGB color channels are averaged in linear space.
+/// Full mip chain, level 0 first, as Unity 2022.3's importer builds it (`ComputeNextMipLevel`,
+/// Box filter): each level is the 2×2 average of the previous one kept in float (never
+/// re-quantized between levels), and every level is quantized to 8 bits on its own. sRGB
+/// color channels are averaged in linear space (a Linear color space project, as VRChat
+/// uses); alpha and non-sRGB channels as stored.
+///
+/// [uncertain] Where the importer linearizes and its exact sRGB curve and rounding: fitted
+/// to Unity's imported BC7 mips (the per-level bias of re-quantizing chains, and of averaging
+/// sRGB values, is gone; what is left is at the level of the BC7 encoding error).
 pub fn mip_chain(base: Image, srgb: bool) -> Vec<Image> {
-    let to_lin: Vec<f32> = (0..256)
+    let to_float: Vec<f32> = (0..256)
         .map(|i| {
             let c = i as f32 / 255.0;
-            if c <= 0.04045 {
+            if !srgb {
+                c
+            } else if c <= 0.04045 {
                 c / 12.92
             } else {
                 ((c + 0.055) / 1.055).powf(2.4)
             }
         })
         .collect();
-    let to_srgb = |l: f32| {
-        let c = if l <= 0.0031308 {
+    let encode = |l: f32| {
+        let c = if !srgb {
+            l
+        } else if l <= 0.0031308 {
             l * 12.92
         } else {
             1.055 * l.powf(1.0 / 2.4) - 0.055
         };
         (c * 255.0 + 0.5).clamp(0.0, 255.0) as u8
     };
+    let alpha = |a: f32| (a * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+    let (mut w, mut h) = (base.width, base.height);
+    let mut cur: Vec<f32> = base
+        .rgba
+        .chunks_exact(4)
+        .flat_map(|p| {
+            [
+                to_float[p[0] as usize],
+                to_float[p[1] as usize],
+                to_float[p[2] as usize],
+                f32::from(p[3]) / 255.0,
+            ]
+        })
+        .collect();
     let mut chain = vec![base];
-    loop {
-        let img = chain.last().expect("non-empty");
-        if img.width == 1 && img.height == 1 {
-            break;
-        }
-        let next = if srgb {
-            let (w, h) = ((img.width / 2).max(1), (img.height / 2).max(1));
-            let mut rgba = vec![0u8; (w * h * 4) as usize];
-            for y in 0..h {
-                for x in 0..w {
-                    let mut sum = [0f32; 4];
-                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                        let sx = (2 * x + dx).min(img.width - 1);
-                        let sy = (2 * y + dy).min(img.height - 1);
-                        let i = ((sy * img.width + sx) * 4) as usize;
-                        for c in 0..3 {
-                            sum[c] += to_lin[img.rgba[i + c] as usize];
-                        }
-                        sum[3] += f32::from(img.rgba[i + 3]);
-                    }
-                    let o = ((y * w + x) * 4) as usize;
-                    for c in 0..3 {
-                        rgba[o + c] = to_srgb(sum[c] / 4.0);
-                    }
-                    rgba[o + 3] = (sum[3] / 4.0 + 0.5) as u8;
+    while w > 1 || h > 1 {
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        let mut next = vec![0f32; (nw * nh * 4) as usize];
+        for y in 0..nh {
+            for x in 0..nw {
+                for c in 0..4 {
+                    let at = |dx: u32, dy: u32| {
+                        let sx = (2 * x + dx).min(w - 1);
+                        let sy = (2 * y + dy).min(h - 1);
+                        cur[((sy * w + sx) * 4 + c) as usize]
+                    };
+                    next[((y * nw + x) * 4 + c) as usize] =
+                        (at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) * 0.25;
                 }
             }
-            Image {
-                width: w,
-                height: h,
-                rgba,
-            }
-        } else {
-            half(img)
-        };
-        chain.push(next);
+        }
+        let rgba = next
+            .chunks_exact(4)
+            .flat_map(|p| [encode(p[0]), encode(p[1]), encode(p[2]), alpha(p[3])])
+            .collect();
+        chain.push(Image {
+            width: nw,
+            height: nh,
+            rgba,
+        });
+        (cur, w, h) = (next, nw, nh);
     }
     chain
 }
@@ -353,12 +400,7 @@ mod tests {
         let px = |x: usize| &img.rgba[x * 4..x * 4 + 4];
         assert_eq!(px(1), [255, 0, 0, 0]);
         assert_eq!(px(31), [255, 0, 0, 0]);
-        assert_eq!(
-            px(32),
-            [0, 0, 0, 0],
-            "stops after {} steps",
-            super::DILATE_STEPS
-        );
+        assert_eq!(px(32), [0, 0, 0, 0], "jumps 16 + 8 + 4 + 2 + 1 reach 31");
 
         // Ties go to x−1 before x+1: texel 1 sits between red (0) and green (2).
         let mut img = super::Image {
@@ -368,6 +410,23 @@ mod tests {
         };
         super::dilate_transparent(&mut img);
         assert_eq!(&img.rgba[4..8], [255, 0, 0, 0]);
+
+        // A jump flood, not a flood fill: in 5×5 with one opaque texel at (0, 0), the steps
+        // are 2 then 1, and (1, 1) is never reached (its cross neighbours had no seed yet).
+        let mut rgba = vec![0u8; 25 * 4];
+        rgba[..4].copy_from_slice(&[0, 0, 255, 255]);
+        let mut img = super::Image {
+            width: 5,
+            height: 5,
+            rgba,
+        };
+        super::dilate_transparent(&mut img);
+        let px = |x: usize, y: usize| img.rgba[(y * 5 + x) * 4..(y * 5 + x) * 4 + 4].to_vec();
+        assert_eq!(px(1, 0), [0, 0, 255, 0]);
+        assert_eq!(px(2, 0), [0, 0, 255, 0]);
+        assert_eq!(px(0, 1), [0, 0, 255, 0]);
+        assert_eq!(px(1, 1), [0, 0, 0, 0]);
+        assert_eq!(px(2, 2), [0, 0, 0, 0]);
     }
 
     use super::*;
@@ -431,5 +490,23 @@ TextureImporter:
         let sizes: Vec<_> = chain.iter().map(|i| (i.width, i.height)).collect();
         assert_eq!(sizes, [(4, 2), (2, 1), (1, 1)]);
         assert_eq!(chain[2].rgba, [255; 4]);
+    }
+
+    #[test]
+    fn mips_average_in_float_without_requantizing() {
+        // 8×1 non-sRGB texels 3, 0, 2, 0, 0, …: level 1 is 1.5, 1, 0, 0 (stored 2, 1, 0, 0);
+        // level 2 averages the unrounded 1.5 and 1 to 1.25 → 1, where re-quantized 2 and 1
+        // would give 1.5 → 2.
+        let img = Image {
+            width: 8,
+            height: 1,
+            rgba: [3u8, 0, 2, 0, 0, 0, 0, 0]
+                .iter()
+                .flat_map(|&v| [v, v, v, v])
+                .collect(),
+        };
+        let chain = mip_chain(img, false);
+        assert_eq!(chain[1].rgba[..8], [2, 2, 2, 2, 1, 1, 1, 1]);
+        assert_eq!(chain[2].rgba[..4], [1; 4]);
     }
 }
