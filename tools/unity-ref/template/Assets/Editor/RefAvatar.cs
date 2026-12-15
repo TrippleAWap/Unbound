@@ -9,7 +9,8 @@
 //   <out>/rawtex/<guid>.bin, rawtex.json       REF_RAW_TEXTURES=1: compressed texel data as imported
 //   <out>/skin/<i>.bin, skin.json               REF_SKIN=1: skinned vertex buffers of the rest shots
 //                                              and the bone matrices behind them (float bits)
-// REF_HIDE names renderers to disable before every shot.
+// REF_HIDE names renderers to disable before every shot; REF_ONLY the only ones to draw (the
+// framing still uses every renderer).
 //   <out>/materials.json                       each renderer's materials and resolved shaders
 //   <out>/clip-<n>-<k>.png                     REF_CLIPS sampled at 0, 1/3, 2/3 of their length
 //   <out>/humanoid.json                        HumanPoseHandler ground truth: random muscle
@@ -155,6 +156,16 @@ public static class RefAvatar
         var center = bounds.center;
         float height = bounds.size.y;
         float dist = height * 0.55f / Mathf.Tan(Fov * 0.5f * Mathf.Deg2Rad);
+        // REF_ONLY: draw only these renderers (';'-separated names), framed as the whole avatar.
+        var only = new HashSet<string>((Environment.GetEnvironmentVariable("REF_ONLY") ?? "")
+            .Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries));
+        if (only.Count > 0)
+        {
+            foreach (var r in root.GetComponentsInChildren<Renderer>(true))
+            {
+                if (!only.Contains(r.name)) r.enabled = false;
+            }
+        }
         var json = new StringBuilder();
         json.Append("{\"bounds\":[").Append(V(bounds.min)).Append(',').Append(V(bounds.max)).Append("],");
 
