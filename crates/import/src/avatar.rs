@@ -1,0 +1,315 @@
+//! Assembles an avatar from a prefab: its transform hierarchy, renderers, and the meshes and
+//! materials they use (by asset GUID).
+//!
+//! Not yet: nested prefab instances (`PrefabInstance`, stripped objects), MeshRenderer +
+//! MeshFilter pairs (only skinned renderers are collected), and MonoBehaviour components.
+
+use std::collections::{BTreeMap, HashMap};
+
+use unity_assets::classes::{GameObject, Material, PPtr, SkinnedMeshRenderer, Transform};
+use unity_assets::mesh::Mesh;
+use unity_assets::reader::Endian;
+
+use crate::project::{Object, Project};
+
+/// A transform node.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Node {
+    /// GameObject name.
+    pub name: String,
+    /// Parent node.
+    pub parent: Option<usize>,
+    /// Children, in order.
+    pub children: Vec<usize>,
+    /// Local position.
+    pub position: [f32; 3],
+    /// Local rotation `[x, y, z, w]`.
+    pub rotation: [f32; 4],
+    /// Local scale.
+    pub scale: [f32; 3],
+    /// `m_IsActive` of the GameObject (the node renders only if it and every ancestor are
+    /// active).
+    pub active: bool,
+    /// File ID of the Transform in the prefab.
+    pub transform_id: i64,
+    /// File ID of the GameObject in the prefab.
+    pub game_object_id: i64,
+}
+
+/// A skinned mesh renderer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Renderer {
+    /// Node of the renderer's GameObject.
+    pub node: usize,
+    /// `m_Enabled`.
+    pub enabled: bool,
+    /// Mesh asset GUID (and its file ID inside the asset).
+    pub mesh: Option<(String, i64)>,
+    /// Bone nodes, parallel to the mesh's bind poses.
+    pub bones: Vec<Option<usize>>,
+    /// Root bone node.
+    pub root_bone: Option<usize>,
+    /// Material asset GUIDs per submesh slot.
+    pub materials: Vec<Option<String>>,
+    /// Blend shape weights (0–100) per channel.
+    pub blend_shape_weights: Vec<f32>,
+    /// File ID of the component in the prefab.
+    pub component_id: i64,
+}
+
+/// A material with its references resolved to GUIDs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaterialAsset {
+    /// The decoded material.
+    pub material: Material,
+    /// Shader asset GUID.
+    pub shader: Option<String>,
+    /// Texture asset GUID per texture property.
+    pub textures: BTreeMap<String, String>,
+}
+
+/// An assembled avatar.
+#[derive(Debug, Clone, Default)]
+pub struct Avatar {
+    /// Transform nodes; index 0 is the root.
+    pub nodes: Vec<Node>,
+    /// Skinned mesh renderers.
+    pub renderers: Vec<Renderer>,
+    /// Meshes by GUID.
+    pub meshes: BTreeMap<String, Mesh>,
+    /// Materials by GUID.
+    pub materials: BTreeMap<String, MaterialAsset>,
+    /// Problems that did not stop the import.
+    pub warnings: Vec<String>,
+}
+
+impl Avatar {
+    /// Whether a node and all its ancestors are active.
+    pub fn active_in_hierarchy(&self, mut n: usize) -> bool {
+        loop {
+            if !self.nodes[n].active {
+                return false;
+            }
+            match self.nodes[n].parent {
+                Some(p) => n = p,
+                None => return true,
+            }
+        }
+    }
+
+    /// Node by GameObject name (first match).
+    pub fn node_by_name(&self, name: &str) -> Option<usize> {
+        self.nodes.iter().position(|n| n.name == name)
+    }
+
+    /// The path of a node below the root, as animation bindings name it (`Armature/Hips`).
+    pub fn path(&self, mut n: usize) -> String {
+        let mut parts = Vec::new();
+        while let Some(p) = self.nodes[n].parent {
+            parts.push(self.nodes[n].name.as_str());
+            n = p;
+        }
+        parts.reverse();
+        parts.join("/")
+    }
+}
+
+fn value(o: &Object) -> Result<&unity_assets::value::Value, String> {
+    o.value
+        .as_ref()
+        .ok_or_else(|| format!("no type tree for class {}", o.class_id))
+}
+
+/// Loads the prefab at `prefab_path` and everything its renderers reference.
+pub fn load(project: &mut Project, prefab_path: &str) -> Result<Avatar, String> {
+    let guid = project
+        .guid_of(prefab_path)
+        .ok_or_else(|| format!("{prefab_path}: not in the package"))?
+        .to_string();
+    let objects = project.objects(&guid)?;
+    let mut av = Avatar::default();
+    if objects.iter().any(|o| o.class_id == 1001 || o.stripped) {
+        av.warnings
+            .push("nested prefab instances are not applied yet".into());
+    }
+    let by_id: HashMap<i64, &Object> = objects.iter().map(|o| (o.file_id, o)).collect();
+
+    // Transforms → nodes.
+    let mut transforms: Vec<(i64, Transform)> = Vec::new();
+    for o in objects.iter().filter(|o| o.class_id == 4 && !o.stripped) {
+        transforms.push((
+            o.file_id,
+            Transform::from_value(value(o)?).map_err(|e| e.to_string())?,
+        ));
+    }
+    let roots: Vec<i64> = transforms
+        .iter()
+        .filter(|(_, t)| t.father.is_null())
+        .map(|(id, _)| *id)
+        .collect();
+    let [root] = roots[..] else {
+        return Err(format!(
+            "{prefab_path}: expected one root transform, found {}",
+            roots.len()
+        ));
+    };
+    let tmap: HashMap<i64, &Transform> = transforms.iter().map(|(id, t)| (*id, t)).collect();
+    let mut node_of: HashMap<i64, usize> = HashMap::new();
+    let mut stack = vec![(root, None)];
+    while let Some((tid, parent)) = stack.pop() {
+        let t = tmap[&tid];
+        let go = by_id
+            .get(&t.game_object.path_id)
+            .and_then(|o| o.value.as_ref())
+            .map(GameObject::from_value)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        let idx = av.nodes.len();
+        av.nodes.push(Node {
+            name: go.as_ref().map(|g| g.name.clone()).unwrap_or_default(),
+            parent,
+            children: Vec::new(),
+            position: t.local_position,
+            rotation: t.local_rotation,
+            scale: t.local_scale,
+            active: go.as_ref().is_none_or(|g| g.is_active),
+            transform_id: tid,
+            game_object_id: t.game_object.path_id,
+        });
+        node_of.insert(tid, idx);
+        if let Some(p) = parent {
+            av.nodes[p].children.push(idx);
+        }
+        // Reversed so children are visited (and numbered) in order.
+        for c in t.children.iter().rev() {
+            if tmap.contains_key(&c.path_id) {
+                stack.push((c.path_id, Some(idx)));
+            } else {
+                av.warnings
+                    .push(format!("transform {tid}: child {} missing", c.path_id));
+            }
+        }
+    }
+    // Children were pushed in visit order; restore declaration order.
+    for (tid, t) in &transforms {
+        if let Some(&n) = node_of.get(tid) {
+            av.nodes[n].children = t
+                .children
+                .iter()
+                .filter_map(|c| node_of.get(&c.path_id).copied())
+                .collect();
+        }
+    }
+    let node_of_go: HashMap<i64, usize> = av
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.game_object_id, i))
+        .collect();
+
+    // Skinned mesh renderers.
+    let guid_of = |p: &Project, ptr: &PPtr| -> Option<String> {
+        p.guid_for_file_id(i64::from(ptr.file_id))
+            .map(str::to_owned)
+    };
+    for o in objects.iter().filter(|o| o.class_id == 137 && !o.stripped) {
+        let smr = SkinnedMeshRenderer::from_value(value(o)?).map_err(|e| e.to_string())?;
+        let Some(&node) = node_of_go.get(&smr.base.game_object.path_id) else {
+            av.warnings.push(format!(
+                "renderer {}: GameObject not in hierarchy",
+                o.file_id
+            ));
+            continue;
+        };
+        let bone = |p: &PPtr| node_of.get(&p.path_id).copied();
+        av.renderers.push(Renderer {
+            node,
+            enabled: smr.base.enabled,
+            mesh: (!smr.mesh.is_null())
+                .then(|| guid_of(project, &smr.mesh).map(|g| (g, smr.mesh.path_id)))
+                .flatten(),
+            bones: smr.bones.iter().map(bone).collect(),
+            root_bone: smr.root_bone.as_ref().and_then(bone),
+            materials: smr
+                .base
+                .materials
+                .iter()
+                .map(|m| guid_of(project, m))
+                .collect(),
+            blend_shape_weights: smr.blend_shape_weights.clone(),
+            component_id: o.file_id,
+        });
+    }
+
+    // Meshes and materials.
+    let mesh_guids: Vec<String> = av
+        .renderers
+        .iter()
+        .filter_map(|r| r.mesh.as_ref().map(|(g, _)| g.clone()))
+        .collect();
+    for g in mesh_guids {
+        if av.meshes.contains_key(&g) {
+            continue;
+        }
+        match load_mesh(project, &g) {
+            Ok(m) => {
+                av.meshes.insert(g, m);
+            }
+            Err(e) => av.warnings.push(format!("mesh {g}: {e}")),
+        }
+    }
+    let mat_guids: Vec<String> = av
+        .renderers
+        .iter()
+        .flat_map(|r| r.materials.iter().flatten().cloned())
+        .collect();
+    for g in mat_guids {
+        if av.materials.contains_key(&g) {
+            continue;
+        }
+        match load_material(project, &g) {
+            Ok(m) => {
+                av.materials.insert(g, m);
+            }
+            Err(e) => av.warnings.push(format!("material {g}: {e}")),
+        }
+    }
+    Ok(av)
+}
+
+/// Decodes the Mesh in an asset file.
+pub fn load_mesh(project: &mut Project, guid: &str) -> Result<Mesh, String> {
+    let objects = project.objects(guid)?;
+    let o = objects
+        .iter()
+        .find(|o| o.class_id == 43)
+        .ok_or("no Mesh in the asset (model files are not imported yet)")?;
+    Mesh::from_value(value(o)?, Endian::Little, None).map_err(|e| e.to_string())
+}
+
+/// Decodes the Material in a `.mat` file and resolves its references.
+pub fn load_material(project: &mut Project, guid: &str) -> Result<MaterialAsset, String> {
+    let objects = project.objects(guid)?;
+    let o = objects
+        .iter()
+        .find(|o| o.class_id == 21)
+        .ok_or("no Material in the asset")?;
+    let material = Material::from_value(value(o)?).map_err(|e| e.to_string())?;
+    let shader = project
+        .guid_for_file_id(i64::from(material.shader.file_id))
+        .map(str::to_owned);
+    let textures = material
+        .textures
+        .iter()
+        .filter(|(_, t)| !t.texture.is_null())
+        .filter_map(|(n, t)| {
+            let g = project.guid_for_file_id(i64::from(t.texture.file_id))?;
+            Some((n.clone(), g.to_string()))
+        })
+        .collect();
+    Ok(MaterialAsset {
+        material,
+        shader,
+        textures,
+    })
+}

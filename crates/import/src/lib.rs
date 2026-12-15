@@ -2,6 +2,7 @@
 //! (prefabs, materials, meshes, animations), into the same [`unity_assets::value::Value`]
 //! trees the bundle reader produces. See PLAN.md Phase 2.
 
+pub mod avatar;
 pub mod project;
 pub mod texture;
 pub mod to_value;

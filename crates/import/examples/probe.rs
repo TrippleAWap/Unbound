@@ -12,7 +12,8 @@ use unity_assets::reader::Endian;
 fn main() {
     let path = std::env::args()
         .nth(1)
-        .expect("usage: probe <file.unitypackage>");
+        .expect("usage: probe <file.unitypackage> [prefab path]");
+    let prefab = std::env::args().nth(2);
     let t = Instant::now();
     let mut p = Project::open_unitypackage(path.as_ref()).unwrap();
     println!("{} assets read in {:.1?}", p.assets.len(), t.elapsed());
@@ -83,5 +84,39 @@ fn main() {
     println!("\nwarnings: {} kinds", w.len());
     for (k, n) in w.iter().take(40) {
         println!("  {n:>6} {k}");
+    }
+
+    if let Some(prefab) = prefab {
+        let t = Instant::now();
+        let av = import::avatar::load(&mut p, &prefab).unwrap();
+        println!(
+            "\navatar {prefab}: {} nodes, {} renderers, {} meshes, {} materials in {:.1?}",
+            av.nodes.len(),
+            av.renderers.len(),
+            av.meshes.len(),
+            av.materials.len(),
+            t.elapsed()
+        );
+        for r in &av.renderers {
+            let mesh = r.mesh.as_ref().and_then(|(g, _)| av.meshes.get(g));
+            println!(
+                "  {:<40} active {:<5} enabled {:<5} verts {:>6} bones {:>3} mats {:?}",
+                av.path(r.node),
+                av.active_in_hierarchy(r.node),
+                r.enabled,
+                mesh.map_or(0, |m| m.vertex_count),
+                r.bones.iter().flatten().count(),
+                r.materials
+                    .iter()
+                    .map(|m| m
+                        .as_ref()
+                        .and_then(|g| av.materials.get(g))
+                        .map(|m| m.material.name.as_str()))
+                    .collect::<Vec<_>>()
+            );
+        }
+        for w in &av.warnings {
+            println!("  warning: {w}");
+        }
     }
 }
