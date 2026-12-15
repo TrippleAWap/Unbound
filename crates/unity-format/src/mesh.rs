@@ -251,7 +251,7 @@ pub struct Mesh {
     pub uvs: [UvChannel; 8],
     /// Skin influences (empty when not skinned).
     pub bone_weights: Vec<BoneWeights4>,
-    /// Bind poses, 16 floats each in serialized order (column-major, as AS reads them).
+    /// Bind poses, 16 floats each in serialized order `e00 e01 e02 e03 e10 …` (row-major).
     pub bind_poses: Vec<[f32; 16]>,
     /// Bone name hashes.
     pub bone_name_hashes: Vec<u32>,
