@@ -1,0 +1,667 @@
+//! The editor's state and its chrome: title bar, page rail and status bar
+//! (`docs/design/editor-mockups/A-final`, panels F1 and F7–F9).
+
+mod pages;
+mod scene;
+pub mod widgets;
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Instant;
+
+use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, Vec2, vec2};
+use renderer::gpu::Gpu;
+
+use crate::icons::{self, Icon};
+use crate::painter::Painter;
+use crate::perf;
+use crate::project::{self, Loaded, Msg, Paths};
+use crate::settings::Settings;
+use crate::theme::{self, Palette, semibold};
+use crate::viewport::Viewport;
+use widgets::status_segment;
+
+/// Bits a parameter takes of VRChat's 256-bit sync budget: bools 1, ints and floats 8,
+/// local (unsynced) ones none.
+pub(super) fn param_bits(x: &import::controller::ExpressionParameter) -> u32 {
+    match (x.synced, x.value_type) {
+        (false, _) => 0,
+        (true, 2) => 1,
+        (true, _) => 8,
+    }
+}
+
+/// Requests the window carries out after a frame.
+pub enum WindowCmd {
+    Drag,
+    Minimize,
+    ToggleMaximize,
+    Close,
+    OpenDialog,
+    PickFolder(Folder),
+}
+
+/// Folders chosen in Settings.
+#[derive(Clone, Copy)]
+pub enum Folder {
+    BuiltinShaders,
+    Cache,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Home,
+    Scene,
+    Toggles,
+    PhysBones,
+    Animator,
+    Build,
+    Settings,
+}
+
+impl Page {
+    fn icon(self) -> &'static Icon {
+        match self {
+            Page::Home => &icons::HOME,
+            Page::Scene => &icons::SCENE,
+            Page::Toggles => &icons::TOGGLES,
+            Page::PhysBones => &icons::PHYSBONES,
+            Page::Animator => &icons::ANIMATOR,
+            Page::Build => &icons::BUILD,
+            Page::Settings => &icons::SETTINGS,
+        }
+    }
+    /// A page from its command-line name (`scene`, `toggles`, `build`…).
+    fn parse(s: &str) -> Option<Page> {
+        Some(match s {
+            "home" => Page::Home,
+            "scene" => Page::Scene,
+            "toggles" => Page::Toggles,
+            "physbones" => Page::PhysBones,
+            "animator" => Page::Animator,
+            "build" => Page::Build,
+            "settings" => Page::Settings,
+            _ => return None,
+        })
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Page::Home => "Home",
+            Page::Scene => "Scene",
+            Page::Toggles => "Toggles and menu",
+            Page::PhysBones => "PhysBones",
+            Page::Animator => "Animator",
+            Page::Build => "Build and upload",
+            Page::Settings => "Settings",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LogLevel {
+    Info,
+    Warning,
+    Error,
+}
+
+struct Loading {
+    rx: Receiver<Msg>,
+    status: String,
+    path: PathBuf,
+    started: Instant,
+}
+
+/// Scene page state.
+#[derive(Default)]
+struct SceneState {
+    selected: Option<usize>,
+    open: HashSet<usize>,
+    filter: String,
+    dock: Dock,
+    /// Collapsed inspector components, by title.
+    collapsed: HashSet<String>,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Dock {
+    #[default]
+    Console,
+    Materials,
+}
+
+pub struct Editor {
+    /// For background threads' repaint requests.
+    ctx: egui::Context,
+    gpu: Arc<Gpu>,
+    settings: Settings,
+    pal: Palette,
+    page: Page,
+    project: Option<Box<Loaded>>,
+    loading: Option<Loading>,
+    scene: SceneState,
+    viewport: Viewport,
+    log: Vec<(LogLevel, String)>,
+    cmds: Vec<WindowCmd>,
+    /// Toggle values set in the Toggles page (preview only until animation playback lands).
+    toggles: Vec<f32>,
+    /// From the command line: applied once the package has opened.
+    start_page: Option<Page>,
+    start_select: Option<String>,
+}
+
+impl Editor {
+    pub fn new(ctx: &egui::Context, gpu: Arc<Gpu>) -> Self {
+        theme::install_fonts(ctx);
+        let settings = Settings::load();
+        let pal = if settings.light {
+            theme::LIGHT
+        } else {
+            theme::DARK
+        };
+        theme::apply(ctx, &pal, !settings.light);
+        let mut e = Editor {
+            ctx: ctx.clone(),
+            gpu,
+            settings,
+            pal,
+            page: Page::Home,
+            project: None,
+            loading: None,
+            scene: SceneState::default(),
+            viewport: Viewport::default(),
+            log: Vec::new(),
+            cmds: Vec::new(),
+            toggles: Vec::new(),
+            start_page: None,
+            start_select: None,
+        };
+        e.info(format!("D3D12 adapter: {}", e.gpu.adapter));
+        // `unbound [package] [--page <name>] [--select <object>]`: opens a package straight
+        // away; the flags pick the page and the selected object once it has loaded.
+        let mut args = std::env::args_os().skip(1);
+        let mut package = None;
+        while let Some(a) = args.next() {
+            match a.to_str() {
+                Some("--page") => {
+                    e.start_page = args.next().and_then(|v| Page::parse(&v.to_string_lossy()));
+                }
+                Some("--select") => {
+                    e.start_select = args.next().map(|v| v.to_string_lossy().into_owned());
+                }
+                _ => package = Some(PathBuf::from(a)),
+            }
+        }
+        if let Some(p) = package {
+            e.open(p);
+        } else if let Some(page) = e.start_page.take() {
+            e.page = page;
+        }
+        e
+    }
+
+    pub fn palette(&self) -> &Palette {
+        &self.pal
+    }
+
+    fn info(&mut self, s: String) {
+        self.log.push((LogLevel::Info, s));
+    }
+
+    fn set_light(&mut self, ctx: &egui::Context, light: bool) {
+        self.settings.light = light;
+        self.pal = if light { theme::LIGHT } else { theme::DARK };
+        theme::apply(ctx, &self.pal, !light);
+        self.viewport.invalidate();
+    }
+
+    /// Starts opening an avatar package.
+    pub fn open(&mut self, path: PathBuf) {
+        self.open_prefab(path, None);
+    }
+
+    fn open_prefab(&mut self, path: PathBuf, prefab: Option<String>) {
+        if self.loading.is_some() {
+            return;
+        }
+        let Some(builtin) = self.settings.builtin_shaders() else {
+            self.log.push((
+                LogLevel::Error,
+                "Unity's built-in shaders folder is not set: choose it in Settings".into(),
+            ));
+            self.page = Page::Settings;
+            return;
+        };
+        let ctx = self.ctx.clone();
+        let rx = project::spawn(
+            path.clone(),
+            prefab,
+            self.gpu.clone(),
+            Paths {
+                builtin_shaders: builtin,
+                cache: self.settings.cache_dir(),
+            },
+            ctx,
+        );
+        self.info(format!("Opening {}", path.display()));
+        self.loading = Some(Loading {
+            rx,
+            status: "Starting".into(),
+            path,
+            started: Instant::now(),
+        });
+        self.page = Page::Scene;
+    }
+
+    pub fn set_folder(&mut self, target: Folder, p: PathBuf) {
+        match target {
+            Folder::BuiltinShaders => self.settings.builtin_shaders = Some(p),
+            Folder::Cache => self.settings.cache_dir = Some(p),
+        }
+        self.settings.save();
+    }
+
+    pub fn take_window_cmds(&mut self) -> Vec<WindowCmd> {
+        std::mem::take(&mut self.cmds)
+    }
+
+    pub fn on_exit(&mut self) {
+        self.settings.save();
+    }
+
+    fn poll_loading(&mut self) {
+        let Some(l) = &mut self.loading else { return };
+        loop {
+            match l.rx.try_recv() {
+                Ok(Msg::Status(s)) => l.status = s,
+                Ok(Msg::Done(r)) => {
+                    let l = self.loading.take().expect("checked");
+                    match r {
+                        Ok(p) => {
+                            self.settings.add_recent(&p.path);
+                            self.settings.save();
+                            self.log.push((
+                                LogLevel::Info,
+                                format!(
+                                    "Opened {} ({}) in {:.1} s",
+                                    p.name,
+                                    p.prefab,
+                                    p.load_time.as_secs_f32()
+                                ),
+                            ));
+                            for w in p.avatar.warnings.iter().chain(&p.scene.warnings) {
+                                self.log.push((LogLevel::Warning, w.clone()));
+                            }
+                            self.toggles = p.parameters.iter().map(|x| x.default).collect();
+                            self.scene = SceneState::default();
+                            self.scene.open.insert(0);
+                            self.viewport = Viewport::default();
+                            if let Some(name) = self.start_select.take() {
+                                self.scene.selected =
+                                    p.avatar.nodes.iter().position(|n| n.name == name);
+                            }
+                            if let Some(page) = self.start_page.take() {
+                                self.page = page;
+                            }
+                            self.project = Some(p);
+                        }
+                        Err(e) => {
+                            self.log
+                                .push((LogLevel::Error, format!("{}: {e}", l.path.display())));
+                        }
+                    }
+                    return;
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    self.loading = None;
+                    self.log
+                        .push((LogLevel::Error, "The loader stopped unexpectedly".into()));
+                    return;
+                }
+            }
+        }
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, painter: &mut Painter, maximized: bool) {
+        self.poll_loading();
+        if ui
+            .ctx()
+            .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O))
+        {
+            self.cmds.push(WindowCmd::OpenDialog);
+        }
+        self.title_bar(ui, maximized);
+        self.status_bar(ui);
+        self.rail(ui);
+        match self.page {
+            Page::Home => self.home(ui),
+            Page::Scene => self.scene_page(ui, painter),
+            Page::Toggles => self.toggles_page(ui),
+            Page::PhysBones => self.physbones_page(ui),
+            Page::Animator => self.animator_page(ui),
+            Page::Build => self.build_page(ui),
+            Page::Settings => self.settings_page(ui),
+        }
+        if self.loading.is_some() {
+            // Keeps the spinner turning.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    }
+
+    fn title_bar(&mut self, ui: &mut egui::Ui, maximized: bool) {
+        let p = self.pal;
+        egui::Panel::top("title")
+            .exact_size(40.0)
+            .frame(Frame::new().fill(p.bg3).inner_margin(Margin {
+                left: 12,
+                right: 0,
+                top: 0,
+                bottom: 0,
+            }))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                let full = ui.max_rect();
+                // The empty title bar moves the window (and double-click maximizes).
+                let bar = ui.interact(
+                    full,
+                    egui::Id::unique("title bar drag"),
+                    Sense::click_and_drag(),
+                );
+                if bar.drag_started_by(egui::PointerButton::Primary) {
+                    self.cmds.push(WindowCmd::Drag);
+                }
+                if bar.double_clicked() {
+                    self.cmds.push(WindowCmd::ToggleMaximize);
+                }
+                ui.painter().hline(
+                    full.x_range(),
+                    full.bottom() - 0.5,
+                    Stroke::new(1.0, p.line),
+                );
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let (r, _) = ui.allocate_exact_size(vec2(24.0, 14.0), Sense::hover());
+                    icons::MARK.paint(ui.painter(), r.expand2(vec2(0.0, 5.0)), p.fg);
+                    let title = self
+                        .project
+                        .as_ref()
+                        .map_or("Unbound".to_string(), |pr| pr.name.clone());
+                    ui.label(
+                        RichText::new(title)
+                            .family(semibold())
+                            .size(13.0)
+                            .color(p.fg),
+                    );
+                    let mut switch_to = None;
+                    if let Some(pr) = &self.project {
+                        let short = |s: &str| {
+                            s.rsplit('/')
+                                .next()
+                                .unwrap_or(s)
+                                .trim_end_matches(".prefab")
+                                .to_string()
+                        };
+                        if pr.prefabs.len() > 1 {
+                            // Packages with several avatars: pick which one to show.
+                            egui::ComboBox::from_id_salt("prefab")
+                                .selected_text(
+                                    RichText::new(short(&pr.prefab)).size(12.0).color(p.mute),
+                                )
+                                .show_ui(ui, |ui| {
+                                    for f in &pr.prefabs {
+                                        if ui.selectable_label(*f == pr.prefab, short(f)).clicked()
+                                            && *f != pr.prefab
+                                        {
+                                            switch_to = Some((pr.path.clone(), f.clone()));
+                                        }
+                                    }
+                                });
+                        } else {
+                            ui.label(RichText::new(short(&pr.prefab)).size(12.0).color(p.mute));
+                        }
+                    }
+                    if let Some((path, prefab)) = switch_to {
+                        self.open_prefab(path, Some(prefab));
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        self.caption_buttons(ui, maximized);
+                        ui.add_space(10.0);
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if self.project.is_some()
+                            && self.page != Page::Build
+                            && widgets::primary(ui, &p, "Build & upload", true).clicked()
+                        {
+                            self.page = Page::Build;
+                        }
+                    });
+                });
+            });
+    }
+
+    fn caption_buttons(&mut self, ui: &mut egui::Ui, maximized: bool) {
+        let p = self.pal;
+        let h = ui.available_height().max(40.0);
+        let buttons: [(&Icon, WindowCmd, bool); 3] = [
+            (&icons::CLOSE, WindowCmd::Close, true),
+            (
+                if maximized {
+                    &icons::RESTORE
+                } else {
+                    &icons::MAXIMIZE
+                },
+                WindowCmd::ToggleMaximize,
+                false,
+            ),
+            (&icons::MINIMIZE, WindowCmd::Minimize, false),
+        ];
+        for (icon, cmd, close) in buttons {
+            let (rect, resp) = ui.allocate_exact_size(vec2(46.0, h), Sense::click());
+            let hot = resp.hovered();
+            if hot {
+                let fill = if close {
+                    egui::Color32::from_rgb(0xc4, 0x2b, 0x1c)
+                } else {
+                    p.bg4
+                };
+                ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
+            }
+            let color = if hot && close {
+                egui::Color32::WHITE
+            } else {
+                p.fg2
+            };
+            icon.paint(
+                ui.painter(),
+                Rect::from_center_size(rect.center(), Vec2::splat(10.0)),
+                color,
+            );
+            if resp.clicked() {
+                self.cmds.push(cmd);
+            }
+        }
+    }
+
+    fn rail(&mut self, ui: &mut egui::Ui) {
+        let p = self.pal;
+        let has_project = self.project.is_some();
+        egui::Panel::left("rail")
+            .exact_size(52.0)
+            .resizable(false)
+            .frame(
+                Frame::new()
+                    .fill(p.bg3)
+                    .inner_margin(Margin::symmetric(8, 8)),
+            )
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                let full = ui.max_rect().expand2(vec2(8.0, 8.0));
+                ui.painter()
+                    .vline(full.right() - 0.5, full.y_range(), Stroke::new(1.0, p.line));
+                ui.spacing_mut().item_spacing.y = 4.0;
+                let item = |ui: &mut egui::Ui, page: Page, current: Page, enabled: bool| -> bool {
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+                    let on = page == current;
+                    let resp = resp.on_hover_text(if enabled {
+                        page.label().to_string()
+                    } else {
+                        format!("{} (open an avatar first)", page.label())
+                    });
+                    let painter = ui.painter();
+                    if on {
+                        painter.rect_filled(rect, CornerRadius::same(8), p.sel);
+                        painter.rect_filled(
+                            Rect::from_min_size(rect.min, vec2(2.0, rect.height()))
+                                .shrink2(vec2(0.0, 6.0)),
+                            CornerRadius::same(1),
+                            p.accent,
+                        );
+                    } else if resp.hovered() && enabled {
+                        painter.rect_filled(rect, CornerRadius::same(8), p.bg4);
+                    }
+                    let color = if on {
+                        p.white
+                    } else if enabled {
+                        p.mute
+                    } else {
+                        p.mute.gamma_multiply(0.35)
+                    };
+                    page.icon().paint(
+                        painter,
+                        Rect::from_center_size(rect.center(), Vec2::splat(18.0)),
+                        color,
+                    );
+                    enabled && resp.clicked()
+                };
+                ui.vertical_centered(|ui| {
+                    let current = self.page;
+                    for page in [
+                        Page::Home,
+                        Page::Scene,
+                        Page::Toggles,
+                        Page::PhysBones,
+                        Page::Animator,
+                        Page::Build,
+                    ] {
+                        let enabled = page == Page::Home
+                            || has_project
+                            || (page == Page::Scene && self.loading.is_some());
+                        if item(ui, page, current, enabled) {
+                            self.page = page;
+                        }
+                    }
+                    ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+                        if item(ui, Page::Settings, current, true) {
+                            self.page = Page::Settings;
+                        }
+                    });
+                });
+            });
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let p = self.pal;
+        egui::Panel::bottom("status")
+            .exact_size(28.0)
+            .frame(Frame::new().fill(p.bg3))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                let full = ui.max_rect();
+                ui.painter()
+                    .hline(full.x_range(), full.top() + 0.5, Stroke::new(1.0, p.line));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    if let Some(l) = &self.loading {
+                        ui.add_space(12.0);
+                        ui.add(egui::Spinner::new().size(12.0).color(p.mute));
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · {:.0} s",
+                                l.status,
+                                l.started.elapsed().as_secs_f32()
+                            ))
+                            .size(12.0)
+                            .color(p.mute),
+                        );
+                        return;
+                    }
+                    let Some(pr) = &self.project else {
+                        ui.add_space(12.0);
+                        ui.label(RichText::new("No avatar open").size(12.0).color(p.mute));
+                        return;
+                    };
+                    let stats = perf::stats(&pr.stats);
+                    let rank = perf::overall(&stats);
+                    let bad = rank >= perf::Rank::Poor;
+                    if status_segment(ui, &p, None, "PC", rank.name(), bad).clicked() {
+                        self.page = Page::Build;
+                    }
+                    let tris = &stats[0];
+                    status_segment(ui, &p, None, &widgets::thousands(tris.value), "tris", false);
+                    status_segment(
+                        ui,
+                        &p,
+                        None,
+                        &pr.stats.material_slots.to_string(),
+                        "material slots",
+                        false,
+                    );
+                    let warnings = self
+                        .log
+                        .iter()
+                        .filter(|(l, _)| *l == LogLevel::Warning)
+                        .count();
+                    let errors = self
+                        .log
+                        .iter()
+                        .filter(|(l, _)| *l == LogLevel::Error)
+                        .count();
+                    if errors > 0 {
+                        status_segment(
+                            ui,
+                            &p,
+                            Some((&icons::ERROR, p.bad)),
+                            &format!("{errors} errors"),
+                            "",
+                            true,
+                        );
+                    }
+                    if warnings > 0 {
+                        let r = status_segment(
+                            ui,
+                            &p,
+                            Some((&icons::WARN, p.warn)),
+                            &format!("{warnings} warnings"),
+                            "",
+                            true,
+                        );
+                        if r.clicked() {
+                            self.page = Page::Scene;
+                            self.scene.dock = Dock::Console;
+                        }
+                    }
+                    let n = pr.parameters.len();
+                    let bits: u32 = pr.parameters.iter().map(param_bits).sum();
+                    if n > 0 {
+                        status_segment(
+                            ui,
+                            &p,
+                            None,
+                            &format!("{bits} / 256"),
+                            "parameter bits",
+                            false,
+                        );
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_space(12.0);
+                        ui.label(RichText::new(&self.gpu.adapter).size(12.0).color(p.mute));
+                    });
+                });
+            });
+    }
+}

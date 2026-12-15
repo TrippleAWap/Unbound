@@ -5,4 +5,30 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[[bin]]
+name = "unbound"
+path = "src/main.rs"
+
 [dependencies]
+# egui-wgpu lags the renderer's wgpu, so the editor paints egui itself (src/painter.rs).
+egui = { version = "0.38", default-features = false, features = ["bytemuck", "default_fonts"] }
+egui-winit = { version = "0.38", default-features = false, features = ["clipboard", "links"] }
+winit = "0.30"
+wgpu = { version = "31", default-features = false, features = ["dx12", "wgsl"] }
+bytemuck = "1"
+png = "0.18"
+serde_json = "1"
+import = { path = "../../crates/import" }
+renderer = { path = "../../crates/renderer" }
+
+[target.'cfg(windows)'.dependencies]
+shader-compiler = { path = "../../crates/shader-compiler" }
+# Already in the tree through wgpu's D3D12 backend; the editor uses its file dialog and
+# thread priority APIs.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+] }

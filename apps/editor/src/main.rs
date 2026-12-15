@@ -1,3 +1,39 @@
+//! Unbound: the avatar editor (PLAN Phase 4). egui on wgpu, on the preview renderer's own
+//! D3D12 device, in an undecorated window with the title bar drawn by the editor
+//! (design: `docs/design/editor-mockups/A-final`).
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+#[cfg(not(windows))]
 fn main() {
-    eprintln!("editor: not implemented yet, see PLAN.md");
+    eprintln!("unbound: the editor runs on Windows only for now (D3D12 preview, PLAN §1)");
+}
+
+#[cfg(windows)]
+mod app;
+#[cfg(windows)]
+mod dialog;
+#[cfg(windows)]
+mod icons;
+#[cfg(windows)]
+mod painter;
+#[cfg(windows)]
+mod perf;
+#[cfg(windows)]
+mod project;
+#[cfg(windows)]
+mod settings;
+#[cfg(windows)]
+mod theme;
+#[cfg(windows)]
+mod ui;
+#[cfg(windows)]
+mod viewport;
+
+#[cfg(windows)]
+fn main() {
+    if let Err(e) = app::run() {
+        eprintln!("unbound: {e}");
+        std::process::exit(1);
+    }
 }

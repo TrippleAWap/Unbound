@@ -1,0 +1,228 @@
+//! Opening an avatar package on a background thread: read the package, import the avatar,
+//! compile its shaders and upload it to the GPU, reporting progress to the UI.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use import::avatar::Avatar;
+use import::controller::{
+    Controller, Descriptor, ExpressionParameter, descriptor, expression_parameters,
+};
+use import::project::Project;
+use renderer::animate::AnimState;
+use renderer::animator::layer_type_name;
+use renderer::assets::ShaderFiles;
+use renderer::gpu::Gpu;
+use renderer::scene::{Scene, SceneOptions};
+use renderer::shaders::ShaderCompiler;
+use shader_compiler::unity::Environment;
+
+/// A playable layer of the avatar descriptor.
+pub struct LayerInfo {
+    pub kind: &'static str,
+    /// Controller name and its layer and state counts; `None` = VRChat's default controller.
+    pub controller: Option<(String, usize, usize)>,
+}
+
+/// Counts shown in the status bar and the build page.
+#[derive(Default, Clone, Copy)]
+pub struct Stats {
+    pub triangles: usize,
+    pub skinned_meshes: usize,
+    pub material_slots: usize,
+    pub bones: usize,
+}
+
+/// An opened avatar.
+pub struct Loaded {
+    pub path: PathBuf,
+    /// The package's file name without extension.
+    pub name: String,
+    /// The avatar prefab shown.
+    pub prefab: String,
+    /// Every avatar prefab (with a VRCAvatarDescriptor) in the package.
+    pub prefabs: Vec<String>,
+    pub project: Project,
+    pub avatar: Avatar,
+    pub scene: Scene,
+    pub descriptor: Option<Descriptor>,
+    pub parameters: Vec<ExpressionParameter>,
+    pub layers: Vec<LayerInfo>,
+    pub stats: Stats,
+    pub load_time: Duration,
+}
+
+pub enum Msg {
+    Status(String),
+    Done(Result<Box<Loaded>, String>),
+}
+
+/// Where the loader finds Unity's shader includes and keeps its caches.
+pub struct Paths {
+    pub builtin_shaders: PathBuf,
+    pub cache: PathBuf,
+}
+
+/// Starts opening `path` (its first avatar prefab unless `prefab` names one).
+pub fn spawn(
+    path: PathBuf,
+    prefab: Option<String>,
+    gpu: Arc<Gpu>,
+    paths: Paths,
+    ctx: egui::Context,
+) -> Receiver<Msg> {
+    let (tx, rx) = channel();
+    std::thread::Builder::new()
+        .name("open avatar".into())
+        .spawn(move || {
+            lower_priority();
+            let status = |s: &str| {
+                let _ = tx.send(Msg::Status(s.into()));
+                ctx.request_repaint();
+            };
+            let r = load(&path, prefab, &gpu, &paths, &status).map(Box::new);
+            let _ = tx.send(Msg::Done(r));
+            ctx.request_repaint();
+        })
+        .expect("spawn loader thread");
+    rx
+}
+
+/// Keeps the UI (and the rest of the PC) responsive while shaders compile (PLAN §8).
+fn lower_priority() {
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+    };
+    // SAFETY: changes only this thread's own priority.
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
+}
+
+fn load(
+    path: &Path,
+    prefab: Option<String>,
+    gpu: &Gpu,
+    paths: &Paths,
+    status: &dyn Fn(&str),
+) -> Result<Loaded, String> {
+    let t0 = Instant::now();
+    status("Reading package");
+    let mut project = Project::open_unitypackage(path)?;
+    let mut all: Vec<(String, String)> = project
+        .assets
+        .iter()
+        .filter(|(_, a)| a.path.ends_with(".prefab"))
+        .map(|(g, a)| (a.path.clone(), g.clone()))
+        .collect();
+    all.sort();
+    let prefabs: Vec<String> = all
+        .iter()
+        .filter(|(_, g)| matches!(descriptor(&project, g), Ok(Some(_))))
+        .map(|(p, _)| p.clone())
+        .collect();
+    let prefab = match prefab {
+        Some(p) => p,
+        None => prefabs
+            .first()
+            .cloned()
+            .ok_or("no avatar in this package (no prefab has a VRC Avatar Descriptor)")?,
+    };
+
+    status("Importing the avatar");
+    let avatar = import::avatar::load(&mut project, &prefab)?;
+    let guid = project
+        .guid_of(&prefab)
+        .ok_or("prefab not in package")?
+        .to_string();
+    let descriptor = descriptor(&project, &guid)?;
+    let parameters = descriptor
+        .as_ref()
+        .and_then(|d| d.expression_parameters.as_ref())
+        .and_then(|g| expression_parameters(&project, g).ok())
+        .unwrap_or_default();
+    let layers = descriptor
+        .iter()
+        .flat_map(|d| &d.layers)
+        .map(|l| LayerInfo {
+            kind: layer_type_name(l.ty),
+            controller: l
+                .controller
+                .as_ref()
+                .and_then(|g| Controller::load(&project, g).ok())
+                .map(|c| (c.name.clone(), c.layers.len(), c.states.len())),
+        })
+        .collect();
+
+    status("Compiling shaders (the first open of an avatar can take a few minutes)");
+    let builtin = &paths.builtin_shaders;
+    std::fs::create_dir_all(&paths.cache).map_err(|e| format!("{}: {e}", paths.cache.display()))?;
+    let mut files = ShaderFiles::new(&project, &paths.cache.join("renderer-project"), builtin)?;
+    let compiler = ShaderCompiler {
+        env: Environment {
+            cg_includes: builtin.join("CGIncludes"),
+            project_root: Some(files.project_root.clone()),
+            linear: true,
+        },
+        cache_dir: paths.cache.join("shader-cache"),
+    };
+    let mut scene = Scene::new(
+        gpu,
+        &avatar,
+        &project,
+        &mut files,
+        &compiler,
+        &SceneOptions::default(),
+    )?;
+    status("Uploading");
+    scene.update(gpu, &avatar, &AnimState::rest(&avatar));
+
+    let stats = stats(&avatar);
+    let name = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(Loaded {
+        path: path.to_path_buf(),
+        name,
+        prefab,
+        prefabs,
+        project,
+        avatar,
+        scene,
+        descriptor,
+        parameters,
+        layers,
+        stats,
+        load_time: t0.elapsed(),
+    })
+}
+
+fn stats(av: &Avatar) -> Stats {
+    let mut s = Stats::default();
+    let mut bones: BTreeSet<usize> = BTreeSet::new();
+    // VRChat counts disabled objects too.
+    for r in &av.renderers {
+        s.skinned_meshes += 1;
+        s.material_slots += r.materials.len();
+        if let Some(m) = r.mesh.as_ref().and_then(|(g, _)| av.meshes.get(g)) {
+            s.triangles += m.indices.len() / 3;
+        }
+        bones.extend(r.bones.iter().flatten());
+    }
+    s.bones = bones.len();
+    s
+}
+
+/// Triangles of a node's renderer, if it has one.
+pub fn node_triangles(av: &Avatar, node: usize) -> Option<usize> {
+    av.renderers
+        .iter()
+        .find(|r| r.node == node)
+        .and_then(|r| r.mesh.as_ref())
+        .and_then(|(g, _)| av.meshes.get(g))
+        .map(|m| m.indices.len() / 3)
+}

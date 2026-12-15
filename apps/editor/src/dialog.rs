@@ -1,0 +1,68 @@
+//! Windows' own file dialogs (IFileOpenDialog), owned by the editor window.
+
+use std::path::PathBuf;
+
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+};
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::{
+    FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+};
+use windows::core::w;
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use winit::window::Window;
+
+/// Asks for a `.unitypackage` to open.
+pub fn open_package(owner: &Window) -> Option<PathBuf> {
+    show(owner, false)
+}
+
+/// Asks for a folder.
+pub fn pick_folder(owner: &Window) -> Option<PathBuf> {
+    show(owner, true)
+}
+
+fn hwnd(w: &Window) -> Option<HWND> {
+    match w.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut _)),
+        _ => None,
+    }
+}
+
+fn show(owner: &Window, folders: bool) -> Option<PathBuf> {
+    // SAFETY: plain COM calls on this (the UI) thread; every out-pointer is owned here and the
+    // returned string is freed with CoTaskMemFree as the API requires.
+    unsafe {
+        // Already initialized (winit sets up OLE for drag and drop) is fine.
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let d: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let mut opts = d.GetOptions().ok()?;
+        opts |= FOS_FORCEFILESYSTEM;
+        if folders {
+            opts |= FOS_PICKFOLDERS;
+        } else {
+            let spec = [
+                COMDLG_FILTERSPEC {
+                    pszName: w!("Avatar package (*.unitypackage)"),
+                    pszSpec: w!("*.unitypackage"),
+                },
+                COMDLG_FILTERSPEC {
+                    pszName: w!("All files"),
+                    pszSpec: w!("*.*"),
+                },
+            ];
+            d.SetFileTypes(&spec).ok()?;
+        }
+        d.SetOptions(opts).ok()?;
+        // Err when cancelled.
+        d.Show(hwnd(owner)).ok()?;
+        let item = d.GetResult().ok()?;
+        let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = name.to_string().ok();
+        CoTaskMemFree(Some(name.0 as *const _));
+        path.map(PathBuf::from)
+    }
+}

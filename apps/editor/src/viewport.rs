@@ -1,0 +1,258 @@
+//! The 3D viewport: an orbit camera around the avatar, drawn by the preview renderer into a
+//! texture that egui shows. It re-renders only when something changed.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use egui::{Rect, Sense, TextureId, TextureOptions, pos2};
+use renderer::gpu::Gpu;
+use renderer::scene::Scene;
+use renderer::uniforms::{Camera, Lighting, Shadows, euler_deg};
+
+use crate::painter::Painter;
+
+/// Orbit camera, in Unity's conventions (left-handed, Y up, camera looks along +Z).
+#[derive(Clone, Copy, Debug)]
+pub struct Orbit {
+    /// Degrees around Y.
+    pub yaw: f32,
+    /// Degrees; positive looks down.
+    pub pitch: f32,
+    pub distance: f32,
+    pub target: [f32; 3],
+    pub fov: f32,
+}
+
+impl Orbit {
+    /// Frames bounds from the front (the avatar faces +Z, so the camera looks along −Z).
+    pub fn framing(lo: [f32; 3], hi: [f32; 3]) -> Self {
+        let fov = 30.0f32;
+        let center: [f32; 3] = std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0);
+        let height = (hi[1] - lo[1]).max(0.1);
+        Orbit {
+            yaw: 180.0,
+            pitch: 0.0,
+            distance: height * 0.62 / (fov.to_radians() / 2.0).tan(),
+            target: center,
+            fov,
+        }
+    }
+
+    fn basis(&self) -> ([f32; 3], [f32; 3], [f32; 3]) {
+        let (sy, cy) = self.yaw.to_radians().sin_cos();
+        let (sp, cp) = self.pitch.to_radians().sin_cos();
+        let forward = [sy * cp, -sp, cy * cp];
+        let right = [cy, 0.0, -sy];
+        let up = [sy * sp, cp, cy * sp];
+        (forward, right, up)
+    }
+
+    pub fn camera(&self) -> Camera {
+        let (f, _, _) = self.basis();
+        Camera {
+            position: std::array::from_fn(|k| self.target[k] - f[k] * self.distance),
+            rotation: euler_deg([self.pitch, self.yaw, 0.0]),
+            fov_y: self.fov,
+            near: (self.distance * 0.01).clamp(0.001, 0.05),
+            far: 100.0,
+            depth_texture: false,
+        }
+    }
+
+    pub fn rotate(&mut self, dx: f32, dy: f32) {
+        self.yaw += dx * 0.3;
+        self.pitch = (self.pitch + dy * 0.3).clamp(-89.0, 89.0);
+    }
+
+    /// Moves the target so the point under the cursor follows it (`view_h` in points).
+    pub fn pan(&mut self, dx: f32, dy: f32, view_h: f32) {
+        let (_, r, u) = self.basis();
+        let k = 2.0 * (self.fov.to_radians() / 2.0).tan() * self.distance / view_h.max(1.0);
+        for i in 0..3 {
+            self.target[i] += (-r[i] * dx + u[i] * dy) * k;
+        }
+    }
+
+    pub fn zoom(&mut self, scroll: f32) {
+        self.distance = (self.distance * (-scroll * 0.0015).exp()).clamp(0.05, 50.0);
+    }
+}
+
+pub struct Viewport {
+    pub orbit: Option<Orbit>,
+    pub lighting: Lighting,
+    texture: Option<(TextureId, (u32, u32))>,
+    dirty: bool,
+    /// What the shown image was rendered with: camera, size, and whether it was a quick
+    /// (interactive) frame.
+    shown: Option<(Orbit, (u32, u32), bool)>,
+    /// A render is still running on the GPU. At most one is queued at a time, so a moving
+    /// camera never builds up a backlog of frames that the UI then waits behind.
+    busy: Arc<AtomicBool>,
+    /// GPU time of the last render in microseconds, for the stats readout.
+    gpu_us: Arc<AtomicU32>,
+    /// Last camera input; the full-quality frame follows once it is this long ago.
+    last_input: Option<Instant>,
+}
+
+/// How long the camera must be still before the full-quality frame.
+const SETTLE: Duration = Duration::from_millis(150);
+
+impl Default for Viewport {
+    fn default() -> Self {
+        Viewport {
+            orbit: None,
+            // Unity's new-scene light, with its soft shadows on.
+            lighting: Lighting {
+                shadows: Some(Shadows::default()),
+                ..Lighting::default()
+            },
+            texture: None,
+            dirty: true,
+            shown: None,
+            busy: Arc::default(),
+            gpu_us: Arc::default(),
+            last_input: None,
+        }
+    }
+}
+
+impl Viewport {
+    pub fn invalidate(&mut self) {
+        self.dirty = true;
+    }
+
+    /// GPU time of the last render.
+    pub fn last_render_ms(&self) -> f32 {
+        self.gpu_us.load(Ordering::Relaxed) as f32 / 1000.0
+    }
+
+    /// Frames the scene again.
+    pub fn frame_all(&mut self, scene: &Scene) {
+        let (lo, hi) = scene.bounds();
+        self.orbit = Some(Orbit::framing(lo, hi));
+        self.dirty = true;
+    }
+
+    /// Lays out the viewport in `rect`, handles camera input and draws the avatar.
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: Rect,
+        painter: &mut Painter,
+        gpu: &Gpu,
+        scene: &mut Scene,
+        background: egui::Color32,
+    ) -> egui::Response {
+        if self.orbit.is_none() {
+            self.frame_all(scene);
+        }
+        let response = ui.interact(rect, egui::Id::unique("viewport"), Sense::click_and_drag());
+        let orbit = self.orbit.as_mut().expect("framed above");
+        let before = *orbit;
+        let d = response.drag_delta();
+        let (shift, scroll) = ui.input(|i| (i.modifiers.shift, i.smooth_scroll_delta.y));
+        if response.dragged_by(egui::PointerButton::Middle)
+            || (response.dragged_by(egui::PointerButton::Primary) && shift)
+        {
+            orbit.pan(d.x, d.y, rect.height());
+        } else if response.dragged_by(egui::PointerButton::Primary)
+            || response.dragged_by(egui::PointerButton::Secondary)
+        {
+            orbit.rotate(d.x, d.y);
+        }
+        if response.hovered() && scroll != 0.0 {
+            orbit.zoom(scroll);
+        }
+        if response.double_clicked()
+            || (response.hovered() && ui.input(|i| i.key_pressed(egui::Key::F)))
+        {
+            let (lo, hi) = scene.bounds();
+            *orbit = Orbit::framing(lo, hi);
+        }
+        let orbit = *orbit;
+        let now = Instant::now();
+        if response.dragged() || !same(&before, &orbit) {
+            self.last_input = Some(now);
+        }
+
+        // While the camera moves: half resolution and no shadows (the shadow map and the
+        // depth prepass draw every mesh twice more). The full frame follows once it settles.
+        let quick = self
+            .last_input
+            .is_some_and(|t| now.duration_since(t) < SETTLE);
+        let scale = if quick { 0.5 } else { 1.0 };
+        let ppp = ui.ctx().pixels_per_point() * scale;
+        let size = (
+            (rect.width() * ppp).round().max(1.0) as u32,
+            (rect.height() * ppp).round().max(1.0) as u32,
+        );
+        let stale = self.dirty
+            || self
+                .shown
+                .is_none_or(|(o, s, q)| !same(&o, &orbit) || s != size || q != quick);
+        // Fire completion callbacks of earlier renders.
+        let _ = gpu.device.poll(wgpu::PollType::Poll);
+        if stale && !self.busy.load(Ordering::Acquire) {
+            self.dirty = false;
+            self.shown = Some((orbit, size, quick));
+            let lin = |v: u8| f64::from(renderer::uniforms::srgb_to_linear(f32::from(v) / 255.0));
+            let c = background;
+            scene.background = [lin(c.r()), lin(c.g()), lin(c.b()), 1.0];
+            let lighting = if quick {
+                Lighting {
+                    shadows: None,
+                    ..self.lighting.clone()
+                }
+            } else {
+                self.lighting.clone()
+            };
+            let texture = scene.render_texture(gpu, &orbit.camera(), &lighting, 0.0, size);
+            let view = texture.create_view(&Default::default());
+            let opts = TextureOptions::LINEAR;
+            match &mut self.texture {
+                Some((id, s)) => {
+                    painter.update_view(&gpu.device, *id, &view, opts);
+                    *s = size;
+                }
+                None => {
+                    let id = painter.register_view(&gpu.device, &view, opts);
+                    self.texture = Some((id, size));
+                }
+            }
+            self.busy.store(true, Ordering::Release);
+            let (busy, gpu_us, ctx) = (self.busy.clone(), self.gpu_us.clone(), ui.ctx().clone());
+            gpu.queue.on_submitted_work_done(move || {
+                gpu_us.store(now.elapsed().as_micros() as u32, Ordering::Relaxed);
+                busy.store(false, Ordering::Release);
+                ctx.request_repaint();
+            });
+        } else if stale {
+            // Waiting for the GPU: look again shortly (the callback only fires on a poll).
+            ui.ctx().request_repaint_after(Duration::from_millis(4));
+        }
+        if quick {
+            // Comes back for the full frame once the camera settles.
+            ui.ctx().request_repaint_after(SETTLE);
+        }
+        if let Some((id, _)) = self.texture {
+            // The render texture is upside down (Unity on D3D): flip V.
+            ui.painter().image(
+                id,
+                rect,
+                Rect::from_min_max(pos2(0.0, 1.0), pos2(1.0, 0.0)),
+                egui::Color32::WHITE,
+            );
+        }
+        response
+    }
+}
+
+fn same(a: &Orbit, b: &Orbit) -> bool {
+    a.yaw == b.yaw
+        && a.pitch == b.pitch
+        && a.distance == b.distance
+        && a.target == b.target
+        && a.fov == b.fov
+}
