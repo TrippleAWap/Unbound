@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-Planning/scaffold stage: crates are empty stubs. **PLAN.md is the source of truth**: read it before any work. Don't start feature work until the user explicitly says "build"; until then, discuss and update the plan.
+Building (the user said "build"). **PLAN.md is the source of truth**: read it before any work. Done so far: bundle writer + shader compile path (Phases 1–3 slices), `.unitypackage`/YAML import, and a preview renderer that draws real avatars with their compiled shaders and plays generic and humanoid clips. Not yet: egui editor, MCP server, `apps/*`.
 
 ## Hard rules (PLAN §1)
 
@@ -31,13 +31,20 @@ cargo test -p <crate> <test_name>           # single test
 cargo test --workspace --features gpu-tests -- --test-threads=1   # GPU tests (once they exist)
 ```
 
+Preview a `.unitypackage` avatar (Windows; first run compiles shaders with FXC, minutes for locked Poiyomi; cached in `target/shader-cache`):
+
+```powershell
+cargo run --release -p renderer --example render_avatar -- <pkg> <prefab path> fixtures/large/builtin_shaders-2022.3.22f1 <out dir>
+cargo run --release -p renderer --example animate -- <pkg> <prefab path> fixtures/large/builtin_shaders-2022.3.22f1 <out dir> [clip filter...]
+```
+
 ## Architecture
 
 Cargo workspace: `crates/*` (libraries) and `apps/*` (binaries: `editor`, `mcp-server`).
 
 Data flow: `import` (glTF/VRM/FBX/PMX/.unitypackage) → `avatar` (the `avatar.json` recipe: humanoid map, VRChat components, expressions, animators) → `builder` → `unity-format` (UnityFS bundle + SerializedFile writer) → `.vrca`. The editor and the MCP server are two front ends over the same operations.
 
-Shaders: `shaderlab` parses ShaderLab (properties, passes, render state, keywords) → `shader-compiler` compiles each variant once: HLSL → DXBC via Windows' `d3dcompiler_47.dll` (shipped in the bundle), then that DXBC → SPIR-V (vkd3d-shader) for `renderer`, which emulates Unity's Built-in pipeline on wgpu. Never add a second HLSL compiler path; the preview must show what ships.
+Shaders: `shaderlab` parses ShaderLab (properties, passes, render state, keywords) → `shader-compiler` compiles each variant once: HLSL → DXBC via Windows' `d3dcompiler_47.dll` (shipped in the bundle), and `renderer` runs that same DXBC on wgpu's D3D12 backend (shader passthrough; `shader_compiler::patch` renumbers registers to wgpu's binding model), emulating Unity's Built-in forward path. A vkd3d/SPIR-V path for non-Windows is later work. Never add a second HLSL compiler path; the preview must show what ships.
 
 Target Unity version is data, not code: format tables are keyed by version (2022.3.22f1 now, Unity 6 track planned). Phase 1 is a vertical slice proving VRChat loads our bundle; that gates everything else.
 

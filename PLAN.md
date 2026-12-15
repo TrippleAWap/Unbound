@@ -5,7 +5,7 @@ their real shaders through wgpu, lets you edit them by hand or through an MCP
 server, and writes a VRChat-loadable PC avatar bundle, **without Unity in the
 product**.
 
-Status: **planning / scaffold only.** No feature code yet. Work starts when the user says "build".
+Status: **building.** See each phase's status notes.
 
 ---
 
@@ -112,6 +112,12 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
 - Editor (egui on wgpu, same device as `renderer`) and MCP server, with a **single owner process** for a project (the other front end
   connects to it), so the two never edit one project at the same time.
 - **Exit:** fixture avatars render at SSIM ≥ 0.95; MCP `render_preview` matches editor output.
+- **Status (2026-12-14):** offscreen renderer works on a real avatar package (locked Poiyomi,
+  28 materials): DXBC via wgpu DX12 passthrough, CPU skinning + blend shapes, one directional
+  light + flat SH ambient, ForwardBase passes only (no ForwardAdd, shadows, GrabPass yet),
+  4× MSAA. Animation: generic clip curves (toggles, blend shapes incl. hash-obfuscated names,
+  material props, transforms) and humanoid muscles from the Avatar asset's axes (no twist
+  distribution, IK goals or animator controller yet). Not yet compared to Unity (no SSIM).
 
 ### Phase 5: Avatar
 - Humanoid `Avatar` (AvatarConstant), validated vs ≥ 10 rigs.
