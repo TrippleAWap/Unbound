@@ -36,8 +36,35 @@ pub struct SamplerKey {
     pub filter: Filter,
     /// U and V address modes.
     pub wrap: [Wrap; 2],
-    /// Anisotropy (1, 2, 4, 8 or 16; ignored for point filtering).
+    /// Anisotropy, 1–16 (1 = off; ignored for point filtering).
     pub aniso: u16,
+}
+
+/// `QualitySettings.anisotropicTextures`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Anisotropic {
+    /// Off for every texture.
+    Disable,
+    /// Each texture's `anisoLevel`.
+    PerTexture,
+    /// Every texture at least 9 (Unity's default forced minimum), the default of Unity's
+    /// "Very High" and "Ultra" PC quality levels.
+    #[default]
+    ForceEnable,
+}
+
+impl Anisotropic {
+    /// The level a texture with importer `aniso` samples with (−1 = Unity's default, 1;
+    /// 0 stays off even when forced [uncertain]).
+    pub fn level(self, aniso: i32) -> u16 {
+        let a = if aniso < 0 { 1 } else { aniso.min(16) };
+        match self {
+            Anisotropic::Disable => 1,
+            Anisotropic::PerTexture => a.max(1) as u16,
+            Anisotropic::ForceEnable if a == 0 => 1,
+            Anisotropic::ForceEnable => a.max(9) as u16,
+        }
+    }
 }
 
 impl SamplerKey {
@@ -56,7 +83,7 @@ impl SamplerKey {
         SamplerKey {
             filter,
             wrap: [w(wrap[0]), w(wrap[1])],
-            aniso: aniso_level(aniso),
+            aniso: aniso.clamp(1, 16) as u16,
         }
     }
 
@@ -98,19 +125,9 @@ impl SamplerKey {
     }
 }
 
-fn aniso_level(a: i32) -> u16 {
-    match a {
-        ..=1 => 1,
-        2..=3 => 2,
-        4..=7 => 4,
-        8..=15 => 8,
-        _ => 16,
-    }
-}
-
 const FILTERS: [Filter; 3] = [Filter::Point, Filter::Bilinear, Filter::Trilinear];
 const WRAPS: [Wrap; 3] = [Wrap::Repeat, Wrap::Clamp, Wrap::Mirror];
-const ANISO: [u16; 5] = [1, 2, 4, 8, 16];
+const ANISO: std::ops::RangeInclusive<u16> = 1..=16;
 
 /// Every sampler state, created up front with known heap slots.
 pub struct SamplerPalette {
@@ -136,8 +153,11 @@ impl SamplerPalette {
         for &filter in &FILTERS {
             for &wu in &WRAPS {
                 for &wv in &WRAPS {
-                    for &aniso in &ANISO {
+                    for aniso in ANISO.clone() {
+                        // Unity on D3D11 switches any non-point sampler with anisotropy to
+                        // D3D11_FILTER_ANISOTROPIC, which also filters between mips.
                         let lin = filter != Filter::Point;
+                        let clamp = if lin { aniso } else { 1 };
                         let f = if lin {
                             wgpu::FilterMode::Linear
                         } else {
@@ -150,17 +170,12 @@ impl SamplerPalette {
                             address_mode_w: addr(wu),
                             mag_filter: f,
                             min_filter: f,
-                            mipmap_filter: if filter == Filter::Trilinear {
+                            mipmap_filter: if filter == Filter::Trilinear || clamp > 1 {
                                 wgpu::MipmapFilterMode::Linear
                             } else {
                                 wgpu::MipmapFilterMode::Nearest
                             },
-                            // wgpu requires linear filtering for anisotropy.
-                            anisotropy_clamp: if lin && filter == Filter::Trilinear {
-                                aniso
-                            } else {
-                                1
-                            },
+                            anisotropy_clamp: clamp,
                             ..Default::default()
                         };
                         // Identical descriptors share a heap slot.
@@ -203,7 +218,7 @@ impl SamplerPalette {
     /// Heap slot of a sampler state.
     pub fn slot(&self, key: SamplerKey) -> u32 {
         let key = SamplerKey {
-            aniso: aniso_level(i32::from(key.aniso)),
+            aniso: key.aniso.clamp(1, 16),
             ..key
         };
         self.keys
@@ -257,6 +272,18 @@ impl Gpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anisotropic_levels_follow_quality_mode() {
+        use super::Anisotropic::*;
+        assert_eq!(ForceEnable.level(-1), 9);
+        assert_eq!(ForceEnable.level(1), 9);
+        assert_eq!(ForceEnable.level(12), 12);
+        assert_eq!(ForceEnable.level(0), 1);
+        assert_eq!(PerTexture.level(1), 1);
+        assert_eq!(PerTexture.level(5), 5);
+        assert_eq!(Disable.level(16), 1);
+    }
 
     #[test]
     fn parses_inline_sampler_names() {

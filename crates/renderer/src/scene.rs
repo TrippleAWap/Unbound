@@ -21,7 +21,7 @@ use unity_assets::mesh::{IndexFormat, Mesh, Topology};
 
 use crate::animate::AnimState;
 use crate::assets::{ShaderFiles, load_texture};
-use crate::gpu::{Gpu, SamplerKey};
+use crate::gpu::{Anisotropic, Gpu, SamplerKey};
 use crate::math::{self, Mat4};
 use crate::pose;
 use crate::shaders::{ShaderCompiler, ShaderSource, passes};
@@ -107,6 +107,8 @@ pub struct SceneOptions {
     /// Compile `ShadowCaster` passes and ForwardBase `SHADOWS_SCREEN` variants for
     /// [`Lighting::shadows`].
     pub shadows: bool,
+    /// Anisotropic filtering of material textures (`QualitySettings.anisotropicTextures`).
+    pub anisotropic: Anisotropic,
 }
 
 impl Default for SceneOptions {
@@ -116,6 +118,7 @@ impl Default for SceneOptions {
             compile_threads: 3,
             forward_add: true,
             shadows: true,
+            anisotropic: Anisotropic::default(),
         }
     }
 }
@@ -343,7 +346,7 @@ impl Scene {
                     continue;
                 }
                 let t = match load_texture(project, guid) {
-                    Ok(t) => Some(Arc::new(upload_texture(gpu, &t))),
+                    Ok(t) => Some(Arc::new(upload_texture(gpu, &t, opts.anisotropic))),
                     Err(e) => {
                         warnings.push(format!("{}: {e}", m.material.name));
                         None
@@ -1486,7 +1489,7 @@ impl ShadowGpu {
     }
 }
 
-fn upload_texture(gpu: &Gpu, t: &crate::assets::TextureData) -> GpuTexture {
+fn upload_texture(gpu: &Gpu, t: &crate::assets::TextureData, aniso: Anisotropic) -> GpuTexture {
     use wgpu::util::DeviceExt;
     let base = &t.layers[0][0];
     let format = if t.settings.srgb {
@@ -1534,7 +1537,7 @@ fn upload_texture(gpu: &Gpu, t: &crate::assets::TextureData) -> GpuTexture {
         }),
         _texture: texture,
         size: (base.width, base.height),
-        sampler: SamplerKey::from_import(s.filter, s.wrap, s.aniso),
+        sampler: SamplerKey::from_import(s.filter, s.wrap, i32::from(aniso.level(s.aniso))),
         cube,
     }
 }
