@@ -38,6 +38,8 @@ cargo run --release -p renderer --example render_avatar -- <pkg> <prefab path> f
 cargo run --release -p renderer --example animate -- <pkg> <prefab path> fixtures/large/builtin_shaders-2022.3.22f1 <out dir> [clip filter...]
 ```
 
+Check against Unity (dev only): `tools/unity-ref/run-ref.ps1 -Method RefAvatar.Capture -Graphics ...` captures reference shots and `humanoid.json` (see `tools/unity-ref/README.md`); then the `reference` example scores our renders with SSIM (writes `cmp-*.png`: Unity | ours | diff) and `humanoid_check` reports humanoid pose error per bone.
+
 ## Architecture
 
 Cargo workspace: `crates/*` (libraries) and `apps/*` (binaries: `editor`, `mcp-server`).
