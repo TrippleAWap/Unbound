@@ -113,11 +113,14 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   connects to it), so the two never edit one project at the same time.
 - **Exit:** fixture avatars render at SSIM ≥ 0.95; MCP `render_preview` matches editor output.
 - **Status (2026-12-14):** offscreen renderer works on a real avatar package (locked Poiyomi,
-  28 materials): DXBC via wgpu DX12 passthrough, CPU skinning + blend shapes, one directional
-  light + flat SH ambient, ForwardBase passes only (no ForwardAdd, shadows, GrabPass yet),
-  4× MSAA. Animation: generic clip curves (toggles, blend shapes incl. hash-obfuscated names,
-  material props, transforms) and humanoid muscles from the Avatar asset's axes (no twist
-  distribution, IK goals or animator controller yet). Not yet compared to Unity (no SSIM).
+  28 materials): DXBC via wgpu DX12 passthrough, CPU skinning + blend shapes, 4× MSAA, flat SH
+  ambient, ForwardBase plus ForwardAdd (up to 4 point/spot lights), screen-space directional
+  shadows (ShadowCaster passes, PCF collector), GrabPass, camera depth texture. Geometry and
+  tessellation passes are skipped (no such stages in passthrough). Animation: generic curves,
+  humanoid muscles, foot IK and animator controllers, checked against Unity's
+  HumanPoseHandler (≤ 1° per bone). SSIM vs Unity (`reference` example): whole frame
+  0.94–0.95 at rest, avatar-masked 0.88 (front) / 0.95 (face); clip shots 0.82–0.89. Not at
+  the exit bar yet. Editor and MCP server not started.
 
 ### Phase 5: Avatar
 - Humanoid `Avatar` (AvatarConstant), validated vs ≥ 10 rigs.
