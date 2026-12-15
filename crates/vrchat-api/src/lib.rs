@@ -10,6 +10,8 @@ pub mod cookies;
 pub mod digest;
 #[cfg(windows)]
 pub mod http;
+pub mod signature;
+pub mod upload;
 
 pub use cookies::Cookies;
 

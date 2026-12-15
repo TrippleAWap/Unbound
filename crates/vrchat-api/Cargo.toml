@@ -15,6 +15,7 @@ windows = { version = "0.62", features = [
 ] }
 
 [features]
-# The write/upload calls (avatar create/update, file versions, S3 upload). Reading (login,
-# listing avatars) is always available; uploading touches the user's real account.
+# Reserved for the live upload executor (the real file/version/S3 requests), which is not
+# implemented yet. The upload *planner* (`upload::plan`, which sends nothing) and reads (login,
+# listing avatars) are always available; a live upload will touch the user's real account.
 upload = []

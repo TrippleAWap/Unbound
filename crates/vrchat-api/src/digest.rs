@@ -1,6 +1,77 @@
-//! MD5 and base64, for the upload flow: VRChat records a file's MD5, and S3 presigned PUTs are
-//! validated with a base64 `Content-MD5` header. Small, self-contained, and unit-tested against
-//! published vectors so the upload path does not pull in a crate for them.
+//! MD5, MD4 and base64, for the upload flow: VRChat records a file's MD5, S3 presigned PUTs are
+//! validated with a base64 `Content-MD5` header, and the rsync signature ([`crate::signature`])
+//! uses MD4 strong sums. Small, self-contained, and unit-tested against published vectors so the
+//! upload path does not pull in a crate for them.
+
+/// Appends the standard MD4/MD5 padding (a `0x80` byte, zeros, then the 64-bit little-endian bit
+/// length) so the result is a whole number of 64-byte blocks.
+fn padded_le(data: &[u8]) -> Vec<u8> {
+    let mut msg = data.to_vec();
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_le_bytes());
+    msg
+}
+
+/// The MD4 digest of `data` (RFC 1320). librsync's classic signature uses MD4 strong sums.
+pub fn md4(data: &[u8]) -> [u8; 16] {
+    // Per round: message-word index `k` and left-rotate amount `s` (RFC 1320 §3.4).
+    const K1: [usize; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+    const K2: [usize; 16] = [0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15];
+    const K3: [usize; 16] = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15];
+    const S1: [u32; 4] = [3, 7, 11, 19];
+    const S2: [u32; 4] = [3, 5, 9, 13];
+    const S3: [u32; 4] = [3, 9, 11, 15];
+
+    let (mut a0, mut b0, mut c0, mut d0) =
+        (0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32);
+
+    for chunk in padded_le(data).as_chunks::<64>().0 {
+        let x: [u32; 16] = std::array::from_fn(|i| {
+            u32::from_le_bytes(chunk[i * 4..i * 4 + 4].try_into().expect("4 bytes"))
+        });
+        let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
+        // Each op computes `a`, then the roles rotate (a,b,c,d) <- (d,a,b,c).
+        for i in 0..16 {
+            let f = (b & c) | (!b & d);
+            a = a
+                .wrapping_add(f)
+                .wrapping_add(x[K1[i]])
+                .rotate_left(S1[i % 4]);
+            (a, b, c, d) = (d, a, b, c);
+        }
+        for i in 0..16 {
+            let g = (b & c) | (b & d) | (c & d);
+            a = a
+                .wrapping_add(g)
+                .wrapping_add(x[K2[i]])
+                .wrapping_add(0x5a82_7999)
+                .rotate_left(S2[i % 4]);
+            (a, b, c, d) = (d, a, b, c);
+        }
+        for i in 0..16 {
+            let h = b ^ c ^ d;
+            a = a
+                .wrapping_add(h)
+                .wrapping_add(x[K3[i]])
+                .wrapping_add(0x6ed9_eba1)
+                .rotate_left(S3[i % 4]);
+            (a, b, c, d) = (d, a, b, c);
+        }
+        a0 = a0.wrapping_add(a);
+        b0 = b0.wrapping_add(b);
+        c0 = c0.wrapping_add(c);
+        d0 = d0.wrapping_add(d);
+    }
+    let mut out = [0u8; 16];
+    for (i, v) in [a0, b0, c0, d0].into_iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    out
+}
 
 /// The MD5 digest of `data` (RFC 1321).
 pub fn md5(data: &[u8]) -> [u8; 16] {
@@ -24,15 +95,7 @@ pub fn md5(data: &[u8]) -> [u8; 16] {
     let (mut a0, mut b0, mut c0, mut d0) =
         (0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32);
 
-    let mut msg = data.to_vec();
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
-    }
-    msg.extend_from_slice(&bit_len.to_le_bytes());
-
-    for chunk in msg.as_chunks::<64>().0 {
+    for chunk in padded_le(data).as_chunks::<64>().0 {
         let m: [u32; 16] = std::array::from_fn(|i| {
             u32::from_le_bytes(chunk[i * 4..i * 4 + 4].try_into().expect("4 bytes"))
         });
@@ -110,6 +173,29 @@ mod tests {
         assert_eq!(
             hex(&md5(&b"a".repeat(1000))),
             "cabe45dcc9ae5b66ba86600cca6b8ba8"
+        );
+    }
+
+    #[test]
+    fn md4_vectors() {
+        // RFC 1320 appendix A.5.
+        assert_eq!(hex(&md4(b"")), "31d6cfe0d16ae931b73c59d7e0c089c0");
+        assert_eq!(hex(&md4(b"a")), "bde52cb31de33e46245e05fbdbd6fb24");
+        assert_eq!(hex(&md4(b"abc")), "a448017aaf21d8525fc10ae87aa6729d");
+        assert_eq!(
+            hex(&md4(b"message digest")),
+            "d9130a8164549fe818874806e1c7014b"
+        );
+        assert_eq!(
+            hex(&md4(b"abcdefghijklmnopqrstuvwxyz")),
+            "d79e1c308aa5bbcdeea8ed63df412da9"
+        );
+        // Longer than one block.
+        assert_eq!(
+            hex(&md4(
+                b"12345678901234567890123456789012345678901234567890123456789012345678901234567890"
+            )),
+            "e33b4ddc9c38f2199c3e7b164fcc0536"
         );
     }
 
