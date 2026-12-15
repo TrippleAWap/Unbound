@@ -386,6 +386,14 @@ pub fn sample(b: &Bindings, clip: &Clip, t: f32, out: &mut Sample) -> ApplyRepor
                 continue;
             }
             if let Some(c) = a.strip_prefix("RootT.").and_then(comp) {
+                // Without root motion (VRChat avatars), Unity keeps the root where the body's
+                // XZ was at the clip start when XZ is baked into the pose "based upon center
+                // of mass"; matches Unity's AnimationMode sampling.
+                let v = if clip.xz_from_start && c != 1 {
+                    v - curve.eval(clip.range.0)[0]
+                } else {
+                    v
+                };
                 out.floats.insert(Prop::RootT(c.min(2)), v);
                 rep.humanoid += 1;
             } else if let Some(c) = a.strip_prefix("RootQ.").and_then(comp) {
