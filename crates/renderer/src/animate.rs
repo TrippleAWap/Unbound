@@ -842,9 +842,9 @@ fn foot_ik(
     // TwistSolve: HumanFixTwist(LowerLeg, Foot) then (UpperLeg, LowerLeg).
     for (n, child, axes, keep) in [(low, foot, ax_l, keep_l), (up, low, ax_u, keep_u)] {
         let q = pose.rotation[n];
-        let mut ang = axes_angles(&axes, q);
-        ang[0] *= keep;
-        let fixed = skeleton_align(q, axes_rotation(&axes, ang), axes.post_q);
+        let mut dof = muscles_of(&axes, q);
+        dof[0] *= keep;
+        let fixed = skeleton_align(q, muscle_rotation(&axes, dof), axes.post_q);
         pose.rotation[child] = qnorm(qmul(qconj(fixed), qmul(q, pose.rotation[child])));
         pose.rotation[n] = fixed;
     }
@@ -875,8 +875,8 @@ fn two_bone_ik(
     pose: &mut Pose,
 ) {
     let (orig_mid, orig_top) = (pose.rotation[mid], pose.rotation[top]);
-    let dof = axes_angles(ax_mid, orig_mid);
-    pose.rotation[mid] = axes_rotation(ax_mid, [dof[0], 0.0, dof[2] * 0.9]);
+    let dof = muscles_of(ax_mid, orig_mid);
+    pose.rotation[mid] = muscle_rotation(ax_mid, [dof[0], 0.0, dof[2] * 0.9]);
     let (a, b, c) = (
         world_pos(parents, pose, top),
         world_pos(parents, pose, mid),
@@ -946,8 +946,8 @@ fn skeleton_align(a: [f32; 4], b: [f32; 4], post: [f32; 4]) -> [f32; 4] {
     qnorm(qmul(from_to(x(b), x(a)), b))
 }
 
-/// Local rotation → the axes' internal angles (x twist, y, z, signs applied), the inverse of
-/// [`axes_rotation`] (Mecanim's `ToAxes` for ZYRoll axes, before the limit scaling).
+/// Local rotation → the ZY-roll angles (x twist, y, z; signs and limits not applied), as
+/// `HumanFixEndDoF` inlines it whatever the axes type.
 fn axes_angles(a: &Axes, q: [f32; 4]) -> [f32; 3] {
     let r = qmul(qmul(qconj(a.pre_q), q), a.post_q);
     let rw = if r[3].abs() < 1e-6 { 1e-6 } else { r[3] };
@@ -1184,24 +1184,112 @@ fn mat_to_quat(x: [f32; 3], y: [f32; 3], z: [f32; 3]) -> [f32; 4] {
     qnorm(q)
 }
 
-/// Muscle space → local rotation, as Mecanim's axes define it: each muscle in −1…1 scales
-/// the axis limit (max for positive, −min for negative), signed by `m_Sgn`, and the angles go
-/// through [`axes_rotation`].
+/// Muscle space → local rotation: Mecanim's `FromAxes` (checked against the player, all four
+/// `m_Type`s). Types 0–2 scale each value by its limit (max for positive, −min for negative),
+/// take Mecanim's polynomial half-angle tangent, sign it by `m_Sgn` and compose the three
+/// tangents: type 0 as they are, type 1 (ZY-roll, every humanoid bone) as
+/// (h₀, h₁ + h₀h₂, h₂ − h₀h₁, 1), type 2 as (h₀, h₁ − h₀h₂, h₂ + h₀h₁, 1). Type 3 reads the
+/// values as Euler angles in radians (Z·Y·X, no limits or signs). The result is framed by the
+/// bone's pre- and post-rotation.
 pub fn muscle_rotation(a: &Axes, m: [f32; 3]) -> [f32; 4] {
-    let ang: [f32; 3] = std::array::from_fn(|k| {
-        let lim = if m[k] >= 0.0 { a.max[k] } else { -a.min[k] };
-        m[k] * lim * a.sgn[k]
-    });
-    axes_rotation(a, ang)
+    let q = if a.kind == 3 {
+        let sc = m.map(|x| sin_cos(0.5 * x));
+        let axis = |k: usize| {
+            let mut q = [0.0, 0.0, 0.0, sc[k].1];
+            q[k] = sc[k].0;
+            q
+        };
+        qmul(qmul(axis(2), axis(1)), axis(0))
+    } else {
+        let h: [f32; 3] = std::array::from_fn(|k| {
+            let ang = if m[k] < 0.0 {
+                if a.min[k] < 0.0 {
+                    -m[k] * a.min[k]
+                } else if a.min[k] > 0.0 {
+                    m[k]
+                } else {
+                    0.0
+                }
+            } else if a.max[k] > 0.0 {
+                a.max[k] * m[k]
+            } else if a.max[k] < 0.0 {
+                m[k]
+            } else {
+                0.0
+            };
+            let t = half_tan(ang);
+            if a.sgn[k].is_sign_negative() { -t } else { t }
+        });
+        qnorm(match a.kind {
+            0 => [h[0], h[1], h[2], 1.0],
+            2 => [h[0], h[1] - h[0] * h[2], h[2] + h[0] * h[1], 1.0],
+            _ => [h[0], h[1] + h[0] * h[2], h[2] - h[0] * h[1], 1.0],
+        })
+    };
+    qnorm(qmul(qmul(a.pre_q, q), qconj(a.post_q)))
 }
 
-/// The axes' internal angles (x twist, y, z) → local rotation: Mecanim's ZYRoll axes
-/// (`FromAxes`, checked against the player) build the quaternion (h₀, h₁ + h₀h₂, h₂ − h₀h₁, 1)
-/// from the half-angle tangents and frame it by the bone's pre- and post-rotation.
-fn axes_rotation(a: &Axes, ang: [f32; 3]) -> [f32; 4] {
-    let h = ang.map(|x| (0.5 * x).tan());
-    let q = qnorm([h[0], h[1] + h[0] * h[2], h[2] - h[0] * h[1], 1.0]);
-    qnorm(qmul(qmul(a.pre_q, q), qconj(a.post_q)))
+/// Local rotation → muscle space, Mecanim's `ToAxes` (the inverse of [`muscle_rotation`],
+/// checked against the player for all four types): undo the frame, recover the angles and
+/// divide each by the limit on its side. Types 0–2 invert the tangent composition
+/// (`r / r.w`, `w` floored at 1e-6), sign by `m_Sgn` and take 2·atan; type 3 reads Z·Y·X
+/// Euler angles.
+fn muscles_of(a: &Axes, q: [f32; 4]) -> [f32; 3] {
+    let r = qmul(qmul(qconj(a.pre_q), q), a.post_q);
+    let ang: [f32; 3] = if a.kind == 3 {
+        let [x, y, z, w] = r;
+        [
+            (2.0 * (w * x + y * z)).atan2(1.0 - 2.0 * (x * x + y * y)),
+            (2.0 * (w * y - z * x)).clamp(-1.0, 1.0).asin(),
+            (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z)),
+        ]
+    } else {
+        let rw = if r[3].abs() < 1e-6 { 1e-6 } else { r[3] };
+        let p = [r[0] / rw, r[1] / rw, r[2] / rw];
+        let h0 = p[0];
+        let d = 1.0 + h0 * h0;
+        let h = match a.kind {
+            0 => p,
+            2 => [h0, (p[1] + h0 * p[2]) / d, (p[2] - h0 * p[1]) / d],
+            _ => [h0, (p[1] - h0 * p[2]) / d, (p[2] + h0 * p[1]) / d],
+        };
+        std::array::from_fn(|k| {
+            let h = if a.sgn[k].is_sign_negative() {
+                -h[k]
+            } else {
+                h[k]
+            };
+            2.0 * h.atan()
+        })
+    };
+    std::array::from_fn(|k| {
+        if ang[k] < 0.0 {
+            if a.min[k] < 0.0 {
+                -ang[k] / a.min[k]
+            } else if a.min[k] > 0.0 {
+                ang[k]
+            } else {
+                0.0
+            }
+        } else if a.max[k] > 0.0 {
+            ang[k] / a.max[k]
+        } else if a.max[k] < 0.0 {
+            ang[k]
+        } else {
+            0.0
+        }
+    })
+}
+
+/// Mecanim's tan(x / 2): x wrapped to ±π (sign kept), half of it clamped just inside ±π/2,
+/// then the ratio of its sin and cos polynomials.
+fn half_tan(x: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    let a = x.abs() + PI;
+    let a = (a - (a / TAU).trunc() * TAU) - PI;
+    let a = if x.is_sign_negative() { -a } else { a };
+    let (s, c) = sin_cos((0.5 * a).clamp(-1.570_795_4, 1.570_795_4));
+    s / c
 }
 
 /// Poses the humanoid from muscle values and the body position/rotation, as
@@ -1490,6 +1578,7 @@ mod tests {
             ],
             max: [90f32.to_radians(), 30f32.to_radians(), 80f32.to_radians()],
             length: 0.4,
+            kind: 1,
         };
         let foot = import::humanoid::Axes {
             pre_q: [
@@ -1503,6 +1592,7 @@ mod tests {
             min: [0.0, -30f32.to_radians(), -50f32.to_radians()],
             max: [0.0, 30f32.to_radians(), 50f32.to_radians()],
             length: 0.1,
+            kind: 1,
         };
         (knee, foot)
     }
@@ -1560,6 +1650,83 @@ mod tests {
         );
         assert_quat(m, [0.3288962, 0.1169674, -0.3397168, 0.8733491]);
         assert_quat(e, [0.2268189, 0.1285861, 0.1214227, 0.957_745]);
+    }
+
+    #[test]
+    fn axes_match_mecanim() {
+        // FromAxes and ToAxes run in the player (2022.3.22f1) for each axes type; the last
+        // case wraps angles past π.
+        let pre = [
+            0.303_045_75,
+            -0.202_030_51,
+            0.606_091_5,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ];
+        let post = [-0.103_142_13, 0.515_710_65, 0.206_284_25, 0.825_137];
+        // (type, limit max, muscles, rotation, ToAxes of that rotation)
+        type Case = (u32, [f32; 3], [f32; 3], [f32; 4], [f32; 3]);
+        let cases: [Case; 5] = [
+            (
+                0,
+                [1.5, 0.6, 1.1],
+                [0.7, -0.4, 0.9],
+                [0.816_628, 0.124_830_8, 0.472_6, 0.306_896_2],
+                [0.7, -0.4, 0.9],
+            ),
+            (
+                1,
+                [1.5, 0.6, 1.1],
+                [-0.8, 0.5, 1.0],
+                [0.545_166, -0.724_521_6, 0.421_613_45, -0.010_237_515],
+                [-0.8, 0.5, 1.0],
+            ),
+            (
+                2,
+                [1.5, 0.6, 1.1],
+                [0.3, -0.9, -0.6],
+                [0.389_791_5, -0.101_663_06, -0.147_815_32, 0.903_259_6],
+                [0.3, -0.9, -0.6],
+            ),
+            (
+                3,
+                [1.5, 0.6, 1.1],
+                [2.5, -1.1, 0.4],
+                [0.657_590_75, 0.662_860_9, 0.327_616_48, -0.144_421_06],
+                [1.666_666_6, -2.2, 0.363_636_37],
+            ),
+            (
+                1,
+                [2.9, 3.0, 2.0],
+                [1.4, 1.6, -1.7],
+                [0.474_219_4, -0.386_966_14, 0.119_935_624, -0.781_657_6],
+                [-1.852_655, -2.966_370_6, 1.441_592_7],
+            ),
+        ];
+        for (kind, max, dof, q, back) in cases {
+            let axes = import::humanoid::Axes {
+                pre_q: pre,
+                post_q: post,
+                sgn: [1.0, -1.0, 1.0],
+                min: [-1.2, -0.5, -2.0],
+                max,
+                length: 0.1,
+                kind,
+            };
+            let r = super::muscle_rotation(&axes, dof);
+            let s = if super::dot4(r, q) < 0.0 { -1.0 } else { 1.0 };
+            assert!(
+                (0..4).all(|k| (r[k] * s - q[k]).abs() < 4e-7),
+                "type {kind}: {r:?} {q:?}"
+            );
+            let got = super::muscles_of(&axes, q);
+            // ToAxes divides by a small w in the wrapped case; the emulator's atanf is numpy's.
+            for k in 0..3 {
+                assert!(
+                    (got[k] - back[k]).abs() < 1e-5,
+                    "type {kind}: {got:?} {back:?}"
+                );
+            }
+        }
     }
 
     #[test]

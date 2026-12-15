@@ -15,7 +15,6 @@ use import::clip::Clip;
 use import::humanoid::{BONE_NAMES, Humanoid, muscle_target};
 use import::project::Project;
 use renderer::animate::{self, AnimState, Bindings, Prop, Sample};
-use renderer::math::{qconj, qmul};
 
 /// Group, label, muscles by `muscle_names` index, body position, body rotation, Unity's nodes.
 type Case<'a> = (
@@ -193,8 +192,16 @@ fn main() {
                 continue;
             };
             let uq = [f(&u[3]), f(&u[4]), f(&u[5]), f(&u[6])];
-            let d = qmul(qconj(uq), st.pose.rotation[n]);
-            let ang = 2.0 * d[3].abs().min(1.0).acos().to_degrees();
+            // In f64, from the vector part: 2·acos of an f32 dot can't resolve below 0.056°.
+            let (a, q) = (uq.map(f64::from), st.pose.rotation[n].map(f64::from));
+            let d = [
+                a[3] * q[0] - a[0] * q[3] - a[1] * q[2] + a[2] * q[1],
+                a[3] * q[1] - a[1] * q[3] - a[2] * q[0] + a[0] * q[2],
+                a[3] * q[2] - a[2] * q[3] - a[0] * q[1] + a[1] * q[0],
+                a[3] * q[3] + a[0] * q[0] + a[1] * q[1] + a[2] * q[2],
+            ];
+            let v = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            let ang = (2.0 * v.atan2(d[3].abs())).to_degrees() as f32;
             g.0 += ang;
             g.1 = g.1.max(ang);
             g.3 += 1;
@@ -216,7 +223,7 @@ fn main() {
     }
     for (g, (sum, max, pos, n)) in &groups {
         println!(
-            "{g}: mean bone rotation error {:.3}°, max {max:.3}°, max hips position error {:.2} mm",
+            "{g}: mean bone rotation error {:.6}°, max {max:.6}°, max hips position error {:.2} mm",
             sum / (*n).max(1) as f32,
             pos * 1000.0
         );

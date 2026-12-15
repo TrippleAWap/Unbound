@@ -123,19 +123,22 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   tessellation passes are skipped (no such stages in passthrough). Animation: generic
   curves, humanoid muscles, foot IK and animator controllers, checked against Unity's
   HumanPoseHandler. Clips with `m_UseHighQualityCurve: 0` play as Unity's dense curves
-  (sampled at `m_SampleRate`, linear between samples); clip poses now match Unity to the
-  1-ULP floor (0.056°), bone-local rotations everywhere. The body frame and center of mass
+  (sampled at `m_SampleRate`, linear between samples). Muscles → rotations are Mecanim's
+  `FromAxes`/`ToAxes` for every axes `m_Type` (0 tangents, 1 ZY-roll, 2 roll-ZY, 3 Euler),
+  with its polynomial half-angle tangent and edge-case limit scaling. Measured in f64 (the
+  old f32 metric bottomed out at 0.056°), every pose group matches Unity within 0.0004°,
+  mean ≈ 0.00002°, bone-local rotations everywhere. The body frame and center of mass
   are Mecanim's own (`HumanComputeOrientation`, `HumanComputeBoneMassCenter`, read from the
   2022.3.22f1 player with its shipped PDB): unnormalized cross-product columns through
   Mecanim's matrix→quaternion, per-bone mass points (including its left forearm quirk);
-  set/random/body poses now match to the ULP floor with 0.00 mm hips error. Clip root
+  set/random/body poses match with 0.00 mm hips error. Clip root
   settings follow Mecanim's `EvaluateRootMotion`/`LoopX` (bake flags, "based upon"
   original/start/feet, `m_Level`, `m_OrientationOffsetY`; checked against that code run in
   an emulator for every flag combination): clip hips 0.00 mm.
   Foot IK is Mecanim's `FullBodySolve` leg path (`Skeleton2BoneAdjustLength`,
   `Skeleton2BoneIK` with its knee reset and acos/sin/cos polynomials, `ReachGoalRotation` →
   `HumanFixEndDoF`, then `TwistSolve`; each checked against the player code in an emulator):
-  IK poses at the ULP floor (0.056°). Avatar-masked SSIM vs Unity (`reference` example) at
+  IK poses within 0.0004°. Avatar-masked SSIM vs Unity (`reference` example) at
   rest: 0.986 (front) / 0.999 (face); with Unity's own imported texels 0.994 / 0.999 and
   95% / 97% of avatar pixels bit-exact. Clip shots 0.56–0.80 (before the body frame fix): humanoid pose differences
   (≤ 1°, a few mm) move edges. Open for exact parity: Unity's skinning arithmetic (ULP-level
