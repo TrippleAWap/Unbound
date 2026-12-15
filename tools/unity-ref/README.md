@@ -39,6 +39,15 @@ Run rules (enforced by `run-ref.ps1`):
   -Clips 'Assets/a.anim;Assets/b.anim' [-Textures 'Assets/t.png'] -Out <dir>
 ```
 
+```powershell
+# How Unity compiles clip curves (RefClipRules.Run): clip-rules.json (dense/streamed/constant
+# per synthetic clip), clip-samples.json (runtime values through a PlayableGraph) and
+# clip-weighted.json + clip-weighted.unity3d (weighted-tangent curves: editor Evaluate, runtime
+# values and the compiled clips; read the bundle with
+# `cargo run -p unity-format --example inspect -- <bundle> --values 74 --all`).
+./run-ref.ps1 ... -Method RefClipRules.Run -Out <dir>
+```
+
 Compare our renders with a capture (SSIM per shot, side-by-side `cmp-*.png`) and our humanoid
 solver with its poses (per-bone rotation and hips position error):
 

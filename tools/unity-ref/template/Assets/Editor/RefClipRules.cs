@@ -1,6 +1,7 @@
 // Dev-only: how Unity compiles AnimationClip curves to its runtime clip (dense, streamed or
 // constant), from AnimationUtility.GetAnimationClipStats on synthetic one-curve clips.
-// Writes <REF_OUT>/clip-rules.json. Run with tools/unity-ref/run-ref.ps1 -Method
+// Writes <REF_OUT>/clip-rules.json, clip-samples.json, clip-weighted.json and
+// clip-weighted.unity3d (those clips compiled). Run with tools/unity-ref/run-ref.ps1 -Method
 // RefClipRules.Run. Never from product code or cargo test.
 using System;
 using System.Collections.Generic;
@@ -137,6 +138,93 @@ public static class RefClipRules
         return sb.Append(']').ToString();
     }
 
+    // Weighted-tangent keys: the editor's AnimationCurve.Evaluate and the runtime value of the
+    // same curve in a low- and a high-quality clip, at many times.
+    static string Weighted()
+    {
+        var rng = new System.Random(91);
+        Func<float, float, float> r = (a, b) => a + (b - a) * (float)rng.NextDouble();
+        var root = new GameObject("root");
+        var animator = root.AddComponent<Animator>();
+        animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+        var child = new GameObject("c").transform;
+        child.SetParent(root.transform, false);
+        var sb = new StringBuilder("[");
+        int ci = 0;
+        var paths = new List<string>();
+        // (name, mode, which keys are weighted, key time step and offset in frames)
+        var specs = new List<(string, WeightedMode, Func<int, bool>, float, float)>
+        {
+            ("both", WeightedMode.Both, i => true, 5.3f, 0.4f),
+            ("in", WeightedMode.In, i => true, 5.3f, 0.4f),
+            ("out", WeightedMode.Out, i => true, 5.3f, 0.4f),
+            // Only key 2's out tangent weighted: is the whole curve baked or one segment?
+            ("mixed", WeightedMode.Out, i => i == 2, 5.3f, 0.4f),
+            // Keys on half frames: which way a key and a frame half a frame apart resolve.
+            ("half", WeightedMode.Both, i => true, 5.5f, 0.5f),
+        };
+        foreach (var (name, mode, weighted, step, offset) in specs)
+        foreach (bool hq in new[] { false, true })
+        {
+            var keys = new Keyframe[6];
+            for (int i = 0; i < keys.Length; i++)
+            {
+                // Segment 2→3 has both weights 1/3 (Unity's solver goes linear), 3→4 has
+                // out + in = 2/3 (quadratic); the rest are cubic.
+                float wi = i == 3 ? 1f / 3f : i == 4 ? 0.5f : r(0.02f, 1f);
+                float wo = i == 2 ? 1f / 3f : i == 3 ? 1f / 6f : r(0.02f, 1f);
+                keys[i] = new Keyframe((i * step + offset) / 30f, r(-1f, 1f), r(-4f, 4f), r(-4f, 4f), wi, wo)
+                    { weightedMode = weighted(i) ? mode : WeightedMode.None };
+            }
+            var curve = new AnimationCurve(keys);
+            var clip = new AnimationClip { frameRate = 30f };
+            AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve("c", typeof(Transform), "m_LocalPosition.x"), curve);
+            // A plain every-frame curve beside it: does it still go dense in a low-quality clip?
+            AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve("c", typeof(Transform), "m_LocalPosition.y"),
+                new AnimationCurve(Keys(20, i => i / 30f, i => r(-1f, 1f))));
+            var path = "Assets/RefClipRules/weighted-" + name + (hq ? "-hq" : "-lq") + ".anim";
+            paths.Add(path);
+            SetHighQuality(clip, hq);
+            AssetDatabase.CreateAsset(clip, path);
+            AssetDatabase.SaveAssets();
+            clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(path);
+            sb.Append(ci++ > 0 ? ",\n" : "").Append("{\"name\":\"").Append(name).Append("\",\"mode\":").Append((int)mode).Append(",\"hq\":")
+                .Append(hq ? "true" : "false").Append(",\"length\":").Append(F(clip.length)).Append(",\"keys\":[");
+            for (int k = 0; k < keys.Length; k++)
+                sb.Append(k > 0 ? "," : "").Append('[').Append(F(keys[k].time)).Append(',').Append(F(keys[k].value))
+                    .Append(',').Append(F(keys[k].inTangent)).Append(',').Append(F(keys[k].outTangent))
+                    .Append(',').Append(F(keys[k].inWeight)).Append(',').Append(F(keys[k].outWeight))
+                    .Append(',').Append((int)keys[k].weightedMode).Append(']');
+            sb.Append("],\"samples\":[");
+            for (int k = 0; k <= 200; k++)
+            {
+                float t = clip.length * k / 200f;
+                var graph = PlayableGraph.Create("RefClipRules");
+                graph.SetTimeUpdateMode(DirectorUpdateMode.Manual);
+                var output = UnityEngine.Animations.AnimationPlayableOutput.Create(graph, "anim", animator);
+                var playable = UnityEngine.Animations.AnimationClipPlayable.Create(graph, clip);
+                playable.SetTime(t);
+                output.SetSourcePlayable(playable);
+                graph.Evaluate(0);
+                sb.Append(k > 0 ? "," : "").Append('[').Append(F(t)).Append(',').Append(F(curve.Evaluate(t)))
+                    .Append(',').Append(F(child.localPosition.x)).Append(']');
+                graph.Destroy();
+            }
+            sb.Append("]}");
+        }
+        UnityEngine.Object.DestroyImmediate(root);
+        // The compiled clips (m_MuscleClip: streamed/dense/constant data), uncompressed.
+        var build = new AssetBundleBuild { assetNames = paths.ToArray(), assetBundleName = "clip-weighted.unity3d" };
+        var tmp = Path.Combine(Application.temporaryCachePath, "refclips");
+        Directory.CreateDirectory(tmp);
+        if (BuildPipeline.BuildAssetBundles(tmp, new[] { build }, BuildAssetBundleOptions.UncompressedAssetBundle,
+                BuildTarget.StandaloneWindows64) == null)
+            throw new Exception("BuildAssetBundles failed");
+        File.Copy(Path.Combine(tmp, build.assetBundleName),
+            Path.Combine(Environment.GetEnvironmentVariable("REF_OUT"), build.assetBundleName), true);
+        return sb.Append(']').ToString();
+    }
+
     public static void Run()
     {
         var outDir = Environment.GetEnvironmentVariable("REF_OUT");
@@ -182,6 +270,7 @@ public static class RefClipRules
         }
         File.WriteAllText(Path.Combine(outDir, "clip-rules.json"), "[" + string.Join(",\n", cases) + "]");
         File.WriteAllText(Path.Combine(outDir, "clip-samples.json"), Samples(rnd));
+        File.WriteAllText(Path.Combine(outDir, "clip-weighted.json"), Weighted());
         AssetDatabase.DeleteAsset("Assets/RefClipRules");
         Debug.Log("RefClipRules: " + cases.Count + " cases");
     }

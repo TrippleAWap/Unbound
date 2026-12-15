@@ -1,7 +1,8 @@
 //! Dev tool: prints a bundle's structure (header, nodes, types, externals, objects).
 //! Structure only; no asset content is extracted.
 //!
-//! `cargo run -p unity-format --example inspect -- <bundle> [--trees CLASSID,...] [--values CLASSID,...] [--old-flags]`
+//! `cargo run -p unity-format --example inspect -- <bundle> [--trees CLASSID,...] [--values CLASSID,...] [--all] [--old-flags]`
+//! (`--values` prints the first object of each class; with `--all`, every one.)
 
 use unity_assets::bundle::UnityFsBundle;
 use unity_assets::serialized::{is_serialized_file, SerializedFile};
@@ -16,6 +17,7 @@ fn main() {
     let mut trees: Vec<i32> = Vec::new();
     let mut values: Vec<i32> = Vec::new();
     let mut old_flags = false;
+    let mut all = false;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--trees" => {
@@ -35,6 +37,7 @@ fn main() {
                     .collect()
             }
             "--old-flags" => old_flags = true,
+            "--all" => all = true,
             _ => panic!("unknown arg {a}"),
         }
     }
@@ -133,11 +136,11 @@ fn main() {
         println!("  objects by class: {counts:?}");
         if !values.is_empty() {
             let mut shown = std::collections::BTreeSet::new();
-            // First object of each requested class.
+            // First object of each requested class (every one with --all).
             for o in f
                 .objects
                 .iter()
-                .filter(|o| values.contains(&o.class_id) && shown.insert(o.class_id))
+                .filter(|o| values.contains(&o.class_id) && (shown.insert(o.class_id) || all))
             {
                 if let Ok(v) = f.read_value(o, &ReadLimits::default()) {
                     println!("  obj {} class {}: {:?}", o.path_id, o.class_id, v);
