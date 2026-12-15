@@ -132,11 +132,14 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   settings follow Mecanim's `EvaluateRootMotion`/`LoopX` (bake flags, "based upon"
   original/start/feet, `m_Level`, `m_OrientationOffsetY`; checked against that code run in
   an emulator for every flag combination): clip hips 0.00 mm.
-  Foot IK lower legs ≤ 0.44°. Avatar-masked SSIM vs Unity (`reference` example) at
+  Foot IK is Mecanim's `FullBodySolve` leg path (`Skeleton2BoneAdjustLength`,
+  `Skeleton2BoneIK` with its knee reset and acos/sin/cos polynomials, `ReachGoalRotation` →
+  `HumanFixEndDoF`, then `TwistSolve`; each checked against the player code in an emulator):
+  IK poses at the ULP floor (0.056°). Avatar-masked SSIM vs Unity (`reference` example) at
   rest: 0.986 (front) / 0.999 (face); with Unity's own imported texels 0.994 / 0.999 and
   95% / 97% of avatar pixels bit-exact. Clip shots 0.56–0.80 (before the body frame fix): humanoid pose differences
   (≤ 1°, a few mm) move edges. Open for exact parity: Unity's skinning arithmetic (ULP-level
-  vertex differences), foot IK (≤ 0.44°), streamed (Hermite)
+  vertex differences), streamed (Hermite)
   curves (within 2.6e-6 of Unity, not bit-exact), BC7/DXT encoding (bc7e/ISPC), Unity's own
   screen-space shadow collector. Editor and MCP server not started.
 

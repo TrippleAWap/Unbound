@@ -731,23 +731,37 @@ pub fn write(b: &Bindings, s: &Sample, state: &mut AnimState) {
                     .map(|c| s.floats.get(&Prop::Goal(side, c)).copied())
                     .collect();
                 if let Some(g) = g {
-                    foot_ik(&b.parents, rig, side, t, q, &g, w.min(1.0), &mut state.pose);
+                    foot_ik(
+                        &b.parents,
+                        rig,
+                        &muscles,
+                        side,
+                        t,
+                        q,
+                        &g,
+                        w.min(1.0),
+                        &mut state.pose,
+                    );
                 }
             }
         }
     }
 }
 
-/// Unity's humanoid foot IK for one foot (`side` 0 left, 1 right): the leg bends so the foot
-/// reaches the clip's goal (`LeftFootT`/`LeftFootQ`, relative to the body `RootT`/`RootQ`).
-/// The goal marks the sole: the ankle sits the foot's rest height above it along the goal
-/// frame's −X, and the foot takes the goal rotation through its muscle post-rotation (both
-/// matched to Unity within 0.1 mm / 0.01 on the reference avatar). The knee keeps its plane
-/// from the muscle pose. `w` blends from the muscle pose to the goal.
+/// Unity's humanoid foot IK for one foot (`side` 0 left, 1 right), as the 2022.3.22f1 player
+/// runs it (`human::FullBodySolve` → `skeleton::Skeleton2BoneAdjustLength`,
+/// `Skeleton2BoneIK`, `human::ReachGoalRotation` → `HumanFixEndDoF`, then
+/// `human::TwistSolve`). The goal is the clip's `LeftFootT`/`LeftFootQ` relative to the body
+/// (`RootT`/`RootQ`); it marks the sole, so the ankle sits the foot's bottom height above it
+/// along the goal frame's −X, and the foot takes the goal rotation through its post-rotation.
+/// Mecanim solves on the human skeleton before twist is distributed, so the leg first goes
+/// back to its full-twist rotations and the twist is redistributed afterwards. `w` is the IK
+/// weight (position and rotation).
 #[allow(clippy::too_many_arguments)]
 fn foot_ik(
     parents: &[Option<usize>],
     rig: &Rig,
+    muscles: &[[f32; 3]],
     side: u8,
     root_t: [f32; 3],
     root_q: [f32; 4],
@@ -758,8 +772,16 @@ fn foot_ik(
     let s = usize::from(side);
     // HumanBodyBones: LeftUpperLeg 1, RightUpperLeg 2, LeftLowerLeg 3, ..., RightFoot 6.
     let bone = |i: usize| rig.bones.get(i).copied().flatten();
-    let (Some((up, _)), Some((low, _)), Some((foot, Some(axes)))) =
+    let (Some((up, Some(ax_u))), Some((low, Some(ax_l))), Some((foot, Some(ax_f)))) =
         (bone(1 + s), bone(3 + s), bone(5 + s))
+    else {
+        return;
+    };
+    if parents[low] != Some(up) || parents[foot] != Some(low) {
+        return;
+    }
+    let (Some(&m_u), Some(&m_l), Some(&m_f)) =
+        (muscles.get(1 + s), muscles.get(3 + s), muscles.get(5 + s))
     else {
         return;
     };
@@ -769,67 +791,171 @@ fn foot_ik(
     let sole: [f32; 3] = std::array::from_fn(|k| (root_t[k] + gt[k]) * rig.scale);
     let lift = qrotate(gq, [-rig.rest_feet[s], 0.0, 0.0]);
     let ankle: [f32; 3] = std::array::from_fn(|k| sole[k] + lift[k]);
-    let want_foot = qnorm(qmul(gq, qconj(axes.post_q)));
 
+    // The human skeleton pose: the leg with all of its twist (see `apply_humanoid`).
+    let (keep_u, keep_l) = (rig.twist[2], rig.twist[3]);
+    let kept_u = muscle_rotation(&ax_u, [m_u[0] * keep_u, m_u[1], m_u[2]]);
+    pose.rotation[up] = qnorm(qmul(
+        qmul(pose.rotation[up], qconj(kept_u)),
+        muscle_rotation(&ax_u, m_u),
+    ));
+    pose.rotation[low] = muscle_rotation(&ax_l, m_l);
+    pose.rotation[foot] = muscle_rotation(&ax_f, m_f);
+
+    // Skeleton2BoneAdjustLength toward the weighted target.
     let (a, b, c) = (
         world_pos(parents, pose, up),
         world_pos(parents, pose, low),
         world_pos(parents, pose, foot),
     );
-    let t: [f32; 3] = std::array::from_fn(|k| c[k] + (ankle[k] - c[k]) * w);
-    let (mut la, mut lb) = (len(sub(b, a)), len(sub(c, b)));
-    let at = sub(t, a);
-    // Unity stretches both leg bones as the target nears full extension: by
-    // (r − (1 − k))² / 4k for a reach ratio r past 1 − k (k = `m_LegStretch`), smoothly up to
-    // 1 + k (fitted to Unity within 0.1 mm). [uncertain] Beyond r = 1 + k it is held at 1 + k.
-    let k = rig.leg_stretch.max(1e-4);
-    let r = len(at) / (la + lb).max(1e-9);
-    let stretch = if r <= 1.0 - k {
-        1.0
-    } else {
-        1.0 + (r.min(1.0 + k) - (1.0 - k)).powi(2) / (4.0 * k)
-    };
-    if stretch > 1.0 {
+    let target: [f32; 3] = std::array::from_fn(|k| c[k] + (ankle[k] - c[k]) * w);
+    let stretch = adjust_length(
+        len(sub(target, a)),
+        len(sub(b, a)),
+        len(sub(c, b)),
+        rig.leg_stretch * w,
+    );
+    if stretch != 1.0 {
         for n in [low, foot] {
             pose.position[n] = pose.position[n].map(|x| x * stretch);
         }
-        la *= stretch;
-        lb *= stretch;
     }
-    let (b, c) = (
-        world_pos(parents, pose, low),
-        world_pos(parents, pose, foot),
+    two_bone_ik(parents, &ax_l, [up, low, foot], ankle, w, pose);
+
+    // ReachGoalRotation: the foot's axis frame blends to the goal, then HumanFixEndDoF.
+    let post = ax_f.post_q;
+    let cur = qmul(world_rot(parents, pose, foot), post);
+    let g = if dot4(cur, gq) < 0.0 {
+        gq.map(|x| -x)
+    } else {
+        gq
+    };
+    let want = qmul(
+        qnorm(std::array::from_fn(|i| cur[i] + (g[i] - cur[i]) * w)),
+        qconj(post),
     );
-    let d = len(at).clamp((la - lb).abs() + 1e-5, la + lb - 1e-5);
-    let u = at.map(|x| x / len(at).max(1e-9));
-    // The knee lies on a circle around hip → target; Unity keeps the leg's bend plane
-    // orientation (its normal) from the muscle pose.
-    let along = (la * la - lb * lb + d * d) / (2.0 * d);
-    let radius = (la * la - along * along).max(0.0).sqrt();
-    let ab = sub(b, a);
-    let mut n = cross(sub(c, a), ab);
-    if len(n) < 1e-6 {
-        // Straight leg: bend about the body's left axis, so the knee goes forward.
-        n = qrotate(qnorm(root_q), [-1.0, 0.0, 0.0]);
+    pose.rotation[foot] = qmul(qconj(world_rot(parents, pose, low)), want);
+    let (l, f) = fix_end_dof(&ax_l, &ax_f, pose.rotation[low], pose.rotation[foot]);
+    pose.rotation[low] = l;
+    pose.rotation[foot] = f;
+
+    // TwistSolve: HumanFixTwist(LowerLeg, Foot) then (UpperLeg, LowerLeg).
+    for (n, child, axes, keep) in [(low, foot, ax_l, keep_l), (up, low, ax_u, keep_u)] {
+        let q = pose.rotation[n];
+        let mut ang = axes_angles(&axes, q);
+        ang[0] *= keep;
+        let fixed = skeleton_align(q, axes_rotation(&axes, ang), axes.post_q);
+        pose.rotation[child] = qnorm(qmul(qconj(fixed), qmul(q, pose.rotation[child])));
+        pose.rotation[n] = fixed;
     }
-    let v = cross(n, u);
-    let v = v.map(|x| x / len(v).max(1e-9));
-    let knee: [f32; 3] = std::array::from_fn(|k| a[k] + u[k] * along + v[k] * radius);
-    let (ur, lr, fr) = (
-        world_rot(parents, pose, up),
-        world_rot(parents, pose, low),
-        world_rot(parents, pose, foot),
+}
+
+/// `skeleton::Skeleton2BoneAdjustLength`: the stretch of both limb bones for a reach of
+/// `reach` over bone lengths `ab` and `bc` (`k` = stretch × weight).
+fn adjust_length(reach: f32, ab: f32, bc: f32, k: f32) -> f32 {
+    let r = reach / (ab + bc);
+    if r > 1.0 - k {
+        let x = ((r - (1.0 - k)) / (2.0 * k)).clamp(0.0, 1.0);
+        1.0 + k * x * x
+    } else {
+        1.0
+    }
+}
+
+/// `skeleton::Skeleton2BoneIK` on the chain `[top, mid, end]`: the mid bone first returns to
+/// its own twist and 90 % of its bend (y dropped), then bends about the limb plane to the
+/// goal distance (Mecanim's acos and sin/cos polynomials), and the top bone swings the end
+/// onto the goal; both blend from their input rotations by `w`.
+fn two_bone_ik(
+    parents: &[Option<usize>],
+    ax_mid: &Axes,
+    [top, mid, end]: [usize; 3],
+    goal: [f32; 3],
+    w: f32,
+    pose: &mut Pose,
+) {
+    let (orig_mid, orig_top) = (pose.rotation[mid], pose.rotation[top]);
+    let dof = axes_angles(ax_mid, orig_mid);
+    pose.rotation[mid] = axes_rotation(ax_mid, [dof[0], 0.0, dof[2] * 0.9]);
+    let (a, b, c) = (
+        world_pos(parents, pose, top),
+        world_pos(parents, pose, mid),
+        world_pos(parents, pose, end),
     );
-    let qa = from_to(ab, sub(knee, a));
-    let ur = qnorm(qmul(qa, ur));
-    let lr = qmul(qa, lr);
-    let qb = from_to(qrotate(qa, sub(c, b)), sub(t, knee));
-    let lr = qnorm(qmul(qb, lr));
-    let fr = slerp(fr, want_foot, w);
-    let parent_rot = parents[up].map_or([0.0, 0.0, 0.0, 1.0], |p| world_rot(parents, pose, p));
-    pose.rotation[up] = qnorm(qmul(qconj(parent_rot), ur));
-    pose.rotation[low] = qnorm(qmul(qconj(ur), lr));
-    pose.rotation[foot] = qnorm(qmul(qconj(lr), fr));
+    let (ab, bc) = (sub(b, a), sub(c, b));
+    let (l_ab, l_bc) = (len(ab), len(bc));
+    let cur = triangle_angle(len(sub(c, a)), l_ab, l_bc);
+    let want = triangle_angle(len(sub(goal, a)), l_ab, l_bc);
+    let (sin, cos) = sin_cos((cur - want) * 0.5);
+    let n = cross(ab, bc);
+    let nn = dot3(n, n);
+    let axis = if nn > 0.0 {
+        n.map(|x| x / nn.sqrt())
+    } else {
+        [0.0; 3]
+    };
+    let dq = [axis[0] * sin, axis[1] * sin, axis[2] * sin, cos];
+    let top_world = world_rot(parents, pose, top);
+    let mid_world = qnorm(qmul(dq, world_rot(parents, pose, mid)));
+    let new_mid = qmul(qconj(top_world), mid_world);
+    let new_mid = if dot4(new_mid, orig_mid) < 0.0 {
+        new_mid.map(|x| -x)
+    } else {
+        new_mid
+    };
+    pose.rotation[mid] = qnorm(std::array::from_fn(|i| {
+        orig_mid[i] + (new_mid[i] - orig_mid[i]) * w
+    }));
+
+    let c = world_pos(parents, pose, end);
+    let q = from_to(sub(c, a), sub(goal, a));
+    let parent = parents[top].map_or([0.0, 0.0, 0.0, 1.0], |p| world_rot(parents, pose, p));
+    let new_top = qmul(qconj(parent), qnorm(qmul(q, top_world)));
+    let t = pow4(1.0 - w);
+    let o = if dot4(orig_top, new_top) < 0.0 {
+        orig_top.map(|x| -x)
+    } else {
+        orig_top
+    };
+    pose.rotation[top] = qnorm(std::array::from_fn(|i| {
+        new_top[i] + (o[i] - new_top[i]) * t
+    }));
+}
+
+/// `human::HumanFixEndDoF` (one pass, 0.05° tolerance) for a mid bone and its end bone given
+/// as local rotations: when the end bone carries twist it has no muscle for, the leg is set
+/// to the end's zero-muscle rotation, the mid bone takes the whole relative rotation and is
+/// re-aligned to its own direction (so it changes only by twist), and the end bone keeps its
+/// rotation relative to the mid bone's parent.
+fn fix_end_dof(ax_mid: &Axes, ax_end: &Axes, mid: [f32; 4], end: [f32; 4]) -> ([f32; 4], [f32; 4]) {
+    let rel = qnorm(qmul(mid, end));
+    if axes_angles(ax_end, end)[0].abs().to_degrees() < 0.05 {
+        return (mid, end);
+    }
+    let zero_mid = qnorm(qmul(ax_mid.pre_q, qconj(ax_mid.post_q)));
+    let zero_end = qnorm(qmul(ax_end.pre_q, qconj(ax_end.post_q)));
+    let zero = qnorm(qmul(zero_mid, zero_end));
+    let m = qnorm(qmul(qmul(rel, qconj(zero)), zero_mid));
+    let m = skeleton_align(mid, m, ax_mid.post_q);
+    (m, qnorm(qmul(qconj(m), rel)))
+}
+
+/// `skeleton::SkeletonAlign`: `b` turned (shortest arc) so its bone axis (`post` X) matches `a`'s.
+fn skeleton_align(a: [f32; 4], b: [f32; 4], post: [f32; 4]) -> [f32; 4] {
+    let x = |q: [f32; 4]| qrotate(qnorm(qmul(q, post)), [1.0, 0.0, 0.0]);
+    qnorm(qmul(from_to(x(b), x(a)), b))
+}
+
+/// Local rotation → the axes' internal angles (x twist, y, z, signs applied), the inverse of
+/// [`axes_rotation`] (Mecanim's `ToAxes` for ZYRoll axes, before the limit scaling).
+fn axes_angles(a: &Axes, q: [f32; 4]) -> [f32; 3] {
+    let r = qmul(qmul(qconj(a.pre_q), q), a.post_q);
+    let rw = if r[3].abs() < 1e-6 { 1e-6 } else { r[3] };
+    let p = [r[0] / rw, r[1] / rw, r[2] / rw];
+    let h0 = p[0];
+    let d = 1.0 + h0 * h0;
+    let h = [h0, (p[1] - h0 * p[2]) / d, (p[2] + h0 * p[1]) / d];
+    h.map(|x| 2.0 * x.atan())
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -837,43 +963,82 @@ fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 }
 
 fn len(v: [f32; 3]) -> f32 {
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+    dot3(v, v).sqrt()
 }
 
-fn angle(a: [f32; 3], b: [f32; 3]) -> f32 {
-    let d = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (len(a) * len(b)).max(1e-12);
-    d.clamp(-1.0, 1.0).acos()
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn axis_angle(axis: [f32; 3], ang: f32) -> [f32; 4] {
-    let l = len(axis).max(1e-12);
-    let (s, c) = (0.5 * ang).sin_cos();
-    [axis[0] / l * s, axis[1] / l * s, axis[2] / l * s, c]
+fn dot4(a: [f32; 4], b: [f32; 4]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
 }
 
-/// The shortest rotation taking direction `a` to direction `b`.
+/// Mecanim's shortest-arc rotation taking direction `a` to direction `b`:
+/// normalize(a × b, a·b + |a||b|).
 fn from_to(a: [f32; 3], b: [f32; 3]) -> [f32; 4] {
     let n = cross(a, b);
-    if len(n) < 1e-9 {
-        return [0.0, 0.0, 0.0, 1.0];
-    }
-    axis_angle(n, angle(a, b))
+    let w = dot3(a, b) + (dot3(a, a) * dot3(b, b)).sqrt();
+    qnorm([n[0], n[1], n[2], w])
 }
 
-fn slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
-    let mut d: f32 = (0..4).map(|i| a[i] * b[i]).sum();
-    let b = if d < 0.0 {
-        d = -d;
-        b.map(|x| -x)
+/// The angle opposite side `o` in a triangle with sides `a` and `b`, through Mecanim's acos
+/// (an atan polynomial).
+fn triangle_angle(o: f32, a: f32, b: f32) -> f32 {
+    let c = (((a * a + b * b - o * o) / (b * a)) / 2.0).clamp(-1.0, 1.0);
+    let x = ((1.0 - c * c).sqrt() / c).abs();
+    let big = x > 1.0;
+    let y = if big { 1.0 / x } else { x };
+    let y2 = y * y;
+    let y4 = y2 * y2;
+    let y6 = y4 * y2;
+    let y8 = y2 * y6;
+    let y10 = y2 * y8;
+    let y12 = y2 * y10;
+    let p = 0.999_999_46 + -0.333_264_6 * y2;
+    let p = p + 0.198_815_24 * y4;
+    let p = p + -0.134_872_66 * y6;
+    let p = p + 0.083_871_36 * y8;
+    let p = p + -0.037_013_143 * y10;
+    let p = p + y12 * 0.007_862_508;
+    let r = y * p;
+    let r = if big {
+        std::f32::consts::FRAC_PI_2 - r
     } else {
-        b
+        r
     };
-    if d > 0.9995 {
-        return qnorm(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t));
+    if c < 0.0 { std::f32::consts::PI - r } else { r }
+}
+
+/// Mecanim's sin and cos (a polynomial in the angle's quarter-turn fraction).
+fn sin_cos(h: f32) -> (f32, f32) {
+    let wave = |off: f32| {
+        let x = h * 0.159_154_94 + off;
+        let a = 0.25 - (x - x.round_ties_even()).abs();
+        let a2 = a * a;
+        let a4 = a2 * a2;
+        // 6.283185 is one ULP under TAU, as in the player.
+        let lo = -41.341_66 * a2 + f32::from_bits(0x40c9_0fda);
+        let hi = (-76.568_62 * a2 + 81.601_82) * a4;
+        (hi + lo + 39.657_03 * (a4 * a4)) * a
+    };
+    (wave(-0.25), wave(0.0))
+}
+
+/// Mecanim's `pow(x, 4)` for x in 0…1 (log2/exp2 polynomials), used for the IK weight.
+fn pow4(x: f32) -> f32 {
+    let bits = x.to_bits() as i32;
+    let e = (bits >> 23) as f32 - 127.0;
+    let m = f32::from_bits((x.to_bits() & 0x807f_ffff) | 0x3f80_0000) - 1.0;
+    let l = m * m * (0.194_381_13 * m + -0.632_288_2) + (e + 1.437_907_1 * m);
+    let y = (l * 4.0).max(-127.0);
+    let mut fl = y.round_ties_even();
+    if y < fl {
+        fl -= 1.0;
     }
-    let th = d.acos();
-    let (wa, wb) = (((1.0 - t) * th).sin() / th.sin(), (t * th).sin() / th.sin());
-    qnorm(std::array::from_fn(|i| a[i] * wa + b[i] * wb))
+    let frac = y - fl;
+    let scale = f32::from_bits((((fl as i32) + 127) << 23) as u32);
+    ((1.0 + 0.682_270_1 * frac) + 0.317_729_92 * (frac * frac)) * scale
 }
 
 /// Rotation of a node relative to the avatar root (scale ignored).
@@ -1020,14 +1185,20 @@ fn mat_to_quat(x: [f32; 3], y: [f32; 3], z: [f32; 3]) -> [f32; 4] {
 }
 
 /// Muscle space → local rotation, as Mecanim's axes define it: each muscle in −1…1 scales
-/// the axis limit, the resulting angles (x twist, y, z) become a swing-twist quaternion from
-/// their half-angle tangents, framed by the bone's pre- and post-rotation.
-/// [uncertain] reconstructed from the axes data's structure; not yet checked against Unity.
+/// the axis limit (max for positive, −min for negative), signed by `m_Sgn`, and the angles go
+/// through [`axes_rotation`].
 pub fn muscle_rotation(a: &Axes, m: [f32; 3]) -> [f32; 4] {
     let ang: [f32; 3] = std::array::from_fn(|k| {
         let lim = if m[k] >= 0.0 { a.max[k] } else { -a.min[k] };
         m[k] * lim * a.sgn[k]
     });
+    axes_rotation(a, ang)
+}
+
+/// The axes' internal angles (x twist, y, z) → local rotation: Mecanim's ZYRoll axes
+/// (`FromAxes`, checked against the player) build the quaternion (h₀, h₁ + h₀h₂, h₂ − h₀h₁, 1)
+/// from the half-angle tangents and frame it by the bone's pre- and post-rotation.
+fn axes_rotation(a: &Axes, ang: [f32; 3]) -> [f32; 4] {
     let h = ang.map(|x| (0.5 * x).tan());
     let q = qnorm([h[0], h[1] + h[0] * h[2], h[2] - h[0] * h[1], 1.0]);
     qnorm(qmul(qmul(a.pre_q, q), qconj(a.post_q)))
@@ -1305,6 +1476,113 @@ mod tests {
         let o = super::mat_to_quat(super::cross(y, z), y, z);
         let dot: f32 = (0..4).map(|k| q[k] * o[k]).sum();
         assert!(dot.abs() < 1.0 - 1e-7, "{q:?} {o:?}");
+    }
+
+    fn leg_axes() -> (import::humanoid::Axes, import::humanoid::Axes) {
+        let knee = import::humanoid::Axes {
+            pre_q: [0.1003771, 0.7026399, -0.0501886, 0.7026399],
+            post_q: [0.0200462, 0.7116386, 0.0300692, 0.7016156],
+            sgn: [1.0, -1.0, 1.0],
+            min: [
+                -90f32.to_radians(),
+                -30f32.to_radians(),
+                -80f32.to_radians(),
+            ],
+            max: [90f32.to_radians(), 30f32.to_radians(), 80f32.to_radians()],
+            length: 0.4,
+        };
+        let foot = import::humanoid::Axes {
+            pre_q: [
+                0.3030457,
+                -0.2020305,
+                0.6060915,
+                std::f32::consts::FRAC_1_SQRT_2,
+            ],
+            post_q: [-0.1031421, 0.5157107, 0.2062843, 0.825_137],
+            sgn: [1.0, 1.0, -1.0],
+            min: [0.0, -30f32.to_radians(), -50f32.to_radians()],
+            max: [0.0, 30f32.to_radians(), 50f32.to_radians()],
+            length: 0.1,
+        };
+        (knee, foot)
+    }
+
+    fn assert_quat(got: [f32; 4], want: [f32; 4]) {
+        let d: f32 = (0..4).map(|i| got[i] * want[i]).sum();
+        assert!(d.abs() > 1.0 - 1e-6, "{got:?} vs {want:?}");
+    }
+
+    #[test]
+    fn two_bone_ik_matches_mecanim() {
+        // Vectors from Mecanim's own Skeleton2BoneIK (2022.3.22f1 player code, run in an
+        // emulator on this chain: root, hips, upper leg, lower leg, foot; weight 0.7).
+        let (knee, _) = leg_axes();
+        let parents = [None, Some(0), Some(1), Some(2), Some(3)];
+        let mut pose = crate::pose::Pose {
+            position: vec![
+                [0.0; 3],
+                [0.0, 1.0, 0.0],
+                [-0.1, -0.05, 0.0],
+                [0.0, -0.45, 0.01],
+                [0.0, -0.42, -0.02],
+            ],
+            rotation: vec![
+                [0.0, 0.0, 0.0, 1.0],
+                [0.0496904, 0.0993808, 0.0, 0.993_808],
+                [0.1949481, 0.0487370, 0.0974740, 0.9747404],
+                [0.3387672, 0.0712317, -0.2411186, 0.9066557],
+                [0.0993808, 0.0, 0.0496904, 0.993_808],
+            ],
+            scale: vec![[1.0; 3]; 5],
+            active: vec![true; 5],
+        };
+        let goal = [-0.2596307, 0.525_484, -0.4243917];
+        super::two_bone_ik(&parents, &knee, [2, 3, 4], goal, 0.7, &mut pose);
+        assert_quat(
+            pose.rotation[2],
+            [0.1359981, 0.0172762, 0.1679053, 0.9762244],
+        );
+        assert_quat(
+            pose.rotation[3],
+            [0.4782532, 0.0363815, -0.359_773, 0.8003212],
+        );
+    }
+
+    #[test]
+    fn fix_end_dof_matches_mecanim() {
+        // From Mecanim's own ReachGoalRotation → HumanFixEndDoF, emulated as above.
+        let (knee, foot) = leg_axes();
+        let (m, e) = super::fix_end_dof(
+            &knee,
+            &foot,
+            [0.3387672, 0.0712317, -0.2411186, 0.9066557],
+            [0.2393307, 0.1098967, 0.0097686, 0.9646492],
+        );
+        assert_quat(m, [0.3288962, 0.1169674, -0.3397168, 0.8733491]);
+        assert_quat(e, [0.2268189, 0.1285861, 0.1214227, 0.957_745]);
+    }
+
+    #[test]
+    fn mecanim_polynomials() {
+        for i in 0..=40 {
+            let c = -1.0 + i as f32 * 0.05;
+            let (a, b) = (1.0f32, 0.8f32);
+            let o = (a * a + b * b - 2.0 * a * b * c).sqrt();
+            assert!(
+                (super::triangle_angle(o, a, b) - c.acos()).abs() < 2e-5,
+                "{c}"
+            );
+            let h = -3.0 + i as f32 * 0.15;
+            let (s, co) = super::sin_cos(h);
+            assert!(
+                (s - h.sin()).abs() < 2e-5 && (co - h.cos()).abs() < 2e-5,
+                "{h}"
+            );
+            let x = i as f32 / 40.0;
+            // Coarse by design (the player's log2/exp2 polynomials).
+            assert!((super::pow4(x) - x.powi(4)).abs() < 5e-3, "{x}");
+        }
+        assert_eq!(super::pow4(0.0), 0.0);
     }
 
     #[test]
