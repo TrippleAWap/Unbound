@@ -22,6 +22,8 @@ pub struct ImportSettings {
     pub max_size: u32,
     /// `alphaIsTransparency` (Unity dilates color under transparent pixels).
     pub alpha_is_transparency: bool,
+    /// `textureShape: 2`: imported as a cubemap (`generateCubemap` picks the source layout).
+    pub cubemap: bool,
 }
 
 impl Default for ImportSettings {
@@ -35,6 +37,7 @@ impl Default for ImportSettings {
             wrap: [-1, -1],
             max_size: 2048,
             alpha_is_transparency: false,
+            cubemap: false,
         }
     }
 }
@@ -75,6 +78,9 @@ impl ImportSettings {
         }
         if let Some(v) = int(path("alphaIsTransparency")) {
             s.alpha_is_transparency = v != 0;
+        }
+        if let Some(v) = int(path("textureShape")) {
+            s.cubemap = v == 2;
         }
         if let Some(v) = int(path("maxTextureSize")) {
             s.max_size = v as u32;
@@ -151,6 +157,40 @@ pub fn apply_import(mut img: Image, s: &ImportSettings) -> Image {
         }
     }
     img
+}
+
+/// Cubemap faces (+X, −X, +Y, −Y, +Z, −Z) of a strip layout: six square faces stacked
+/// vertically or side by side, as Unity's `FullCubemap` import detects them. Rows stay top to
+/// bottom (Unity's cubemap faces are not flipped). Other layouts (crosses, lat-long) are not
+/// supported yet.
+pub fn cube_faces(img: &Image) -> Result<Vec<Image>, String> {
+    let (w, h) = (img.width as usize, img.height as usize);
+    let (size, vertical) = if h == 6 * w {
+        (w, true)
+    } else if w == 6 * h {
+        (h, false)
+    } else {
+        return Err(format!("cubemap layout {w}x{h} is not a 1x6 or 6x1 strip"));
+    };
+    Ok((0..6)
+        .map(|f| {
+            let mut rgba = Vec::with_capacity(size * size * 4);
+            for y in 0..size {
+                let (sx, sy) = if vertical {
+                    (0, f * size + y)
+                } else {
+                    (f * size, y)
+                };
+                let at = (sy * w + sx) * 4;
+                rgba.extend_from_slice(&img.rgba[at..at + size * 4]);
+            }
+            Image {
+                width: size as u32,
+                height: size as u32,
+                rgba,
+            }
+        })
+        .collect())
 }
 
 /// The next smaller mip level (2×2 box filter; sRGB images should be filtered in linear, see
@@ -268,6 +308,27 @@ TextureImporter:
         let s = ImportSettings::from_meta(meta).unwrap();
         assert!(!s.srgb && s.normal_map && s.mipmaps);
         assert_eq!((s.filter, s.aniso, s.wrap, s.max_size), (2, 4, [1, 0], 512));
+    }
+
+    #[test]
+    fn splits_vertical_cube_strip() {
+        // 1x6 strip of 1-pixel faces, face f colored f.
+        let img = Image {
+            width: 1,
+            height: 6,
+            rgba: (0..6u8).flat_map(|f| [f, 0, 0, 255]).collect(),
+        };
+        let faces = cube_faces(&img).unwrap();
+        assert_eq!(faces.len(), 6);
+        assert_eq!(faces[4].rgba, vec![4, 0, 0, 255]);
+        assert!(
+            cube_faces(&Image {
+                width: 2,
+                height: 3,
+                rgba: vec![0; 24]
+            })
+            .is_err()
+        );
     }
 
     #[test]
