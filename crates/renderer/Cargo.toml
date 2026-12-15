@@ -6,3 +6,15 @@ license.workspace = true
 publish = false
 
 [dependencies]
+wgpu = { version = "31", default-features = false, features = ["dx12", "wgsl"] }
+pollster = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+shader-compiler = { path = "../shader-compiler" }
+
+[features]
+# GPU tests (PLAN §8): run with --features gpu-tests -- --test-threads=1.
+gpu-tests = []
+
+[dev-dependencies]
+log = "0.4"
