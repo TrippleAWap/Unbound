@@ -5,6 +5,7 @@
 //   <out>/point-front.png, spot-front.png       plus one extra pixel light (setup in lights.json)
 //   <out>/shadow-front.png, shadow-face.png    with soft directional shadows
 //   <out>/tex-<name>.png                       REF_TEXTURES as imported (mip 0)
+// REF_HIDE names renderers to disable before every shot.
 //   <out>/materials.json                       each renderer's materials and resolved shaders
 //   <out>/clip-<n>-<k>.png                     REF_CLIPS sampled at 0, 1/3, 2/3 of their length
 //   <out>/humanoid.json                        HumanPoseHandler ground truth: random muscle
@@ -60,6 +61,13 @@ public static class RefAvatar
         foreach (var smr in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
         {
             smr.forceMatrixRecalculationPerRender = true;
+        }
+        // REF_HIDE: ';'-separated renderer names to disable, to find which renderer draws what.
+        var hide = new HashSet<string>((Environment.GetEnvironmentVariable("REF_HIDE") ?? "")
+            .Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries));
+        foreach (var r in root.GetComponentsInChildren<Renderer>(true))
+        {
+            if (hide.Contains(r.name)) r.enabled = false;
         }
 
         var lightGo = new GameObject("Directional Light");
