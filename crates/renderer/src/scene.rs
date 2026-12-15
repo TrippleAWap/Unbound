@@ -76,6 +76,8 @@ struct GpuTexture {
     view: wgpu::TextureView,
     size: (u32, u32),
     sampler: SamplerKey,
+    /// A cubemap (binds to `TextureCube` slots only).
+    cube: bool,
 }
 
 struct PassGpu {
@@ -326,9 +328,11 @@ impl Scene {
                         v,
                         &mg.values,
                         &|name, dim| {
-                            (dim == wgpu::TextureViewDimension::D2)
-                                .then(|| tex_of(name))
-                                .flatten()
+                            tex_of(name).filter(|t| match dim {
+                                wgpu::TextureViewDimension::D2 => !t.cube,
+                                wgpu::TextureViewDimension::Cube => t.cube,
+                                _ => false,
+                            })
                         },
                         &mut defaults,
                         &src.shader,
@@ -749,13 +753,20 @@ fn make_targets(gpu: &Gpu, (w, h): (u32, u32)) -> Targets {
 
 fn upload_texture(gpu: &Gpu, t: &crate::assets::TextureData) -> GpuTexture {
     use wgpu::util::DeviceExt;
-    let base = &t.mips[0];
+    let base = &t.layers[0][0];
     let format = if t.settings.srgb {
         wgpu::TextureFormat::Rgba8UnormSrgb
     } else {
         wgpu::TextureFormat::Rgba8Unorm
     };
-    let data: Vec<u8> = t.mips.iter().flat_map(|m| m.rgba.iter().copied()).collect();
+    // Layer-major: every mip of layer 0, then layer 1, ...
+    let data: Vec<u8> = t
+        .layers
+        .iter()
+        .flatten()
+        .flat_map(|m| m.rgba.iter().copied())
+        .collect();
+    let cube = t.is_cube();
     let texture = gpu.device.create_texture_with_data(
         &gpu.queue,
         &wgpu::TextureDescriptor {
@@ -763,25 +774,33 @@ fn upload_texture(gpu: &Gpu, t: &crate::assets::TextureData) -> GpuTexture {
             size: wgpu::Extent3d {
                 width: base.width,
                 height: base.height,
-                depth_or_array_layers: 1,
+                depth_or_array_layers: t.layers.len() as u32,
             },
-            mip_level_count: t.mips.len() as u32,
+            mip_level_count: t.layers[0].len() as u32,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
-            texture_binding_view_dimension: None,
+            texture_binding_view_dimension: cube.then_some(wgpu::TextureViewDimension::Cube),
         },
-        Default::default(),
+        wgpu::util::TextureDataOrder::LayerMajor,
         &data,
     );
     let s = &t.settings;
     GpuTexture {
-        view: texture.create_view(&Default::default()),
+        view: texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(if cube {
+                wgpu::TextureViewDimension::Cube
+            } else {
+                wgpu::TextureViewDimension::D2
+            }),
+            ..Default::default()
+        }),
         _texture: texture,
         size: (base.width, base.height),
         sampler: SamplerKey::from_import(s.filter, s.wrap, s.aniso),
+        cube,
     }
 }
 

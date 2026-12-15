@@ -156,8 +156,16 @@ fn shader_name(text: &str) -> Option<String> {
 pub struct TextureData {
     /// Importer settings from the `.meta`.
     pub settings: ImportSettings,
-    /// Mip chain (one level when mipmaps are off).
-    pub mips: Vec<Image>,
+    /// Mip chain per layer (one layer, or six cubemap faces +X, −X, +Y, −Y, +Z, −Z); one
+    /// level when mipmaps are off.
+    pub layers: Vec<Vec<Image>>,
+}
+
+impl TextureData {
+    /// Whether this is a cubemap.
+    pub fn is_cube(&self) -> bool {
+        self.layers.len() == 6 && self.settings.cubemap
+    }
 }
 
 /// Decodes a texture asset as Unity's importer would (PNG only so far).
@@ -174,13 +182,33 @@ pub fn load_texture(project: &Project, guid: &str) -> Result<TextureData, String
     let settings = ImportSettings::from_meta(meta)?;
     let data = a.data.as_deref().ok_or("texture asset has no data")?;
     let img = texture::decode_png(data).map_err(|e| format!("{}: {e}", a.path))?;
-    let img = texture::apply_import(img, &settings);
-    let mips = if settings.mipmaps {
-        texture::mip_chain(img, settings.srgb)
+    let faces = if settings.cubemap {
+        texture::cube_faces(&img).map_err(|e| format!("{}: {e}", a.path))?
     } else {
-        vec![img]
+        // Unity stores 2D texture rows bottom to top (v = 0 is the image's last PNG row) and
+        // uploads them in that order, so row 0 of the GPU texture is the bottom of the PNG.
+        let row = img.width as usize * 4;
+        let rgba = img
+            .rgba
+            .chunks_exact(row)
+            .rev()
+            .flatten()
+            .copied()
+            .collect();
+        vec![texture::Image { rgba, ..img }]
     };
-    Ok(TextureData { settings, mips })
+    let layers = faces
+        .into_iter()
+        .map(|f| {
+            let f = texture::apply_import(f, &settings);
+            if settings.mipmaps {
+                texture::mip_chain(f, settings.srgb)
+            } else {
+                vec![f]
+            }
+        })
+        .collect();
+    Ok(TextureData { settings, layers })
 }
 
 #[cfg(test)]
