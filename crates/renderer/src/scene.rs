@@ -187,6 +187,9 @@ struct Targets {
     depth: wgpu::Texture,
     /// Single-sample camera depth from the `ShadowCaster` prepass.
     depth1: wgpu::Texture,
+    /// `_CameraDepthTexture`: `depth1` stored bottom-up, as Unity's flipped render textures
+    /// are (shaders flip the screen V to read it).
+    camera_depth: wgpu::Texture,
     /// Screen-space shadows, stored bottom-up like Unity's flipped render textures.
     screen_shadow: wgpu::Texture,
     /// GrabPass textures by name.
@@ -206,6 +209,9 @@ pub struct Scene {
     targets: Option<Targets>,
     grab_names: Vec<String>,
     shadow: Option<ShadowGpu>,
+    /// Whether draws currently bind the camera depth (else the 1×1 "none" texture).
+    camera_depth: bool,
+    depth_flip: Option<DepthFlip>,
     /// Problems found while building (missing shaders, unsupported features…).
     pub warnings: Vec<String>,
 }
@@ -490,6 +496,8 @@ impl Scene {
             targets: None,
             grab_names,
             shadow: None,
+            camera_depth: false,
+            depth_flip: None,
             warnings,
         };
         for (ri, r) in av.renderers.iter().enumerate() {
@@ -536,6 +544,7 @@ impl Scene {
         }
         let m = &self.materials[mi];
         let targets = self.targets.as_ref();
+        let camera_depth = self.camera_depth;
         let item = |pi: usize, p: &PassGpu, light: Option<usize>| -> DrawItem {
             let buffers: Vec<wgpu::Buffer> = p
                 .cbuffers
@@ -549,7 +558,7 @@ impl Scene {
                     })
                 })
                 .collect();
-            let bind_group = bind_group(gpu, p, &buffers, targets);
+            let bind_group = bind_group(gpu, p, &buffers, targets, camera_depth);
             DrawItem {
                 renderer: gi,
                 slot,
@@ -667,9 +676,14 @@ impl Scene {
         size: (u32, u32),
     ) -> Vec<u8> {
         let (w, h) = size;
-        if self.targets.as_ref().is_none_or(|t| t.size != size) {
+        let camera_depth = camera.depth_texture || light.shadows.is_some();
+        let resized = self.targets.as_ref().is_none_or(|t| t.size != size);
+        if resized {
             self.targets = Some(make_targets(gpu, size, &self.grab_names));
+        }
+        if resized || camera_depth != self.camera_depth {
             // Screen textures changed: rebind them.
+            self.camera_depth = camera_depth;
             let targets = self.targets.as_ref();
             for d in &mut self.draws {
                 let p = &self.materials[d.material].passes[d.pass];
@@ -677,7 +691,7 @@ impl Scene {
                     .iter()
                     .any(|n| targets.is_some_and(|t| t.views.contains_key(n)))
                 {
-                    d.bind_group = bind_group(gpu, p, &d.buffers, targets);
+                    d.bind_group = bind_group(gpu, p, &d.buffers, targets, camera_depth);
                 }
             }
         }
@@ -760,14 +774,15 @@ impl Scene {
                 })
                 .collect()
         });
-        if let Some(sv) = &shadow_view {
-            let light_values = sv.caster_values();
-            for (v, list) in casters.iter().enumerate() {
-                for &i in list {
-                    let d = &self.casters[v][i];
-                    let p = &self.materials[d.material].casters[d.pass];
-                    write(d, p, (v == 0).then_some(&light_values));
-                }
+        let light_values = shadow_view.map(|sv| sv.caster_values());
+        for (v, list) in casters.iter().enumerate() {
+            if (v == 0 && light_values.is_none()) || (v == 1 && !camera_depth) {
+                continue;
+            }
+            for &i in list {
+                let d = &self.casters[v][i];
+                let p = &self.materials[d.material].casters[d.pass];
+                write(d, p, if v == 0 { light_values.as_ref() } else { None });
             }
         }
 
@@ -807,6 +822,11 @@ impl Scene {
         };
         let t = self.targets.as_ref().expect("made above");
         let shadow_target = t.screen_shadow.create_view(&Default::default());
+        if camera_depth {
+            depth_pass(&mut enc, &t.depth1.create_view(&Default::default()), 1);
+            let flip = self.depth_flip.get_or_insert_with(|| DepthFlip::new(gpu));
+            flip.run(gpu, &mut enc, &t.depth1, &t.camera_depth);
+        }
         if let (Some(sv), Some(s)) = (&shadow_view, light.shadows) {
             if self
                 .shadow
@@ -817,9 +837,7 @@ impl Scene {
             }
             let g = self.shadow.as_ref().expect("made above");
             let map_view = g.map.create_view(&Default::default());
-            let depth1_view = t.depth1.create_view(&Default::default());
             depth_pass(&mut enc, &map_view, 0);
-            depth_pass(&mut enc, &depth1_view, 1);
             let inv_vp = match frame.get("unity_MatrixVP") {
                 Some(Val::M(m)) => math::inverse(m),
                 _ => math::IDENTITY,
@@ -1020,6 +1038,7 @@ fn make_targets(gpu: &Gpu, (w, h): (u32, u32), grab_names: &[String]) -> Targets
         })
     };
     use wgpu::TextureUsages as U;
+    let depth1 = tex(DEPTH_FORMAT, 1, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
     let screen_shadow = tex(
         wgpu::TextureFormat::Rgba8Unorm,
         1,
@@ -1038,6 +1057,15 @@ fn make_targets(gpu: &Gpu, (w, h): (u32, u32), grab_names: &[String]) -> Targets
         .iter()
         .map(|(n, t)| (n.clone(), t.create_view(&Default::default())))
         .collect();
+    let camera_depth = tex(
+        wgpu::TextureFormat::Depth32Float,
+        1,
+        U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+    );
+    views.insert(
+        CAMERA_DEPTH.into(),
+        camera_depth.create_view(&Default::default()),
+    );
     views.insert(
         "_ShadowMapTexture".into(),
         screen_shadow.create_view(&Default::default()),
@@ -1047,7 +1075,8 @@ fn make_targets(gpu: &Gpu, (w, h): (u32, u32), grab_names: &[String]) -> Targets
         color: tex(COLOR_FORMAT, SAMPLES, U::RENDER_ATTACHMENT),
         resolve: tex(COLOR_FORMAT, 1, U::RENDER_ATTACHMENT | U::COPY_SRC),
         depth: tex(DEPTH_FORMAT, SAMPLES, U::RENDER_ATTACHMENT),
-        depth1: tex(DEPTH_FORMAT, 1, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING),
+        depth1,
+        camera_depth,
         screen_shadow,
         grabs,
         views,
@@ -1061,6 +1090,7 @@ fn bind_group(
     p: &PassGpu,
     buffers: &[wgpu::Buffer],
     targets: Option<&Targets>,
+    camera_depth: bool,
 ) -> wgpu::BindGroup {
     let mut entries: Vec<wgpu::BindGroupEntry> = buffers
         .iter()
@@ -1071,7 +1101,10 @@ fn bind_group(
         })
         .collect();
     for (j, (v, name)) in p.textures.iter().zip(&p.texture_names).enumerate() {
-        let v = targets.and_then(|t| t.views.get(name)).unwrap_or(v);
+        let v = targets
+            .filter(|_| camera_depth || name != CAMERA_DEPTH)
+            .and_then(|t| t.views.get(name))
+            .unwrap_or(v);
         entries.push(wgpu::BindGroupEntry {
             binding: (buffers.len() + j) as u32,
             resource: wgpu::BindingResource::TextureView(v),
@@ -1086,6 +1119,127 @@ fn bind_group(
         layout: &p.bgl,
         entries: &entries,
     })
+}
+
+/// Copies a depth texture upside down into a `Depth32Float` one.
+struct DepthFlip {
+    pipeline: wgpu::RenderPipeline,
+    bgl: wgpu::BindGroupLayout,
+}
+
+const DEPTH_FLIP_WGSL: &str = r#"
+@group(0) @binding(0) var src: texture_depth_2d;
+
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let xy = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(xy * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment fn fs(@builtin(position) p: vec4<f32>) -> @builtin(frag_depth) f32 {
+    let h = i32(textureDimensions(src).y);
+    return textureLoad(src, vec2<i32>(i32(p.x), h - 1 - i32(p.y)), 0);
+}
+"#;
+
+impl DepthFlip {
+    fn new(gpu: &Gpu) -> Self {
+        let module = gpu
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("depth flip"),
+                source: wgpu::ShaderSource::Wgsl(DEPTH_FLIP_WGSL.into()),
+            });
+        let bgl = gpu
+            .device
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("depth flip"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                }],
+            });
+        let layout = gpu
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: &[Some(&bgl)],
+                immediate_size: 0,
+            });
+        let pipeline = gpu
+            .device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("depth flip"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[],
+                }),
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+        DepthFlip { pipeline, bgl }
+    }
+
+    fn run(
+        &self,
+        gpu: &Gpu,
+        enc: &mut wgpu::CommandEncoder,
+        src: &wgpu::Texture,
+        dst: &wgpu::Texture,
+    ) {
+        let view = src.create_view(&wgpu::TextureViewDescriptor {
+            aspect: wgpu::TextureAspect::DepthOnly,
+            ..Default::default()
+        });
+        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            }],
+        });
+        let dst_view = dst.create_view(&Default::default());
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("depth flip"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &dst_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+    }
 }
 
 /// The directional light's shadow map and Unity's screen-space shadow collector (our own
@@ -1468,10 +1622,18 @@ fn upload_rgba(gpu: &Gpu, (w, h): (u32, u32), data: &[u8], sampler: SamplerKey) 
     }
 }
 
+/// Unity's camera depth texture (`Camera.depthTextureMode`), bound as a depth texture.
+const CAMERA_DEPTH: &str = "_CameraDepthTexture";
+
+fn is_camera_depth(name: &str, dim: wgpu::TextureViewDimension) -> bool {
+    name == CAMERA_DEPTH && dim == wgpu::TextureViewDimension::D2
+}
+
 /// Default textures by (RGBA, view dimension), created on first use.
 #[derive(Default)]
 struct Defaults {
     made: HashMap<([u8; 4], u32), (wgpu::Texture, wgpu::TextureView)>,
+    depth: Option<(wgpu::Texture, wgpu::TextureView)>,
 }
 
 fn dim_code(d: wgpu::TextureViewDimension) -> u32 {
@@ -1486,6 +1648,33 @@ fn dim_code(d: wgpu::TextureViewDimension) -> u32 {
 }
 
 impl Defaults {
+    /// A 1×1 depth texture: what `_CameraDepthTexture` is when the camera renders no depth
+    /// (shaders test its size to tell).
+    fn depth(&mut self, gpu: &Gpu) -> wgpu::TextureView {
+        self.depth
+            .get_or_insert_with(|| {
+                let t = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("no camera depth"),
+                    size: wgpu::Extent3d {
+                        width: 1,
+                        height: 1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Depth32Float,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                });
+                let v = t.create_view(&Default::default());
+                (t, v)
+            })
+            .1
+            .clone()
+    }
+
     fn get(
         &mut self,
         gpu: &Gpu,
@@ -1624,6 +1813,10 @@ fn build_pass(
     let mut views = Vec::new();
     let mut tex_sampler: HashMap<String, SamplerKey> = HashMap::new();
     for (name, dim) in &tex_names {
+        if is_camera_depth(name, *dim) {
+            views.push(defaults.depth(gpu));
+            continue;
+        }
         if let Some(t) = texture(name, *dim) {
             views.push(t.view.clone());
             tex_sampler.insert(name.clone(), t.sampler);
@@ -1709,12 +1902,16 @@ fn build_pass(
             count: None,
         });
     }
-    for (j, (_, dim)) in tex_names.iter().enumerate() {
+    for (j, (name, dim)) in tex_names.iter().enumerate() {
         entries.push(wgpu::BindGroupLayoutEntry {
             binding: (cbuffers.len() + j) as u32,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                sample_type: if is_camera_depth(name, *dim) {
+                    wgpu::TextureSampleType::Depth
+                } else {
+                    wgpu::TextureSampleType::Float { filterable: true }
+                },
                 view_dimension: *dim,
                 multisampled: false,
             },

@@ -178,6 +178,7 @@ fn main() {
         fov_y: fov,
         near: 0.01,
         far: 100.0,
+        depth_texture: false,
     };
 
     let mut sheet = vec![0u8; (FRAME.0 as usize * FRAMES) * FRAME.1 as usize * 4];

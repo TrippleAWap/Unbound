@@ -198,6 +198,7 @@ fn grab_pass_sees_earlier_draws_right_side_up() {
         fov_y: 60.0,
         near: 0.1,
         far: 10.0,
+        depth_texture: false,
     };
     let (w, h) = (64u32, 64u32);
     let px = scene.render(&gpu, &camera, &Lighting::default(), 0.0, (w, h));

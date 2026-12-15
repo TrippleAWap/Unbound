@@ -102,6 +102,7 @@ fn main() {
             fov_y: fov,
             near: 0.01,
             far: 100.0,
+            depth_texture: false,
         };
         let t = std::time::Instant::now();
         let px = scene.render(&gpu, &camera, &Lighting::default(), 1.0, size);

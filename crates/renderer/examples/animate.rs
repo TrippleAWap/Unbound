@@ -134,6 +134,7 @@ fn main() {
         fov_y: fov,
         near: 0.01,
         far: 100.0,
+        depth_texture: false,
     };
     std::fs::create_dir_all(out).unwrap();
     for (path, c) in &clips {

@@ -218,6 +218,9 @@ pub struct Camera {
     pub near: f32,
     /// Far plane.
     pub far: f32,
+    /// Render `_CameraDepthTexture` (`Camera.depthTextureMode` Depth). Directional shadows
+    /// render it too, as in Unity.
+    pub depth_texture: bool,
 }
 
 /// The kind of an additional (per-pixel, ForwardAdd) light.

@@ -129,6 +129,8 @@ fn main() {
         fov_y: FOV,
         near: 0.01,
         far: 100.0,
+        // RefAvatar's camera asks for no depth texture (shadows still make one).
+        depth_texture: false,
     };
     if let Some(b) = json["bounds"].as_array() {
         println!("bounds ours {lo:?}..{hi:?}, Unity {:?}..{:?}", b[0], b[1]);
