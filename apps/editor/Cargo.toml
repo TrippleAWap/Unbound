@@ -23,6 +23,9 @@ renderer = { path = "../../crates/renderer" }
 
 [target.'cfg(windows)'.dependencies]
 shader-compiler = { path = "../../crates/shader-compiler" }
+# Sign in with the VRChat app's stored session (reads the cookie jar, talks to the API over
+# WinHTTP); Windows-only, like the API client itself.
+vrchat-api = { path = "../../crates/vrchat-api" }
 # Already in the tree through wgpu's D3D12 backend; the editor uses its file dialog and
 # thread priority APIs.
 windows = { version = "0.62", features = [

@@ -150,6 +150,8 @@ pub struct Editor {
     /// From the command line: applied once the package has opened.
     start_page: Option<Page>,
     start_select: Option<String>,
+    /// VRChat sign-in state (Settings page).
+    account: crate::account::Account,
 }
 
 impl Editor {
@@ -177,6 +179,7 @@ impl Editor {
             toggles: Vec::new(),
             start_page: None,
             start_select: None,
+            account: crate::account::Account::default(),
         };
         e.info(format!("D3D12 adapter: {}", e.gpu.adapter));
         // `unbound [package] [--page <name>] [--select <object>]`: opens a package straight
@@ -327,6 +330,7 @@ impl Editor {
 
     pub fn ui(&mut self, ui: &mut egui::Ui, painter: &mut Painter, maximized: bool) {
         self.poll_loading();
+        self.account.poll();
         if ui
             .ctx()
             .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O))

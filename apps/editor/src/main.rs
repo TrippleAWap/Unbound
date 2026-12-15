@@ -10,6 +10,8 @@ fn main() {
 }
 
 #[cfg(windows)]
+mod account;
+#[cfg(windows)]
 mod app;
 #[cfg(windows)]
 mod dialog;

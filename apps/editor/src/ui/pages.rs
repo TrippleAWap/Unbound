@@ -507,6 +507,35 @@ impl Editor {
                 ui.spacing_mut().item_spacing.y = 10.0;
                 ui.label(RichText::new("Settings").family(semibold()).size(20.0).color(p.fg));
                 ui.add_space(6.0);
+                {
+                    use crate::account::Account;
+                    let status = match &self.account {
+                        Account::SignedOut => {
+                            "Sign in with the session from the VRChat desktop app.".to_string()
+                        }
+                        Account::Working(_) => "Signing in…".to_string(),
+                        Account::SignedIn(who) => format!(
+                            "Signed in as {} · {} avatar{}",
+                            who.name,
+                            who.avatars,
+                            if who.avatars == 1 { "" } else { "s" }
+                        ),
+                        Account::Failed(e) => e.clone(),
+                    };
+                    let signed_in = matches!(self.account, Account::SignedIn(_));
+                    let working = matches!(self.account, Account::Working(_));
+                    setting(ui, &p, "VRChat account", &status, |ui| {
+                        if working {
+                            ui.label(RichText::new("Signing in…").color(p.fg2));
+                        } else if signed_in {
+                            if button(ui, &p, "Sign out").clicked() {
+                                self.account = Account::SignedOut;
+                            }
+                        } else if button(ui, &p, "Log in with VRChat").clicked() {
+                            self.account.start(ui.ctx());
+                        }
+                    });
+                }
                 setting(ui, &p, "Unity built-in shaders", "Unity's \"Built-in shaders\" download for 2022.3.22f1 (its CGIncludes folder). Every material shader includes it; Unbound does not ship Unity files.", |ui| {
                     path_text(ui, &p, builtin.as_deref());
                     if button(ui, &p, "Choose…").clicked() {

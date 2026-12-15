@@ -510,6 +510,7 @@ dependencies = [
  "renderer",
  "serde_json",
  "shader-compiler",
+ "vrchat-api",
  "wgpu",
  "windows",
  "winit",
