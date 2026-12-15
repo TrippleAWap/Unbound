@@ -147,6 +147,9 @@ pub struct Clip {
     /// Root position XZ baked into the pose relative to the body's (center of mass) XZ at the
     /// clip start: `m_LoopBlendPositionXZ` set and `m_KeepOriginalPositionXZ` clear.
     pub xz_from_start: bool,
+    /// Root height baked into the pose "based upon feet": `m_LoopBlendPositionY` and
+    /// `m_HeightFromFeet` set, `m_KeepOriginalPositionY` clear.
+    pub y_from_feet: bool,
 }
 
 impl Clip {
@@ -264,6 +267,9 @@ impl Clip {
         }
         self.looping = flag("m_LoopTime");
         self.xz_from_start = flag("m_LoopBlendPositionXZ") && !flag("m_KeepOriginalPositionXZ");
+        self.y_from_feet = flag("m_LoopBlendPositionY")
+            && flag("m_HeightFromFeet")
+            && !flag("m_KeepOriginalPositionY");
     }
 
     /// Clip-local time for playback time `t` (looping or clamped to the clip's range).
@@ -362,7 +368,7 @@ mod tests {
         let mut c = Clip::default();
         c.apply_settings(&s);
         assert_eq!(c.range, (0.5, 1.5333333));
-        assert!(c.looping && c.xz_from_start);
+        assert!(c.looping && c.xz_from_start && !c.y_from_feet);
     }
 
     #[test]
