@@ -13,7 +13,11 @@ param(
     [string] $Shader = '',                        # optional REF_SHADER, e.g. 'Ref/Unlit'
     [string] $Name = 'ref-cube',                  # output file prefix (REF_NAME)
     [string] $Keywords = '',                      # optional REF_KEYWORDS enabled on the material
-    [string] $Shaders = ''                        # REF_SHADERS for -Method RefCube.BuildAll
+    [string] $Shaders = '',                       # REF_SHADERS for -Method RefCube.BuildAll
+    [string] $Package = '',                       # REF_PACKAGE: .unitypackage to import (RefAvatar)
+    [string] $Prefab = '',                        # REF_PREFAB: prefab path in the package (RefAvatar)
+    [string] $Clips = '',                         # REF_CLIPS: ';'-separated clip paths (RefAvatar)
+    [switch] $Graphics                            # keep a GPU device (screenshots); default -nographics
 )
 $ErrorActionPreference = 'Stop'
 
@@ -46,6 +50,9 @@ $env:REF_SHADER = $Shader
 $env:REF_NAME = $Name
 $env:REF_KEYWORDS = $Keywords
 $env:REF_SHADERS = $Shaders
+$env:REF_PACKAGE = $Package
+$env:REF_PREFAB = $Prefab
+$env:REF_CLIPS = $Clips
 $log = Join-Path $Out "$Name-unity.log"
 
 # Job object: caps committed memory of Unity and every child (shader compilers, etc.) and
@@ -72,9 +79,39 @@ public static class RefJob {
 }
 '@
 
-$p = Start-Process -FilePath $Unity -PassThru -ArgumentList @(
-    '-batchmode', '-nographics', '-quit', '-buildTarget', 'Win64',
+# Unpack the .unitypackage into the project (Unity's own package import is asynchronous in
+# batchmode and runs after -executeMethod). Each entry is <guid>/{asset, asset.meta, pathname}.
+# Skipped when the prefab is already there, so a rerun doesn't reimport everything.
+if ($Package -and -not ($Prefab -and (Test-Path -LiteralPath (Join-Path $ProjectDir $Prefab)))) {
+    $unpack = Join-Path $ProjectDir 'Temp\refpkg'
+    if (Test-Path $unpack) { Remove-Item -Recurse -Force $unpack }
+    New-Item -ItemType Directory -Force $unpack | Out-Null
+    tar -xzf $Package -C $unpack
+    if ($LASTEXITCODE -ne 0) { throw "tar failed on $Package" }
+    foreach ($d in Get-ChildItem -Directory $unpack) {
+        $pn = Join-Path $d.FullName 'pathname'
+        if (-not (Test-Path $pn)) { continue }
+        $rel = (Get-Content -LiteralPath $pn -TotalCount 1).Trim()
+        if (-not $rel.StartsWith('Assets/') -or $rel.Contains('..')) { continue }
+        $dst = Join-Path $ProjectDir $rel
+        $asset = Join-Path $d.FullName 'asset'
+        if (Test-Path -LiteralPath $asset) {
+            New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
+            Copy-Item -LiteralPath $asset $dst -Force
+        } else {
+            New-Item -ItemType Directory -Force $dst | Out-Null
+        }
+        $meta = Join-Path $d.FullName 'asset.meta'
+        if (Test-Path -LiteralPath $meta) { Copy-Item -LiteralPath $meta "$dst.meta" -Force }
+    }
+    Remove-Item -Recurse -Force $unpack
+}
+
+$unityArgs = @('-batchmode', '-quit', '-buildTarget', 'Win64',
     '-projectPath', "`"$ProjectDir`"", '-executeMethod', $Method, '-logFile', "`"$log`"")
+if (-not $Graphics) { $unityArgs = @('-nographics') + $unityArgs }
+
+$p = Start-Process -FilePath $Unity -PassThru -ArgumentList $unityArgs
 $job = [RefJob]::Cap($p.Handle, [long]$MemoryCapMB * 1MB)
 $p.PriorityClass = 'BelowNormal'
 if (-not $p.WaitForExit($TimeoutSec * 1000)) {

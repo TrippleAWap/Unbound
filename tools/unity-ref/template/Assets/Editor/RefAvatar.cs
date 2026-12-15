@@ -1,0 +1,312 @@
+// Dev-only reference capture for the preview renderer: imports a .unitypackage (once per
+// project), instantiates an avatar prefab in a fixed scene (the same camera, light, ambient,
+// reflection and background as renderer::reference), and writes:
+//   <out>/rest-front.png, rest-face.png        rendered with Unity
+//   <out>/clip-<n>-<k>.png                     REF_CLIPS sampled at 0, 1/3, 2/3 of their length
+//   <out>/humanoid.json                        HumanPoseHandler ground truth: random muscle
+//                                              poses and sampled clips, with every node's
+//                                              local position and rotation
+// Run with tools/unity-ref/run-ref.ps1 -Graphics -Method RefAvatar.Capture. Never from product
+// code or cargo test.
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+public static class RefAvatar
+{
+    // Keep in sync with crates/renderer/src/reference.rs.
+    static readonly Vector3 LightEuler = new Vector3(50f, -30f, 0f);
+    static readonly Color LightColor = new Color(1f, 0.9568627f, 0.8392157f);
+    static readonly Color AmbientLinear = new Color(0.25f, 0.25f, 0.27f);
+    static readonly Color BackgroundLinear = new Color(0.19f, 0.30f, 0.47f);
+    const float ReflectionLinear = 0.2f;
+    const float Fov = 30f;
+    const int Width = 512, Height = 1024;
+
+    static string F(float v) => v.ToString("R", CultureInfo.InvariantCulture);
+
+    public static void Capture()
+    {
+        var prefabPath = Environment.GetEnvironmentVariable("REF_PREFAB");
+        var outDir = Environment.GetEnvironmentVariable("REF_OUT");
+        var clips = (Environment.GetEnvironmentVariable("REF_CLIPS") ?? "")
+            .Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
+        Directory.CreateDirectory(outDir);
+        PlayerSettings.colorSpace = ColorSpace.Linear;
+
+        // run-ref.ps1 imports the package with -importPackage before this runs.
+        var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath);
+        if (prefab == null) throw new Exception("prefab not found after import: " + prefabPath);
+
+        EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+        var root = (GameObject)UnityEngine.Object.Instantiate(prefab);
+        root.transform.position = Vector3.zero;
+        root.transform.rotation = Quaternion.identity;
+
+        var lightGo = new GameObject("Directional Light");
+        var light = lightGo.AddComponent<Light>();
+        light.type = LightType.Directional;
+        light.color = LightColor;
+        light.intensity = 1f;
+        light.shadows = LightShadows.None;
+        lightGo.transform.rotation = Quaternion.Euler(LightEuler);
+
+        RenderSettings.ambientMode = AmbientMode.Flat;
+        RenderSettings.ambientLight = AmbientLinear.gamma;
+        RenderSettings.fog = false;
+        RenderSettings.skybox = null;
+        var cube = new Cubemap(4, TextureFormat.RGBA32, false, true);
+        var refl = new Color(ReflectionLinear, ReflectionLinear, ReflectionLinear * 56f / 51f, 1f);
+        foreach (CubemapFace face in Enum.GetValues(typeof(CubemapFace)))
+        {
+            if (face == CubemapFace.Unknown) continue;
+            var px = new Color[16];
+            for (int i = 0; i < px.Length; i++) px[i] = refl;
+            cube.SetPixels(px, face);
+        }
+        cube.Apply();
+        RenderSettings.defaultReflectionMode = DefaultReflectionMode.Custom;
+        RenderSettings.customReflectionTexture = cube;
+        QualitySettings.pixelLightCount = 4;
+        QualitySettings.shadows = ShadowQuality.Disable;
+        DynamicGI.UpdateEnvironment();
+
+        var camGo = new GameObject("Camera");
+        var cam = camGo.AddComponent<Camera>();
+        cam.clearFlags = CameraClearFlags.SolidColor;
+        cam.backgroundColor = BackgroundLinear.gamma;
+        cam.fieldOfView = Fov;
+        cam.nearClipPlane = 0.01f;
+        cam.farClipPlane = 100f;
+        cam.allowMSAA = true;
+
+        // Rest-pose bounds from the renderers (same framing rule as renderer::reference).
+        var bounds = RestBounds(root);
+        var center = bounds.center;
+        float height = bounds.size.y;
+        float dist = height * 0.55f / Mathf.Tan(Fov * 0.5f * Mathf.Deg2Rad);
+        var json = new StringBuilder();
+        json.Append("{\"bounds\":[").Append(V(bounds.min)).Append(',').Append(V(bounds.max)).Append("],");
+
+        Shot(cam, new Vector3(center.x, center.y, center.z + dist), Path.Combine(outDir, "rest-front.png"), Width, Height);
+        var head = new Vector3(center.x, bounds.max.y - height * 0.1f, center.z);
+        Shot(cam, new Vector3(head.x, head.y, head.z + height * 0.35f), Path.Combine(outDir, "rest-face.png"), 512, 512);
+
+        // Humanoid ground truth.
+        var animator = root.GetComponent<Animator>();
+        var rest = Snapshot(root.transform);
+        json.Append("\"muscle_names\":[");
+        for (int i = 0; i < HumanTrait.MuscleCount; i++)
+            json.Append(i > 0 ? "," : "").Append('"').Append(HumanTrait.MuscleName[i]).Append('"');
+        json.Append("],\"poses\":[");
+        if (animator != null && animator.avatar != null && animator.avatar.isHuman)
+        {
+            var handler = new HumanPoseHandler(animator.avatar, root.transform);
+            var rng = new System.Random(1234);
+            for (int p = 0; p < 6; p++)
+            {
+                Restore(root.transform, rest);
+                var pose = new HumanPose();
+                handler.GetHumanPose(ref pose);
+                // Pose 0: all muscles zero; 1: each muscle 0.5; others random in [-1, 1].
+                for (int m = 0; m < pose.muscles.Length; m++)
+                    pose.muscles[m] = p == 0 ? 0f : p == 1 ? 0.5f : (float)(rng.NextDouble() * 2 - 1);
+                pose.bodyPosition = new Vector3(0.05f * p, 1f - 0.03f * p, -0.02f * p);
+                pose.bodyRotation = Quaternion.Euler(5f * p, -7f * p, 3f * p);
+                handler.SetHumanPose(ref pose);
+                json.Append(p > 0 ? "," : "").Append("{\"muscles\":[");
+                for (int m = 0; m < pose.muscles.Length; m++)
+                    json.Append(m > 0 ? "," : "").Append(F(pose.muscles[m]));
+                json.Append("],\"body_position\":[").Append(V(pose.bodyPosition))
+                    .Append("],\"body_rotation\":[").Append(Q(pose.bodyRotation))
+                    .Append("],\"nodes\":").Append(Nodes(root.transform)).Append('}');
+            }
+        }
+        // Single-muscle poses (±0.7, body at rest) and body-only poses, human bones only: these
+        // isolate each muscle's axis and sign and how body position/rotation place the hips.
+        json.Append("],\"muscle_poses\":[");
+        if (animator != null && animator.avatar != null && animator.avatar.isHuman)
+        {
+            var handler = new HumanPoseHandler(animator.avatar, root.transform);
+            bool firstPose = true;
+            for (int m = -1; m < HumanTrait.MuscleCount; m++)
+            {
+                foreach (float v in m < 0 ? new[] { 0f } : new[] { 0.7f, -0.7f })
+                {
+                    Restore(root.transform, rest);
+                    var pose = new HumanPose();
+                    handler.GetHumanPose(ref pose);
+                    for (int k = 0; k < pose.muscles.Length; k++) pose.muscles[k] = k == m ? v : 0f;
+                    pose.bodyPosition = new Vector3(0f, 1f, 0f);
+                    pose.bodyRotation = Quaternion.identity;
+                    handler.SetHumanPose(ref pose);
+                    json.Append(firstPose ? "" : ",").Append("{\"muscle\":").Append(m)
+                        .Append(",\"value\":").Append(F(v)).Append(",\"nodes\":")
+                        .Append(HumanNodes(animator, root.transform)).Append('}');
+                    firstPose = false;
+                }
+            }
+        }
+        json.Append("],\"body_poses\":[");
+        if (animator != null && animator.avatar != null && animator.avatar.isHuman)
+        {
+            var handler = new HumanPoseHandler(animator.avatar, root.transform);
+            var cases = new[]
+            {
+                (new Vector3(0f, 1f, 0f), Quaternion.identity),
+                (new Vector3(0.2f, 1f, 0f), Quaternion.identity),
+                (new Vector3(0f, 0.8f, 0.3f), Quaternion.identity),
+                (new Vector3(0f, 1f, 0f), Quaternion.Euler(30f, 0f, 0f)),
+                (new Vector3(0f, 1f, 0f), Quaternion.Euler(0f, 45f, 0f)),
+                (new Vector3(0f, 1f, 0f), Quaternion.Euler(0f, 0f, 20f)),
+            };
+            for (int c = 0; c < cases.Length; c++)
+            {
+                Restore(root.transform, rest);
+                var pose = new HumanPose();
+                handler.GetHumanPose(ref pose);
+                if (c == 0)
+                    json.Append("{\"rest_muscles\":[").Append(string.Join(",", Array.ConvertAll(pose.muscles, F)))
+                        .Append("],\"rest_body_position\":[").Append(V(pose.bodyPosition))
+                        .Append("],\"rest_body_rotation\":[").Append(Q(pose.bodyRotation)).Append("]},");
+                for (int k = 0; k < pose.muscles.Length; k++) pose.muscles[k] = 0f;
+                pose.bodyPosition = cases[c].Item1;
+                pose.bodyRotation = cases[c].Item2;
+                handler.SetHumanPose(ref pose);
+                json.Append(c > 0 ? "," : "").Append("{\"body_position\":[").Append(V(pose.bodyPosition))
+                    .Append("],\"body_rotation\":[").Append(Q(pose.bodyRotation))
+                    .Append("],\"nodes\":").Append(HumanNodes(animator, root.transform)).Append('}');
+            }
+        }
+        json.Append("],\"clips\":[");
+        int ci = 0;
+        foreach (var clipPath in clips)
+        {
+            var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
+            if (clip == null) { Debug.LogWarning("RefAvatar: no clip " + clipPath); continue; }
+            for (int k = 0; k < 3; k++)
+            {
+                Restore(root.transform, rest);
+                float t = clip.length * k / 3f;
+                clip.SampleAnimation(root, t);
+                Shot(cam, new Vector3(center.x, center.y, center.z + dist),
+                    Path.Combine(outDir, "clip-" + ci + "-" + k + ".png"), Width, Height);
+                json.Append(ci + k > 0 ? "," : "").Append("{\"path\":\"").Append(clipPath)
+                    .Append("\",\"time\":").Append(F(t)).Append(",\"nodes\":").Append(Nodes(root.transform)).Append('}');
+            }
+            ci++;
+        }
+        json.Append("]}");
+        File.WriteAllText(Path.Combine(outDir, "humanoid.json"), json.ToString());
+        Debug.Log("RefAvatar: done");
+    }
+
+    static Bounds RestBounds(GameObject root)
+    {
+        var rs = root.GetComponentsInChildren<SkinnedMeshRenderer>(false);
+        var b = new Bounds();
+        bool first = true;
+        foreach (var r in rs)
+        {
+            if (!r.enabled || !r.gameObject.activeInHierarchy || r.sharedMesh == null) continue;
+            var baked = new Mesh();
+            r.BakeMesh(baked, true);
+            var m = r.transform.localToWorldMatrix;
+            foreach (var v in baked.vertices)
+            {
+                var w = m.MultiplyPoint3x4(v);
+                if (first) { b = new Bounds(w, Vector3.zero); first = false; } else b.Encapsulate(w);
+            }
+        }
+        return b;
+    }
+
+    static void Shot(Camera cam, Vector3 pos, string path, int w, int h)
+    {
+        cam.transform.position = pos;
+        cam.transform.rotation = Quaternion.Euler(0f, 180f, 0f);
+        var desc = new RenderTextureDescriptor(w, h, RenderTextureFormat.ARGB32, 24)
+        {
+            sRGB = true,
+            msaaSamples = 4,
+        };
+        var rt = new RenderTexture(desc);
+        cam.targetTexture = rt;
+        cam.aspect = (float)w / h;
+        cam.Render();
+        RenderTexture.active = rt;
+        var tex = new Texture2D(w, h, TextureFormat.RGBA32, false, false);
+        tex.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+        tex.Apply();
+        File.WriteAllBytes(path, tex.EncodeToPNG());
+        RenderTexture.active = null;
+        cam.targetTexture = null;
+        UnityEngine.Object.DestroyImmediate(rt);
+        UnityEngine.Object.DestroyImmediate(tex);
+    }
+
+    struct Local { public Vector3 p; public Quaternion r; public Vector3 s; }
+
+    static Dictionary<Transform, Local> Snapshot(Transform root)
+    {
+        var d = new Dictionary<Transform, Local>();
+        foreach (var t in root.GetComponentsInChildren<Transform>(true))
+            d[t] = new Local { p = t.localPosition, r = t.localRotation, s = t.localScale };
+        return d;
+    }
+
+    static void Restore(Transform root, Dictionary<Transform, Local> d)
+    {
+        foreach (var kv in d)
+        {
+            kv.Key.localPosition = kv.Value.p;
+            kv.Key.localRotation = kv.Value.r;
+            kv.Key.localScale = kv.Value.s;
+        }
+    }
+
+    static string V(Vector3 v) => F(v.x) + "," + F(v.y) + "," + F(v.z);
+    static string Q(Quaternion q) => F(q.x) + "," + F(q.y) + "," + F(q.z) + "," + F(q.w);
+
+    /// Local position and rotation of the human bones (and their ancestors), by path.
+    static string HumanNodes(Animator animator, Transform root)
+    {
+        var set = new HashSet<Transform>();
+        for (int b = 0; b < (int)HumanBodyBones.LastBone; b++)
+        {
+            var t = animator.GetBoneTransform((HumanBodyBones)b);
+            for (; t != null && t != root; t = t.parent) set.Add(t);
+        }
+        var sb = new StringBuilder("{");
+        bool first = true;
+        foreach (var t in set)
+        {
+            var path = AnimationUtility.CalculateTransformPath(t, root);
+            sb.Append(first ? "" : ",").Append('"').Append(path.Replace("\\", "\\\\").Replace("\"", "\\\""))
+                .Append("\":[").Append(V(t.localPosition)).Append(',').Append(Q(t.localRotation)).Append(']');
+            first = false;
+        }
+        return sb.Append('}').ToString();
+    }
+
+    static string Nodes(Transform root)
+    {
+        var sb = new StringBuilder("{");
+        bool first = true;
+        foreach (var t in root.GetComponentsInChildren<Transform>(true))
+        {
+            if (t == root) continue;
+            var path = AnimationUtility.CalculateTransformPath(t, root);
+            sb.Append(first ? "" : ",").Append('"').Append(path.Replace("\\", "\\\\").Replace("\"", "\\\""))
+                .Append("\":[").Append(V(t.localPosition)).Append(',').Append(Q(t.localRotation)).Append(']');
+            first = false;
+        }
+        return sb.Append('}').ToString();
+    }
+}

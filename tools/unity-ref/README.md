@@ -23,6 +23,14 @@ Run rules (enforced by `run-ref.ps1`):
 # What Unity feeds its shader compiler (preprocessed source per pass/stage/variant, platform
 # defines): RefShaderDump.Dump.
 ./run-ref.ps1 ... -Shader 'Ref/Unlit' -Name dump-unlit -Method RefShaderDump.Dump
+# Avatar reference (RefAvatar.Capture): imports a .unitypackage (extracted by the script, since
+# AssetDatabase.ImportPackage is async in batchmode), renders the prefab in a fixed scene
+# (rest-front.png, rest-face.png, clip-<i>-<k>.png at 0, 1/3, 2/3 of each clip) and writes
+# humanoid.json: HumanPoseHandler ground truth (random, per-muscle and body poses) that
+# `cargo run -p renderer --example humanoid_check` compares our humanoid solver against.
+# -Graphics drops -nographics so the cameras can render.
+./run-ref.ps1 ... -Method RefAvatar.Capture -Graphics -Package <pkg> -Prefab 'Assets/.../X.prefab' `
+  -Clips 'Assets/a.anim;Assets/b.anim' -Out <dir>
 ```
 
 Both switch the project to StandaloneWindows64 and linear color space, as VRChat projects use.
