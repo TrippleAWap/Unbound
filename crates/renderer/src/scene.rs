@@ -19,10 +19,11 @@ use shader_compiler::patch::{self, Register};
 use shaderlab::PropertyKind;
 use unity_assets::mesh::{IndexFormat, Mesh, Topology};
 
+use crate::animate::AnimState;
 use crate::assets::{ShaderFiles, load_texture};
 use crate::gpu::{Gpu, SamplerKey};
 use crate::math::{self, Mat4};
-use crate::pose::{self, Pose};
+use crate::pose;
 use crate::shaders::{ShaderCompiler, ShaderSource, passes};
 use crate::uniforms::{self, Camera, Lighting, MaterialValues, Val};
 
@@ -103,6 +104,7 @@ struct RendererGpu {
     center: [f32; 3],
     bounds: ([f32; 3], [f32; 3]),
     visible: bool,
+    props: HashMap<String, [Option<f32>; 4]>,
 }
 
 struct DrawItem {
@@ -129,8 +131,6 @@ pub struct Scene {
     targets: Option<Targets>,
     /// Problems found while building (missing shaders, unsupported features…).
     pub warnings: Vec<String>,
-    /// Blend-shape weights per avatar renderer (0–100), starting from the prefab's values.
-    pub blend_weights: Vec<Vec<f32>>,
 }
 
 type CompileKey = (String, usize, Vec<String>);
@@ -426,25 +426,23 @@ impl Scene {
             draws,
             targets: None,
             warnings,
-            blend_weights: av
-                .renderers
-                .iter()
-                .map(|r| r.blend_shape_weights.clone())
-                .collect(),
         })
     }
 
-    /// Deforms every renderer for `pose` and uploads the vertices.
-    pub fn update(&mut self, gpu: &Gpu, av: &Avatar, pose: &Pose) {
+    /// Deforms every renderer for `state` and uploads the vertices.
+    pub fn update(&mut self, gpu: &Gpu, av: &Avatar, state: &AnimState) {
+        let pose = &state.pose;
         let world = pose.world_matrices(av);
         for rg in &mut self.renderers {
-            let r = &av.renderers[rg.avatar_index];
-            rg.visible = r.enabled && pose.active_in_hierarchy(av, r.node);
+            let ai = rg.avatar_index;
+            let r = &av.renderers[ai];
+            rg.visible = state.renderer_enabled[ai] && pose.active_in_hierarchy(av, r.node);
+            rg.props = state.material_props[ai].clone();
             if !rg.visible {
                 continue;
             }
             let mesh = &av.meshes[&rg.mesh_guid];
-            let d = pose::deform(r, mesh, &world, &self.blend_weights[rg.avatar_index]);
+            let d = pose::deform(r, mesh, &world, &state.blend_weights[ai]);
             let mut bytes = Vec::with_capacity(d.positions.len() * DYN_STRIDE as usize);
             for i in 0..d.positions.len() {
                 for f in d.positions[i]
@@ -543,6 +541,11 @@ impl Scene {
                     .get(name)
                     .or_else(|| frame.get(name))
                     .cloned()
+                    .or_else(|| {
+                        r.props
+                            .get(name)
+                            .map(|o| Val::V(m.values.animated(name, o)))
+                    })
                     .or_else(|| m.values.values.get(name).map(|v| Val::V(v.clone())))
             };
             for (cb, buf) in m.passes[d.pass].cbuffers.iter().zip(&d.buffers) {
@@ -1348,6 +1351,7 @@ fn upload_mesh(
         center: [0.0; 3],
         bounds: ([0.0; 3], [0.0; 3]),
         visible: false,
+        props: HashMap::new(),
     }
 }
 

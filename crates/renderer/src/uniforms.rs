@@ -103,6 +103,8 @@ pub fn srgb_to_linear(c: f32) -> f32 {
 pub struct MaterialValues {
     /// By variable name: floats, colors (linearized), vectors, `_ST`, `_TexelSize`, `_HDR`.
     pub values: HashMap<String, Vec<f32>>,
+    /// Color properties converted to linear (animated values need the same conversion).
+    pub linear_colors: std::collections::HashSet<String>,
 }
 
 impl MaterialValues {
@@ -115,6 +117,7 @@ impl MaterialValues {
     ) -> Self {
         let mat = &m.material;
         let mut values: HashMap<String, Vec<f32>> = HashMap::new();
+        let mut linear_colors = std::collections::HashSet::new();
         for (n, f) in &mat.floats {
             values.insert(n.clone(), vec![*f]);
         }
@@ -152,6 +155,7 @@ impl MaterialValues {
                         for x in c.iter_mut().take(3) {
                             *x = srgb_to_linear(*x);
                         }
+                        linear_colors.insert(p.name.clone());
                     }
                 }
                 PropertyKind::Vector => {
@@ -166,7 +170,33 @@ impl MaterialValues {
                 }
             }
         }
-        MaterialValues { values }
+        MaterialValues {
+            values,
+            linear_colors,
+        }
+    }
+
+    /// A property with animated components applied over it.
+    pub fn animated(&self, name: &str, over: &[Option<f32>; 4]) -> Vec<f32> {
+        let mut v = self
+            .values
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| vec![0.0; 4]);
+        let linear = self.linear_colors.contains(name);
+        for (i, o) in over.iter().enumerate() {
+            if let Some(x) = o {
+                if v.len() <= i {
+                    v.resize(i + 1, 0.0);
+                }
+                v[i] = if linear && i < 3 {
+                    srgb_to_linear(*x)
+                } else {
+                    *x
+                };
+            }
+        }
+        v
     }
 
     /// A float property (render state lookups).

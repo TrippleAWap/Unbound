@@ -6,9 +6,9 @@
 use std::path::{Path, PathBuf};
 
 use import::project::Project;
+use renderer::animate::AnimState;
 use renderer::assets::ShaderFiles;
 use renderer::gpu::Gpu;
-use renderer::pose::Pose;
 use renderer::scene::{Scene, SceneOptions};
 use renderer::shaders::ShaderCompiler;
 use renderer::uniforms::{Camera, Lighting, euler_deg};
@@ -67,8 +67,8 @@ fn main() {
         println!("  material {name:<32} queue {queue} passes {passes}");
     }
 
-    let pose = Pose::rest(&av);
-    scene.update(&gpu, &av, &pose);
+    let state = AnimState::rest(&av);
+    scene.update(&gpu, &av, &state);
     let (lo, hi) = scene.bounds();
     println!("bounds {lo:?} .. {hi:?}");
     for (i, a, b) in scene.renderer_bounds() {

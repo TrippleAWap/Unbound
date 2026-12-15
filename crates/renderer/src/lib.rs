@@ -16,3 +16,6 @@ pub mod pose;
 pub mod scene;
 #[cfg(windows)]
 pub mod uniforms;
+
+#[cfg(windows)]
+pub mod animate;
