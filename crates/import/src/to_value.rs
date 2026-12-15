@@ -58,7 +58,10 @@ fn hex(text: &str) -> Option<Vec<u8>> {
     if !b.len().is_multiple_of(2) {
         return None;
     }
+    // Unity writes the top nibble of a negative 32-bit element with a signed shift, as
+    // `'0' + (nibble - 16)`: `(` … `/` stand for 8 … 15 (e.g. -1 is `ffffff/f`).
     let digit = |c: u8| match c {
+        b'('..=b'/' => Some(c - b'(' + 8),
         b'0'..=b'9' => Some(c - b'0'),
         b'a'..=b'f' => Some(c - b'a' + 10),
         b'A'..=b'F' => Some(c - b'A' + 10),
@@ -366,6 +369,15 @@ Mesh:
 @CHANNELS@    m_DataSize: 36
     _typelessdata: 00000000000000000000000000000000000080bf000000000000803f0000000000000000
 ";
+
+    #[test]
+    fn hex_with_signed_top_nibble() {
+        // -1, then 0x994e43b3 written as `b3434e)9`.
+        assert_eq!(
+            hex("ffffff/fb3434e)9").unwrap(),
+            [0xff, 0xff, 0xff, 0xff, 0xb3, 0x43, 0x4e, 0x99]
+        );
+    }
 
     #[test]
     fn mesh_yaml_decodes() {
