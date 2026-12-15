@@ -240,6 +240,22 @@ pub fn gpu_projection(gl: &Mat4) -> Mat4 {
     m
 }
 
+/// `GL.GetGPUProjectionMatrix(proj, true)` on D3D: as [`gpu_projection`], and Y negated,
+/// because Unity renders into render textures upside down there (their row 0 is the image's
+/// bottom, as in OpenGL).
+pub fn gpu_projection_rt(gl: &Mat4) -> Mat4 {
+    let mut m = gpu_projection(gl);
+    flip_y(&mut m);
+    m
+}
+
+/// Negates a projection's clip Y (its second row).
+pub fn flip_y(m: &mut Mat4) {
+    for x in &mut m[1] {
+        *x = -*x;
+    }
+}
+
 /// Quaternion product `a * b` (`[x, y, z, w]`).
 pub fn qmul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     let [ax, ay, az, aw] = a;

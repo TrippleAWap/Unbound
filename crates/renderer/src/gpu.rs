@@ -255,8 +255,12 @@ impl Gpu {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("renderer"),
             // BC formats: Unity's compressed texel data (every D3D12 adapter has them).
+            // Adapter format features: MSAA sample counts beyond WebGPU's 1 and 4 (Unity's
+            // quality levels use 2 and 8).
             required_features: wgpu::Features::PASSTHROUGH_SHADERS
-                | (adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC),
+                | (adapter.features()
+                    & (wgpu::Features::TEXTURE_COMPRESSION_BC
+                        | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)),
             required_limits: adapter.limits(),
             ..Default::default()
         }))

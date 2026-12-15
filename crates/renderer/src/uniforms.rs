@@ -328,7 +328,7 @@ impl Default for Shadows {
 pub struct ShadowView {
     /// World to light view (light looks along its +Z; right-handed view like `unity_MatrixV`).
     pub view: Mat4,
-    /// Orthographic GPU projection (reversed Z).
+    /// Orthographic GPU projection (reversed Z, Y flipped as for a render texture).
     pub proj: Mat4,
     /// `proj · view`.
     pub vp: Mat4,
@@ -371,6 +371,9 @@ impl ShadowView {
             [0.0, 0.0, 1.0 / (zf - zn), zf / (zf - zn)],
             [0.0, 0.0, 0.0, 1.0],
         ];
+        // The shadow map is a render texture too: flipped like the camera's.
+        let mut proj = proj;
+        math::flip_y(&mut proj);
         let vp = math::mul(&proj, &view);
         // [uncertain] Unity scales both biases by the texel size: depth bias in clip units of
         // the light's depth range, normal bias in world units along the normal.
@@ -461,7 +464,8 @@ pub fn frame_values(
         *x = -*x;
     }
     let proj = math::perspective_gl(cam.fov_y, w / h, cam.near, cam.far);
-    let gpu = math::gpu_projection(&proj);
+    // The camera renders into a render texture (see `scene::CameraTarget`): flipped.
+    let gpu = math::gpu_projection_rt(&proj);
     let vp = math::mul(&gpu, &view);
     let forward = math::vector(
         &math::trs([0.0; 3], light.rotation, [1.0; 3]),
@@ -493,7 +497,8 @@ pub fn frame_values(
     );
     m.insert("unity_DeltaTime", v(&[1.0 / 60.0, 60.0, 1.0 / 60.0, 60.0]));
     m.insert("_WorldSpaceCameraPos", v(&cam.position));
-    m.insert("_ProjectionParams", v(&[1.0, n, f, 1.0 / f]));
+    // x = −1: rendering into a flipped render texture.
+    m.insert("_ProjectionParams", v(&[-1.0, n, f, 1.0 / f]));
     m.insert("_ScreenParams", v(&[w, h, 1.0 + 1.0 / w, 1.0 + 1.0 / h]));
     m.insert("_ZBufferParams", v(&[zx, 1.0, zx / f, 1.0 / f]));
     m.insert("unity_OrthoParams", v(&[0.0, 0.0, 0.0, 0.0]));

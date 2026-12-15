@@ -89,9 +89,9 @@ impl AddKind {
     }
 }
 
-const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// What [`Scene::render`] returns: 8-bit sRGB, like the shots' `ARGB32` sRGB render texture.
+const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
-const SAMPLES: u32 = 4;
 const DYN_STRIDE: u64 = 40;
 const STATIC_STRIDE: u64 = 144;
 
@@ -112,6 +112,53 @@ pub struct SceneOptions {
     /// Dev only: a `tools/unity-ref` RefAvatar dump made with `REF_RAW_TEXTURES`; textures it
     /// holds are drawn from Unity's own imported texel data instead of ours.
     pub unity_textures: Option<std::path::PathBuf>,
+    /// The buffer the camera renders into.
+    pub camera: CameraTarget,
+}
+
+/// The buffer Unity's Built-in pipeline renders a camera into, on D3D.
+///
+/// It is always a render texture, and Unity renders into render textures upside down there
+/// (projection Y negated, `_ProjectionParams.x` = −1, culling winding swapped), so this one is
+/// too: it decides which pixels each MSAA sample and `SV_Position` land on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CameraTarget {
+    /// `Camera.allowHDR`: the camera draws into an `ARGBHalf` (`Rgba16Float`) intermediate,
+    /// which is blitted into the 8-bit sRGB output at the end; without it, straight into the
+    /// 8-bit sRGB target.
+    pub hdr: bool,
+    /// MSAA samples the camera draws with.
+    pub msaa: u32,
+}
+
+impl Default for CameraTarget {
+    /// An HDR camera at the PC "Ultra" quality level's 2× MSAA.
+    fn default() -> Self {
+        CameraTarget { hdr: true, msaa: 2 }
+    }
+}
+
+impl CameraTarget {
+    /// What Unity picks for a camera with `allowMSAA` that renders into a target texture with
+    /// `target_msaa` samples, at `QualitySettings.antiAliasing` = `quality_msaa`: an HDR camera
+    /// draws into its own intermediate with the quality level's samples, an LDR one straight
+    /// into the target with the target's (measured: `tools/unity-ref` `-NoHdr`).
+    pub fn unity(allow_hdr: bool, quality_msaa: u32, target_msaa: u32) -> Self {
+        let msaa = if allow_hdr { quality_msaa } else { target_msaa };
+        CameraTarget {
+            hdr: allow_hdr,
+            msaa: msaa.max(1),
+        }
+    }
+
+    /// The format the camera draws (and GrabPass copies) in.
+    pub fn format(self) -> wgpu::TextureFormat {
+        if self.hdr {
+            wgpu::TextureFormat::Rgba16Float
+        } else {
+            OUTPUT_FORMAT
+        }
+    }
 }
 
 impl Default for SceneOptions {
@@ -123,6 +170,7 @@ impl Default for SceneOptions {
             shadows: true,
             anisotropic: Anisotropic::default(),
             unity_textures: None,
+            camera: CameraTarget::default(),
         }
     }
 }
@@ -189,15 +237,18 @@ struct DrawItem {
 
 struct Targets {
     size: (u32, u32),
+    /// What the camera draws into (multisampled), in [`CameraTarget::format`].
     color: wgpu::Texture,
+    /// `color` resolved; GrabPass copies come from here.
     resolve: wgpu::Texture,
+    /// HDR: `resolve` blitted into [`OUTPUT_FORMAT`].
+    output: Option<wgpu::Texture>,
     depth: wgpu::Texture,
     /// Single-sample camera depth from the `ShadowCaster` prepass.
     depth1: wgpu::Texture,
-    /// `_CameraDepthTexture`: `depth1` stored bottom-up, as Unity's flipped render textures
-    /// are (shaders flip the screen V to read it).
+    /// `_CameraDepthTexture`: `depth1` copied into a format shaders can sample.
     camera_depth: wgpu::Texture,
-    /// Screen-space shadows, stored bottom-up like Unity's flipped render textures.
+    /// Screen-space shadows.
     screen_shadow: wgpu::Texture,
     /// GrabPass textures by name.
     grabs: HashMap<String, wgpu::Texture>,
@@ -218,7 +269,10 @@ pub struct Scene {
     shadow: Option<ShadowGpu>,
     /// Whether draws currently bind the camera depth (else the 1×1 "none" texture).
     camera_depth: bool,
-    depth_flip: Option<DepthFlip>,
+    depth_copy: Option<DepthCopy>,
+    /// HDR output blit.
+    blit: Option<Blit>,
+    camera: CameraTarget,
     /// Problems found while building (missing shaders, unsupported features…).
     pub warnings: Vec<String>,
 }
@@ -399,7 +453,15 @@ impl Scene {
                 match results.get(&key) {
                     Some(Ok(v)) => {
                         let none: TextureLookup = &|_, _| None;
-                        match build_pass(gpu, v, &out.values, none, defaults, shader, false) {
+                        match build_pass(
+                            gpu,
+                            v,
+                            &out.values,
+                            none,
+                            defaults,
+                            shader,
+                            PassTarget::Camera(opts.camera),
+                        ) {
                             Ok(p) => out.passes.push(p),
                             Err(e) => warnings.push(format!("error shader: {e}")),
                         }
@@ -457,7 +519,11 @@ impl Scene {
                         },
                         &mut defaults,
                         &src.shader,
-                        caster,
+                        if caster {
+                            PassTarget::Caster
+                        } else {
+                            PassTarget::Camera(opts.camera)
+                        },
                     )
                     .map(|p| PassGpu { light: add, ..p }),
                     Some(Err(e)) => Err(e.clone()),
@@ -513,7 +579,9 @@ impl Scene {
             grab_names,
             shadow: None,
             camera_depth: false,
-            depth_flip: None,
+            depth_copy: None,
+            blit: None,
+            camera: opts.camera,
             warnings,
         };
         for (ri, r) in av.renderers.iter().enumerate() {
@@ -695,7 +763,7 @@ impl Scene {
         let camera_depth = camera.depth_texture || light.shadows.is_some();
         let resized = self.targets.as_ref().is_none_or(|t| t.size != size);
         if resized {
-            self.targets = Some(make_targets(gpu, size, &self.grab_names));
+            self.targets = Some(make_targets(gpu, size, &self.grab_names, self.camera));
         }
         if resized || camera_depth != self.camera_depth {
             // Screen textures changed: rebind them.
@@ -840,8 +908,8 @@ impl Scene {
         let shadow_target = t.screen_shadow.create_view(&Default::default());
         if camera_depth {
             depth_pass(&mut enc, &t.depth1.create_view(&Default::default()), 1);
-            let flip = self.depth_flip.get_or_insert_with(|| DepthFlip::new(gpu));
-            flip.run(gpu, &mut enc, &t.depth1, &t.camera_depth);
+            let copy = self.depth_copy.get_or_insert_with(|| DepthCopy::new(gpu));
+            copy.run(gpu, &mut enc, &t.depth1, &t.camera_depth);
         }
         if let (Some(sv), Some(s)) = (&shadow_view, light.shadows) {
             if self
@@ -966,6 +1034,18 @@ impl Scene {
                 grab_done = k;
             }
         }
+        // HDR: the intermediate is blitted into the 8-bit sRGB output (a plain copy: the
+        // hardware sRGB-encodes the written value).
+        let out_tex = match &t.output {
+            Some(o) => {
+                let blit = self
+                    .blit
+                    .get_or_insert_with(|| Blit::new(gpu, OUTPUT_FORMAT));
+                blit.run(gpu, &mut enc, &t.resolve, o);
+                o
+            }
+            None => &t.resolve,
+        };
         let row = (w * 4).div_ceil(256) * 256;
         let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -974,7 +1054,7 @@ impl Scene {
             mapped_at_creation: false,
         });
         enc.copy_texture_to_buffer(
-            t.resolve.as_image_copy(),
+            out_tex.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
                 buffer: &readback,
                 layout: wgpu::TexelCopyBufferLayout {
@@ -983,7 +1063,7 @@ impl Scene {
                     rows_per_image: None,
                 },
             },
-            t.resolve.size(),
+            out_tex.size(),
         );
         gpu.queue.submit([enc.finish()]);
         readback.map_async(wgpu::MapMode::Read, .., |r| r.expect("map readback"));
@@ -991,8 +1071,10 @@ impl Scene {
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("poll");
         let data = readback.get_mapped_range(..).expect("mapped").to_vec();
+        // The render texture is upside down: return rows top to bottom (as `ReadPixels` into
+        // a texture saved as PNG does).
         let mut out = Vec::with_capacity((w * h * 4) as usize);
-        for y in 0..h {
+        for y in (0..h).rev() {
             let s = (y * row) as usize;
             out.extend_from_slice(&data[s..s + (w * 4) as usize]);
         }
@@ -1035,7 +1117,12 @@ fn queue_from_tags(tags: &[(String, String)]) -> i32 {
     base + off
 }
 
-fn make_targets(gpu: &Gpu, (w, h): (u32, u32), grab_names: &[String]) -> Targets {
+fn make_targets(
+    gpu: &Gpu,
+    (w, h): (u32, u32),
+    grab_names: &[String],
+    camera: CameraTarget,
+) -> Targets {
     let tex = |format, samples, usage| {
         gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
@@ -1065,7 +1152,7 @@ fn make_targets(gpu: &Gpu, (w, h): (u32, u32), grab_names: &[String]) -> Targets
         .map(|n| {
             (
                 n.clone(),
-                tex(COLOR_FORMAT, 1, U::TEXTURE_BINDING | U::COPY_DST),
+                tex(camera.format(), 1, U::TEXTURE_BINDING | U::COPY_DST),
             )
         })
         .collect();
@@ -1088,9 +1175,16 @@ fn make_targets(gpu: &Gpu, (w, h): (u32, u32), grab_names: &[String]) -> Targets
     );
     Targets {
         size: (w, h),
-        color: tex(COLOR_FORMAT, SAMPLES, U::RENDER_ATTACHMENT),
-        resolve: tex(COLOR_FORMAT, 1, U::RENDER_ATTACHMENT | U::COPY_SRC),
-        depth: tex(DEPTH_FORMAT, SAMPLES, U::RENDER_ATTACHMENT),
+        color: tex(camera.format(), camera.msaa, U::RENDER_ATTACHMENT),
+        resolve: tex(
+            camera.format(),
+            1,
+            U::RENDER_ATTACHMENT | U::COPY_SRC | U::TEXTURE_BINDING,
+        ),
+        output: camera
+            .hdr
+            .then(|| tex(OUTPUT_FORMAT, 1, U::RENDER_ATTACHMENT | U::COPY_SRC)),
+        depth: tex(DEPTH_FORMAT, camera.msaa, U::RENDER_ATTACHMENT),
         depth1,
         camera_depth,
         screen_shadow,
@@ -1137,13 +1231,13 @@ fn bind_group(
     })
 }
 
-/// Copies a depth texture upside down into a `Depth32Float` one.
-struct DepthFlip {
+/// Copies a depth texture into a `Depth32Float` one (which shaders can sample).
+struct DepthCopy {
     pipeline: wgpu::RenderPipeline,
     bgl: wgpu::BindGroupLayout,
 }
 
-const DEPTH_FLIP_WGSL: &str = r#"
+const DEPTH_COPY_WGSL: &str = r#"
 @group(0) @binding(0) var src: texture_depth_2d;
 
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -1152,23 +1246,22 @@ const DEPTH_FLIP_WGSL: &str = r#"
 }
 
 @fragment fn fs(@builtin(position) p: vec4<f32>) -> @builtin(frag_depth) f32 {
-    let h = i32(textureDimensions(src).y);
-    return textureLoad(src, vec2<i32>(i32(p.x), h - 1 - i32(p.y)), 0);
+    return textureLoad(src, vec2<i32>(p.xy), 0);
 }
 "#;
 
-impl DepthFlip {
+impl DepthCopy {
     fn new(gpu: &Gpu) -> Self {
         let module = gpu
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("depth flip"),
-                source: wgpu::ShaderSource::Wgsl(DEPTH_FLIP_WGSL.into()),
+                label: Some("depth copy"),
+                source: wgpu::ShaderSource::Wgsl(DEPTH_COPY_WGSL.into()),
             });
         let bgl = gpu
             .device
             .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("depth flip"),
+                label: Some("depth copy"),
                 entries: &[wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1190,7 +1283,7 @@ impl DepthFlip {
         let pipeline = gpu
             .device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("depth flip"),
+                label: Some("depth copy"),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
                     module: &module,
@@ -1216,7 +1309,7 @@ impl DepthFlip {
                 multiview_mask: None,
                 cache: None,
             });
-        DepthFlip { pipeline, bgl }
+        DepthCopy { pipeline, bgl }
     }
 
     fn run(
@@ -1240,7 +1333,7 @@ impl DepthFlip {
         });
         let dst_view = dst.create_view(&Default::default());
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("depth flip"),
+            label: Some("depth copy"),
             color_attachments: &[],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &dst_view,
@@ -1250,6 +1343,121 @@ impl DepthFlip {
                 }),
                 stencil_ops: None,
             }),
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+/// Copies a color texture texel for texel into a render target of another format.
+struct Blit {
+    pipeline: wgpu::RenderPipeline,
+    bgl: wgpu::BindGroupLayout,
+}
+
+const BLIT_WGSL: &str = r#"
+@group(0) @binding(0) var src: texture_2d<f32>;
+
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let xy = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(xy * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(src, vec2<i32>(p.xy), 0);
+}
+"#;
+
+impl Blit {
+    fn new(gpu: &Gpu, format: wgpu::TextureFormat) -> Self {
+        let module = gpu
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("blit"),
+                source: wgpu::ShaderSource::Wgsl(BLIT_WGSL.into()),
+            });
+        let bgl = gpu
+            .device
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("blit"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                }],
+            });
+        let layout = gpu
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: &[Some(&bgl)],
+                immediate_size: 0,
+            });
+        let pipeline = gpu
+            .device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("blit"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+        Blit { pipeline, bgl }
+    }
+
+    fn run(
+        &self,
+        gpu: &Gpu,
+        enc: &mut wgpu::CommandEncoder,
+        src: &wgpu::Texture,
+        dst: &wgpu::Texture,
+    ) {
+        let view = src.create_view(&Default::default());
+        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            }],
+        });
+        let dst_view = dst.create_view(&Default::default());
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("blit"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &dst_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
             ..Default::default()
         });
         pass.set_pipeline(&self.pipeline);
@@ -1284,8 +1492,9 @@ struct U { inv_vp: mat4x4<f32>, light_vp: mat4x4<f32>, p: vec4<f32>, size: vec4<
 
 // Matrices arrive row-major, so `v * M` applies them.
 @fragment fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    // Stored bottom-up: output row r holds screen row (height - 1 - r).
-    let sp = vec2<i32>(i32(pos.x), i32(u.size.y) - 1 - i32(pos.y));
+    // Same layout as the camera depth (both flipped render textures): row r of either is
+    // clip y = 1 − (r + 0.5) / height · 2 under the (flipped) matrices that drew it.
+    let sp = vec2<i32>(pos.xy);
     let d = textureLoad(depth_tex, sp, 0);
     if (d <= 0.0) {
         return vec4<f32>(1.0);
@@ -1773,6 +1982,15 @@ const SIT_SAMPLER: u32 = 3;
 type TextureLookup<'a> = &'a dyn Fn(&str, wgpu::TextureViewDimension) -> Option<Arc<GpuTexture>>;
 
 /// Builds the pipeline for one compiled pass of one material.
+/// What a pass draws into.
+#[derive(Debug, Clone, Copy)]
+enum PassTarget {
+    /// Depth only, single-sampled: the light's shadow map or the camera depth.
+    Caster,
+    /// The camera's color target.
+    Camera(CameraTarget),
+}
+
 fn build_pass(
     gpu: &Gpu,
     v: &PassVariant,
@@ -1780,8 +1998,12 @@ fn build_pass(
     texture: TextureLookup<'_>,
     defaults: &mut Defaults,
     shader: &shaderlab::Shader,
-    caster: bool,
+    target: PassTarget,
 ) -> Result<PassGpu, String> {
+    let (caster, camera) = match target {
+        PassTarget::Caster => (true, None),
+        PassTarget::Camera(c) => (false, Some(c)),
+    };
     let stages = [&v.vertex, &v.fragment];
     let mut cbuffers: Vec<ConstantBuffer> = Vec::new();
     let mut tex_names: Vec<(String, wgpu::TextureViewDimension)> = Vec::new();
@@ -1988,11 +2210,16 @@ fn build_pass(
     }
 
     let st = RenderState { json: &v.state, mv };
-    let color_target = [Some(wgpu::ColorTargetState {
-        format: COLOR_FORMAT,
-        blend: st.blend(),
-        write_mask: st.write_mask(),
-    })];
+    // Casters write depth only; their color output is dropped.
+    let color_targets: Vec<Option<wgpu::ColorTargetState>> = camera
+        .map(|c| wgpu::ColorTargetState {
+            format: c.format(),
+            blend: st.blend(),
+            write_mask: st.write_mask(),
+        })
+        .into_iter()
+        .map(Some)
+        .collect();
     let pipeline = gpu
         .device
         .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -2019,12 +2246,13 @@ fn build_pass(
                 module: &ps_mod,
                 entry_point: Some("main"),
                 compilation_options: Default::default(),
-                // Casters write depth only; their color output is dropped.
-                targets: if caster { &[] } else { &color_target },
+                targets: &color_targets,
             }),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
-                front_face: wgpu::FrontFace::Cw,
+                // Unity's front faces wind clockwise on screen; every pass draws into a
+                // flipped render texture, which mirrors that.
+                front_face: wgpu::FrontFace::Ccw,
                 cull_mode: match st.get(&["culling"]) as i32 {
                     1 => Some(wgpu::Face::Front),
                     2 => Some(wgpu::Face::Back),
@@ -2034,7 +2262,7 @@ fn build_pass(
             },
             depth_stencil: Some(st.depth_stencil()),
             multisample: wgpu::MultisampleState {
-                count: if caster { 1 } else { SAMPLES },
+                count: camera.map_or(1, |c| c.msaa),
                 mask: !0,
                 alpha_to_coverage_enabled: !caster && st.get(&["alphaToMask"]) > 0.5,
             },

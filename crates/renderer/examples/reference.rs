@@ -21,7 +21,7 @@ use import::project::Project;
 use renderer::animate::{self, AnimState, Bindings};
 use renderer::assets::ShaderFiles;
 use renderer::gpu::Gpu;
-use renderer::scene::{Scene, SceneOptions};
+use renderer::scene::{CameraTarget, Scene, SceneOptions};
 use renderer::shaders::ShaderCompiler;
 use renderer::uniforms::{
     Camera, LightKind, Lighting, PixelLight, Shadows, euler_deg, srgb_to_linear,
@@ -125,6 +125,7 @@ fn main() {
         &compiler,
         &SceneOptions {
             unity_textures: unity_textures.map(|_| unity.to_path_buf()),
+            camera: camera_target(unity),
             ..SceneOptions::default()
         },
     )
@@ -405,6 +406,21 @@ fn load_png(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
         png::ColorType::Indexed => return None,
     };
     Some((info.width, info.height, px))
+}
+
+/// The camera RefAvatar rendered with (its `camera.json`; older dumps: HDR at the Ultra
+/// level's 2× MSAA into a 4× target).
+fn camera_target(unity: &Path) -> CameraTarget {
+    let j: Json = std::fs::read_to_string(unity.join("camera.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Json::Null);
+    let n = |k: &str, d: u64| j[k].as_u64().unwrap_or(d) as u32;
+    CameraTarget::unity(
+        j["allowHDR"].as_bool().unwrap_or(true),
+        n("qualityAntiAliasing", 2),
+        n("targetMsaa", 4),
+    )
 }
 
 fn save_png(path: &Path, (w, h): (u32, u32), rgba: &[u8]) {
