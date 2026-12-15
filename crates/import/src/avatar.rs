@@ -277,7 +277,18 @@ pub fn load(project: &mut Project, prefab_path: &str) -> Result<Avatar, String> 
         .iter()
         .flat_map(|r| r.materials.iter().flatten().cloned())
         .collect();
-    for g in mat_guids {
+    add_materials(project, &mut av, mat_guids);
+    Ok(av)
+}
+
+/// Loads materials the avatar doesn't have yet (e.g. ones animation swaps in); failures go to
+/// `warnings`.
+pub fn add_materials(
+    project: &mut Project,
+    av: &mut Avatar,
+    guids: impl IntoIterator<Item = String>,
+) {
+    for g in guids {
         if av.materials.contains_key(&g) {
             continue;
         }
@@ -288,7 +299,6 @@ pub fn load(project: &mut Project, prefab_path: &str) -> Result<Avatar, String> 
             Err(e) => av.warnings.push(format!("material {g}: {e}")),
         }
     }
-    Ok(av)
 }
 
 /// Decodes the Mesh in an asset file.

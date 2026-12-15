@@ -102,6 +102,26 @@ pub struct Binding {
     pub class_id: i32,
 }
 
+/// A keyframe of an object-reference curve (e.g. a material swap). Values step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PPtrKey {
+    /// Time in seconds (bit pattern of the f32, so the key stays `Eq`).
+    pub time_bits: u32,
+    /// The reference's `m_FileID` in the project's numbering (0 = none or same file).
+    pub file_id: i64,
+    /// The reference's `m_PathID` (local file ID).
+    pub path_id: i64,
+    /// The referenced asset's GUID, once [`Clip::resolve`] has run.
+    pub guid: Option<String>,
+}
+
+impl PPtrKey {
+    /// Time in seconds.
+    pub fn time(&self) -> f32 {
+        f32::from_bits(self.time_bits)
+    }
+}
+
 /// A decoded clip.
 #[derive(Debug, Clone, Default)]
 pub struct Clip {
@@ -117,6 +137,8 @@ pub struct Clip {
     pub eulers: Vec<(String, Curve<3>)>,
     /// Local scales by path.
     pub scales: Vec<(String, Curve<3>)>,
+    /// Object-reference curves (`m_PPtrCurves`), keys in time order.
+    pub pptrs: Vec<(Binding, Vec<PPtrKey>)>,
     /// `m_AnimationClipSettings`: start and stop time.
     pub range: (f32, f32),
     /// `m_LoopTime`.
@@ -137,17 +159,17 @@ impl Clip {
                 .unwrap_or("")
                 .to_string()
         };
+        let binding = |e: &Value| Binding {
+            path: path(e),
+            attribute: e
+                .get("attribute")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .into(),
+            class_id: e.get("classID").and_then(Value::as_i64).unwrap_or(0) as i32,
+        };
         for e in list("m_FloatCurves") {
-            let b = Binding {
-                path: path(e),
-                attribute: e
-                    .get("attribute")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .into(),
-                class_id: e.get("classID").and_then(Value::as_i64).unwrap_or(0) as i32,
-            };
-            c.floats.push((b, curve::<1>(e)?));
+            c.floats.push((binding(e), curve::<1>(e)?));
         }
         for e in list("m_PositionCurves") {
             c.positions.push((path(e), curve::<3>(e)?));
@@ -161,6 +183,25 @@ impl Clip {
         for e in list("m_ScaleCurves") {
             c.scales.push((path(e), curve::<3>(e)?));
         }
+        for e in list("m_PPtrCurves") {
+            let mut keys = Vec::new();
+            for k in e.get("curve").and_then(Value::as_array).unwrap_or(&[]) {
+                let r = k.get("value");
+                let int = |n: &str| r.and_then(|r| r.get(n)).and_then(Value::as_i64);
+                keys.push(PPtrKey {
+                    time_bits: k
+                        .get("time")
+                        .and_then(Value::as_f32)
+                        .ok_or("key time missing")?
+                        .to_bits(),
+                    file_id: int("m_FileID").unwrap_or(0),
+                    path_id: int("m_PathID").unwrap_or(0),
+                    guid: None,
+                });
+            }
+            keys.sort_by(|a, b| a.time().total_cmp(&b.time()));
+            c.pptrs.push((binding(e), keys));
+        }
         let s = v.get("m_AnimationClipSettings");
         let f = |k: &str| s.and_then(|s| s.get(k)).and_then(Value::as_f32);
         let end = c
@@ -171,6 +212,7 @@ impl Clip {
             .chain(c.rotations.iter().map(|x| x.1.end()))
             .chain(c.eulers.iter().map(|x| x.1.end()))
             .chain(c.scales.iter().map(|x| x.1.end()))
+            .chain(c.pptrs.iter().filter_map(|x| x.1.last().map(PPtrKey::time)))
             .fold(0.0, f32::max);
         c.range = (
             f("m_StartTime").unwrap_or(0.0),
@@ -195,6 +237,24 @@ impl Clip {
         } else {
             a + t.clamp(0.0, len)
         }
+    }
+
+    /// Fills in the GUIDs of object-reference keys.
+    pub fn resolve(&mut self, project: &crate::project::Project) {
+        for (_, keys) in &mut self.pptrs {
+            for k in keys {
+                k.guid = project.guid_for_file_id(k.file_id).map(str::to_owned);
+            }
+        }
+    }
+
+    /// Index of the object-reference key in effect at clip-local time `t` (the last key at or
+    /// before `t`, else the first).
+    pub fn pptr_key(keys: &[PPtrKey], t: f32) -> Option<usize> {
+        if keys.is_empty() {
+            return None;
+        }
+        Some(keys.partition_point(|k| k.time() <= t).saturating_sub(1))
     }
 
     /// Whether the clip drives humanoid muscles (Animator float curves).
@@ -273,5 +333,20 @@ mod tests {
         };
         assert_eq!(c.eval(0.99), [0.0]);
         assert_eq!(c.eval(1.0), [1.0]);
+    }
+
+    #[test]
+    fn pptr_key_steps() {
+        let k = |t: f32| PPtrKey {
+            time_bits: t.to_bits(),
+            file_id: 0,
+            path_id: 0,
+            guid: None,
+        };
+        let keys = [k(0.5), k(1.0)];
+        assert_eq!(Clip::pptr_key(&keys, 0.0), Some(0));
+        assert_eq!(Clip::pptr_key(&keys, 0.99), Some(0));
+        assert_eq!(Clip::pptr_key(&keys, 1.0), Some(1));
+        assert_eq!(Clip::pptr_key(&[], 1.0), None);
     }
 }
