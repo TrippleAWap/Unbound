@@ -1,12 +1,15 @@
 //! Compares our humanoid solver with Unity's: poses the rig with the muscle values Unity's
 //! `HumanPoseHandler.SetHumanPose` used (from `tools/unity-ref` RefAvatar's `humanoid.json`) and
 //! reports how far each human bone's local rotation and the hips' position are from Unity's.
+//! The "clip" group samples RefAvatar's clips (`AnimationMode.SampleAnimationClip`, no root
+//! motion, no foot IK) with our clip sampler.
 //!
 //! usage: cargo run --release -p renderer --example humanoid_check -- <package> <prefab path>
 //!        <humanoid.json>
 
 use std::path::Path;
 
+use import::clip::Clip;
 use import::humanoid::{BONE_NAMES, Humanoid, muscle_target};
 use import::project::Project;
 use renderer::animate::{self, AnimState, Bindings, Prop, Sample};
@@ -114,9 +117,7 @@ fn main() {
         ));
     }
     let rest = AnimState::rest(&av);
-    let mut groups: std::collections::BTreeMap<&str, (f32, f32, f32, usize)> = Default::default();
-    let mut worst: Vec<(f32, String)> = Vec::new();
-    let mut worst_pos: Vec<(f32, String)> = Vec::new();
+    let mut states: Vec<(&str, String, AnimState, &serde_json::Value)> = Vec::new();
     for (group, label, muscles, bp, br, nodes) in &cases {
         let mut s = Sample::default();
         for (m, v) in names.iter().zip(muscles) {
@@ -130,6 +131,28 @@ fn main() {
         s.rotations.insert(None, [br[0], br[1], br[2], br[3]]);
         let mut st = rest.clone();
         animate::write(&b, &s, &mut st);
+        states.push((group, label.clone(), st, nodes));
+    }
+    for c in j["clips"].as_array().into_iter().flatten() {
+        let path = c["path"].as_str().unwrap();
+        let t = f(&c["time"]);
+        let Some(guid) = project
+            .assets
+            .iter()
+            .find(|(_, a)| a.path == path)
+            .map(|(g, _)| g.clone())
+        else {
+            continue;
+        };
+        let clip = Clip::load(&mut project, &guid).unwrap();
+        let mut st = rest.clone();
+        animate::apply(&b, &clip, t, &mut st);
+        states.push(("clip", format!("{} @{t:.2}", clip.name), st, &c["nodes"]));
+    }
+    let mut groups: std::collections::BTreeMap<&str, (f32, f32, f32, usize)> = Default::default();
+    let mut worst: Vec<(f32, String)> = Vec::new();
+    let mut worst_pos: Vec<(f32, String)> = Vec::new();
+    for (group, label, st, nodes) in &states {
         let g = groups.entry(group).or_insert((0.0, 0.0, 0.0, 0));
         for &(bone, n) in &bone_nodes {
             let Some(u) = nodes.get(&b.paths[n]).and_then(|v| v.as_array()) else {

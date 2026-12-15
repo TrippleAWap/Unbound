@@ -1,0 +1,308 @@
+//! Renders the shots `tools/unity-ref` `RefAvatar.Capture` takes (same camera, light,
+//! ambient and background) and scores them against Unity's PNGs with SSIM.
+//!
+//! usage: cargo run --release -p renderer --example reference -- <package> <prefab path>
+//!        <builtin_shaders dir> <unity ref dir> <out dir>
+//!
+//! `<unity ref dir>` holds RefAvatar's rest-front.png, rest-face.png, clip-<i>-<k>.png and
+//! humanoid.json (for the clip paths and times). For every shot it writes ours as
+//! `<out>/<name>.png` and `<out>/cmp-<name>.png` (Unity | ours | difference), and prints
+//! SSIM over the whole image and over the avatar (pixels where either image is not
+//! background).
+
+use std::path::{Path, PathBuf};
+
+use import::clip::Clip;
+use import::project::Project;
+use renderer::animate::{self, AnimState, Bindings};
+use renderer::assets::ShaderFiles;
+use renderer::gpu::Gpu;
+use renderer::scene::{Scene, SceneOptions};
+use renderer::shaders::ShaderCompiler;
+use renderer::uniforms::{Camera, Lighting, euler_deg};
+use shader_compiler::unity::Environment;
+
+const FOV: f32 = 30.0;
+
+fn main() {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    let [pkg, prefab, builtin, unity, out] = &a[..] else {
+        panic!(
+            "usage: reference <package> <prefab path> <builtin_shaders dir> <unity ref dir> <out dir>"
+        );
+    };
+    let unity = Path::new(unity);
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(unity.join("humanoid.json")).unwrap())
+            .unwrap();
+
+    let mut project = Project::open_unitypackage(Path::new(pkg)).unwrap();
+    let mut av = import::avatar::load(&mut project, prefab).unwrap();
+    let mut bindings = Bindings::new(&av);
+    if let Some(g) = &av.animator_avatar
+        && let Ok(h) = import::humanoid::Humanoid::load(&mut project, g)
+    {
+        bindings.set_humanoid(&av, &h);
+    }
+
+    // Clip shots, in RefAvatar's order: clip-<i>-<k> for each distinct path.
+    let mut paths: Vec<String> = Vec::new();
+    let mut shots: Vec<(String, usize, f32)> = Vec::new(); // (name, clip index, time)
+    for (n, c) in json["clips"].as_array().into_iter().flatten().enumerate() {
+        let path = c["path"].as_str().unwrap().to_string();
+        if !paths.contains(&path) {
+            paths.push(path.clone());
+        }
+        let ci = paths.iter().position(|p| *p == path).unwrap();
+        shots.push((
+            format!("clip-{ci}-{}", n % 3),
+            ci,
+            c["time"].as_f64().unwrap() as f32,
+        ));
+    }
+    let mut clips: Vec<Clip> = Vec::new();
+    for path in &paths {
+        let guid = project
+            .assets
+            .iter()
+            .find(|(_, a)| a.path == *path)
+            .map(|(g, _)| g.clone())
+            .unwrap_or_else(|| panic!("clip {path} not in the package"));
+        let c = Clip::load(&mut project, &guid).unwrap();
+        clips.push(c);
+    }
+    let swapped: Vec<String> = clips
+        .iter()
+        .flat_map(|c| &c.pptrs)
+        .filter(|(b, _)| b.attribute.starts_with("m_Materials."))
+        .flat_map(|(_, keys)| keys.iter().filter_map(|k| k.guid.clone()))
+        .collect();
+    import::avatar::add_materials(&mut project, &mut av, swapped);
+
+    let gpu = Gpu::new().unwrap();
+    let target = PathBuf::from("target");
+    let mut files = ShaderFiles::new(
+        &project,
+        &target.join("renderer-project"),
+        Path::new(builtin),
+    )
+    .unwrap();
+    let compiler = ShaderCompiler {
+        env: Environment {
+            cg_includes: Path::new(builtin).join("CGIncludes"),
+            project_root: Some(files.project_root.clone()),
+            linear: true,
+        },
+        cache_dir: target.join("shader-cache"),
+    };
+    let mut scene = Scene::new(
+        &gpu,
+        &av,
+        &project,
+        &mut files,
+        &compiler,
+        &SceneOptions::default(),
+    )
+    .unwrap();
+
+    for w in &scene.warnings {
+        println!("scene: {w}");
+    }
+    for (name, queue, passes) in scene.material_summary() {
+        println!("material {name:<32} queue {queue} passes {passes}");
+    }
+
+    // RefAvatar frames the rest pose by its renderers' bounds.
+    let rest = AnimState::rest(&av);
+    scene.update(&gpu, &av, &rest);
+    let (lo, hi) = scene.bounds();
+    let center: [f32; 3] = std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0);
+    let height = hi[1] - lo[1];
+    let dist = height * 0.55 / (FOV.to_radians() / 2.0).tan();
+    let head = [center[0], hi[1] - height * 0.1, center[2]];
+    let camera = |at: [f32; 3], d: f32| Camera {
+        position: [at[0], at[1], at[2] + d],
+        rotation: euler_deg([0.0, 180.0, 0.0]),
+        fov_y: FOV,
+        near: 0.01,
+        far: 100.0,
+    };
+    if let Some(b) = json["bounds"].as_array() {
+        println!("bounds ours {lo:?}..{hi:?}, Unity {:?}..{:?}", b[0], b[1]);
+    }
+
+    std::fs::create_dir_all(out).unwrap();
+    let out = Path::new(out);
+    let mut rows: Vec<(String, f64, f64)> = Vec::new();
+    let mut score = |name: &str, size: (u32, u32), px: Vec<u8>| {
+        save_png(&out.join(format!("{name}.png")), size, &px);
+        let path = unity.join(format!("{name}.png"));
+        let Some((uw, uh, upx)) = load_png(&path) else {
+            println!("{name}: no Unity image {}", path.display());
+            return;
+        };
+        assert_eq!((uw, uh), size, "{name}: size differs from Unity's");
+        let (whole, avatar, diff) = compare(size, &upx, &px);
+        let mut sheet = Vec::with_capacity(px.len() * 3);
+        for y in 0..size.1 as usize {
+            let row = size.0 as usize * 4;
+            for img in [&upx, &px, &diff] {
+                sheet.extend_from_slice(&img[y * row..(y + 1) * row]);
+            }
+        }
+        save_png(
+            &out.join(format!("cmp-{name}.png")),
+            (size.0 * 3, size.1),
+            &sheet,
+        );
+        rows.push((name.to_string(), whole, avatar));
+    };
+
+    let front = (512, 1024);
+    let px = scene.render(
+        &gpu,
+        &camera(center, dist),
+        &Lighting::default(),
+        0.0,
+        front,
+    );
+    score("rest-front", front, px);
+    let face = (512, 512);
+    let px = scene.render(
+        &gpu,
+        &camera(head, height * 0.35),
+        &Lighting::default(),
+        0.0,
+        face,
+    );
+    score("rest-face", face, px);
+    for (name, ci, t) in &shots {
+        let mut s = rest.clone();
+        animate::apply(&bindings, &clips[*ci], *t, &mut s);
+        scene.update(&gpu, &av, &s);
+        let px = scene.render(
+            &gpu,
+            &camera(center, dist),
+            &Lighting::default(),
+            0.0,
+            front,
+        );
+        score(name, front, px);
+    }
+
+    println!("{:<14} {:>8} {:>8}", "shot", "SSIM", "avatar");
+    for (name, whole, avatar) in &rows {
+        println!("{name:<14} {whole:>8.4} {avatar:>8.4}");
+    }
+    for (i, p) in paths.iter().enumerate() {
+        println!("clip-{i}: {p}");
+    }
+}
+
+/// SSIM of luma (Wang et al. 2004: 11×11 Gaussian window, σ 1.5) over the whole image and
+/// over pixels where either image differs from the background (its top-left pixel), plus a
+/// difference image (|Unity − ours| per channel, amplified 4×).
+fn compare((w, h): (u32, u32), a: &[u8], b: &[u8]) -> (f64, f64, Vec<u8>) {
+    let (w, h) = (w as usize, h as usize);
+    let luma = |p: &[u8]| -> Vec<f64> {
+        p.chunks(4)
+            .map(|c| 0.299 * c[0] as f64 + 0.587 * c[1] as f64 + 0.114 * c[2] as f64)
+            .collect()
+    };
+    let (x, y) = (luma(a), luma(b));
+    let xx: Vec<f64> = x.iter().map(|v| v * v).collect();
+    let yy: Vec<f64> = y.iter().map(|v| v * v).collect();
+    let xy: Vec<f64> = x.iter().zip(&y).map(|(p, q)| p * q).collect();
+    let [mx, my, sxx, syy, sxy] = [&x, &y, &xx, &yy, &xy].map(|v| blur(v, w, h));
+    let (c1, c2) = ((0.01f64 * 255.0).powi(2), (0.03f64 * 255.0).powi(2));
+    let bg = |p: &[u8], i: usize| p[i * 4..i * 4 + 3] == p[0..3];
+    let (mut all, mut fg, mut nfg) = (0.0, 0.0, 0usize);
+    for i in 0..w * h {
+        let (vx, vy, cov) = (
+            sxx[i] - mx[i] * mx[i],
+            syy[i] - my[i] * my[i],
+            sxy[i] - mx[i] * my[i],
+        );
+        let s = ((2.0 * mx[i] * my[i] + c1) * (2.0 * cov + c2))
+            / ((mx[i] * mx[i] + my[i] * my[i] + c1) * (vx + vy + c2));
+        all += s;
+        if !bg(a, i) || !bg(b, i) {
+            fg += s;
+            nfg += 1;
+        }
+    }
+    let diff = a
+        .chunks(4)
+        .zip(b.chunks(4))
+        .flat_map(|(p, q)| {
+            let d = |k: usize| ((p[k] as i32 - q[k] as i32).unsigned_abs() * 4).min(255) as u8;
+            [d(0), d(1), d(2), 255]
+        })
+        .collect();
+    (all / (w * h) as f64, fg / nfg.max(1) as f64, diff)
+}
+
+/// Separable 11-tap Gaussian (σ 1.5), clamping at the edges.
+fn blur(v: &[f64], w: usize, h: usize) -> Vec<f64> {
+    let k: Vec<f64> = (-5..=5)
+        .map(|i: i32| (-(i * i) as f64 / (2.0 * 1.5 * 1.5)).exp())
+        .collect();
+    let sum: f64 = k.iter().sum();
+    let k: Vec<f64> = k.iter().map(|v| v / sum).collect();
+    let pass = |src: &[f64], horizontal: bool| -> Vec<f64> {
+        let mut dst = vec![0.0; w * h];
+        for yy in 0..h {
+            for xx in 0..w {
+                let mut acc = 0.0;
+                for (t, kv) in k.iter().enumerate() {
+                    let o = t as isize - 5;
+                    let (sx, sy) = if horizontal {
+                        ((xx as isize + o).clamp(0, w as isize - 1) as usize, yy)
+                    } else {
+                        (xx, (yy as isize + o).clamp(0, h as isize - 1) as usize)
+                    };
+                    acc += kv * src[sy * w + sx];
+                }
+                dst[yy * w + xx] = acc;
+            }
+        }
+        dst
+    };
+    pass(&pass(v, true), false)
+}
+
+fn load_png(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    let f = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let mut d = png::Decoder::new(f);
+    d.set_transformations(png::Transformations::normalize_to_color8());
+    let mut r = d.read_info().ok()?;
+    let mut buf = vec![0; r.output_buffer_size()?];
+    let info = r.next_frame(&mut buf).ok()?;
+    let px: Vec<u8> = match info.color_type {
+        png::ColorType::Rgba => buf[..info.buffer_size()].to_vec(),
+        png::ColorType::Rgb => buf[..info.buffer_size()]
+            .chunks(3)
+            .flat_map(|c| [c[0], c[1], c[2], 255])
+            .collect(),
+        png::ColorType::Grayscale => buf.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::GrayscaleAlpha => buf
+            .chunks(2)
+            .flat_map(|c| [c[0], c[0], c[0], 255])
+            .collect(),
+        png::ColorType::Indexed => return None,
+    };
+    Some((info.width, info.height, px))
+}
+
+fn save_png(path: &Path, (w, h): (u32, u32), rgba: &[u8]) {
+    let f = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+    let mut e = png::Encoder::new(f, w, h);
+    e.set_color(png::ColorType::Rgba);
+    e.set_depth(png::BitDepth::Eight);
+    let mut wr = e.write_header().unwrap();
+    let opaque: Vec<u8> = rgba
+        .chunks(4)
+        .flat_map(|p| [p[0], p[1], p[2], 255])
+        .collect();
+    wr.write_image_data(&opaque).unwrap();
+}
