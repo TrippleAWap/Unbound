@@ -39,8 +39,11 @@ fn main() {
     let ps = d3d::compile(SRC, "spike.hlsl", &[], &inc, "frag", "ps_5_0", 0).unwrap();
     // Sampler palette: slot 0 = linear repeat, slot 1 = point clamp. The shader's s0 goes to
     // slot 1, so a 2×2 texture stays crisp.
-    let vs = patch::patch(&vs.dxbc, true, &|s| Ok(s)).unwrap();
-    let ps = patch::patch(&ps.dxbc, false, &|_| Ok(1)).unwrap();
+    let vs = patch::patch(&vs.dxbc, true, &|_, r| Ok(r)).unwrap();
+    let ps = patch::patch(&ps.dxbc, false, &|k, r| {
+        Ok(if k == patch::Register::Sampler { 1 } else { r })
+    })
+    .unwrap();
     println!("vertex inputs: {:?}", vs.inputs);
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {

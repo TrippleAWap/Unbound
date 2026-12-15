@@ -4,9 +4,11 @@
 //!   shader's ISGN elements are renamed to `LOC` with semantic index = their input register
 //!   (system values such as `SV_VertexID` keep their names), so attribute `shader_location` =
 //!   register.
-//! - **Sampler registers**: wgpu binds every sampler through one global sampler heap table
-//!   (`s0`–`s2047`, comparison samplers from `s2048`). Each `s#` operand and `dcl_sampler` is
-//!   renumbered to the heap slot of the sampler meant for it.
+//! - **Registers**: wgpu binds every sampler through one global sampler heap table
+//!   (`s0`–`s2047`, comparison samplers from `s2048`), and gives constant buffers and
+//!   textures registers in bind-group entry order, shared by all stages. Each `s#`, `t#`,
+//!   `cb#` and `u#` operand and declaration is renumbered by the caller's map (heap slot for
+//!   samplers; for the others, a register no other stage of the pipeline uses).
 //! - The container checksum is recomputed (D3D rejects a DXBC whose checksum doesn't match).
 //!
 //! Token layouts: Microsoft's d3d11TokenizedProgramFormat.hpp.
@@ -169,11 +171,45 @@ fn rename_inputs(isgn: &[u8]) -> Result<(Vec<u8>, Vec<RenamedInput>), String> {
 }
 
 const OPERAND_SAMPLER: u32 = 6;
+const OPERAND_RESOURCE: u32 = 7;
+const OPERAND_CONSTANT_BUFFER: u32 = 8;
+const OPERAND_UAV: u32 = 30;
 const OPERAND_IMMEDIATE32: u32 = 4;
 const OPERAND_IMMEDIATE64: u32 = 5;
 const OPCODE_CUSTOMDATA: u32 = 53;
+const OPCODE_DCL_RESOURCE: u32 = 88;
+const OPCODE_DCL_CONSTANT_BUFFER: u32 = 89;
 const OPCODE_DCL_SAMPLER: u32 = 90;
+/// `dcl_uav_typed`/`raw`/`structured`, `dcl_resource_raw`/`structured`: first operand is the
+/// register.
+const OPCODE_DCL_REGISTER_SM5: std::ops::RangeInclusive<u32> = 156..=162;
 const OPCODE_INTERFACE_CALL: u32 = 120;
+
+/// A register kind [`patch`] renumbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Register {
+    /// `cb#`.
+    ConstantBuffer,
+    /// `t#`.
+    Texture,
+    /// `s#`.
+    Sampler,
+    /// `u#`.
+    Uav,
+}
+
+fn register_kind(operand_type: u32) -> Option<Register> {
+    Some(match operand_type {
+        OPERAND_SAMPLER => Register::Sampler,
+        OPERAND_RESOURCE => Register::Texture,
+        OPERAND_CONSTANT_BUFFER => Register::ConstantBuffer,
+        OPERAND_UAV => Register::Uav,
+        _ => return None,
+    })
+}
+
+/// Renumbers a register.
+pub type Remap<'a> = &'a dyn Fn(Register, u32) -> Result<u32, String>;
 
 /// Declarations whose tokens after the opcode are not (only) operands.
 fn is_declaration(op: u32) -> bool {
@@ -182,11 +218,7 @@ fn is_declaration(op: u32) -> bool {
 
 /// Walks one operand at `pos`, renumbering it when it is a sampler; returns the position
 /// after it.
-fn operand(
-    code: &mut [u32],
-    mut pos: usize,
-    remap: &dyn Fn(u32) -> Result<u32, String>,
-) -> Result<usize, String> {
+fn operand(code: &mut [u32], mut pos: usize, remap: Remap<'_>) -> Result<usize, String> {
     let tok = *code.get(pos).ok_or("SHEX: operand past end")?;
     let start = pos;
     pos += 1;
@@ -207,22 +239,22 @@ fn operand(
         let repr = (tok >> (22 + 3 * d)) & 7;
         match repr {
             0 => {
-                if ty == OPERAND_SAMPLER && d == 0 {
+                if let (Some(kind), 0) = (register_kind(ty), d) {
                     let slot = code.get_mut(pos).ok_or("SHEX: index past end")?;
-                    *slot = remap(*slot)?;
+                    *slot = remap(kind, *slot)?;
                 }
                 pos += 1;
             }
             1 => pos += 2,
             2 => {
-                if ty == OPERAND_SAMPLER {
-                    return Err("dynamically indexed sampler".into());
+                if d == 0 && register_kind(ty).is_some() {
+                    return Err("dynamically indexed register".into());
                 }
                 pos = operand(code, pos, remap)?;
             }
             3 => {
-                if ty == OPERAND_SAMPLER {
-                    return Err("dynamically indexed sampler".into());
+                if d == 0 && register_kind(ty).is_some() {
+                    return Err("dynamically indexed register".into());
                 }
                 pos = operand(code, pos + 1, remap)?;
             }
@@ -234,10 +266,7 @@ fn operand(
 }
 
 /// Renumbers sampler registers in a SHDR/SHEX chunk.
-fn remap_samplers(
-    shex: &[u8],
-    remap: &dyn Fn(u32) -> Result<u32, String>,
-) -> Result<Vec<u8>, String> {
+fn remap_registers(shex: &[u8], remap: Remap<'_>) -> Result<Vec<u8>, String> {
     let mut code: Vec<u32> = shex
         .chunks_exact(4)
         .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
@@ -262,7 +291,11 @@ fn remap_samplers(
         if op == OPCODE_INTERFACE_CALL {
             return Err("interface calls are not supported".into());
         }
-        let operands = op != OPCODE_CUSTOMDATA && (op == OPCODE_DCL_SAMPLER || !is_declaration(op));
+        let register_decl = matches!(
+            op,
+            OPCODE_DCL_RESOURCE | OPCODE_DCL_CONSTANT_BUFFER | OPCODE_DCL_SAMPLER
+        ) || OPCODE_DCL_REGISTER_SM5.contains(&op);
+        let operands = op != OPCODE_CUSTOMDATA && (register_decl || !is_declaration(op));
         if operands {
             let mut p = pos + 1;
             let mut ext = tok >> 31 != 0;
@@ -270,7 +303,7 @@ fn remap_samplers(
                 ext = code[p] >> 31 != 0;
                 p += 1;
             }
-            if op == OPCODE_DCL_SAMPLER {
+            if register_decl {
                 operand(&mut code, p, remap)?;
             } else {
                 while p < end {
@@ -296,12 +329,8 @@ pub struct Patched {
 }
 
 /// Patches a DXBC program for wgpu's D3D12 backend: vertex inputs renamed (`rename_inputs`)
-/// and sampler register `s` renumbered to `sampler_slot(s)`.
-pub fn patch(
-    dxbc: &[u8],
-    rename_vertex_inputs: bool,
-    sampler_slot: &dyn Fn(u32) -> Result<u32, String>,
-) -> Result<Patched, String> {
+/// and registers renumbered by `remap`.
+pub fn patch(dxbc: &[u8], rename_vertex_inputs: bool, remap: Remap<'_>) -> Result<Patched, String> {
     let version = u32_at(dxbc, 20)?;
     let mut chunks = chunks(dxbc)?;
     let mut inputs = Vec::new();
@@ -312,7 +341,7 @@ pub fn patch(
                 *data = c;
                 inputs = r;
             }
-            b"SHEX" | b"SHDR" => *data = remap_samplers(data, sampler_slot)?,
+            b"SHEX" | b"SHDR" => *data = remap_registers(data, remap)?,
             _ => {}
         }
     }
@@ -356,7 +385,7 @@ float4 frag(v2f i) : SV_Target {
     #[test]
     fn renames_inputs_and_samplers() {
         let vs = compile("vert", "vs_5_0");
-        let p = patch(&vs, true, &|s| Ok(s)).unwrap();
+        let p = patch(&vs, true, &|_, r| Ok(r)).unwrap();
         assert_eq!(
             p.inputs,
             [
@@ -383,17 +412,30 @@ float4 frag(v2f i) : SV_Target {
 
         let ps = compile("frag", "ps_5_0");
         let seen = std::cell::RefCell::new(Vec::new());
-        let p = patch(&ps, false, &|s| {
-            seen.borrow_mut().push(s);
-            Ok(s + 7)
+        let p = patch(&ps, false, &|k, r| {
+            seen.borrow_mut().push((k, r));
+            Ok(r + 7)
         })
         .unwrap();
-        // dcl_sampler s0, s1 and one sample each.
+        // dcl_resource t0, t1 and dcl_sampler s0, s1, then one sample of each pair.
         let mut seen = seen.into_inner();
-        seen.sort();
-        assert_eq!(seen, [0, 0, 1, 1]);
+        seen.sort_by_key(|&(k, r)| (k as u8, r));
+        use Register::*;
+        assert_eq!(
+            seen,
+            [
+                (Texture, 0),
+                (Texture, 0),
+                (Texture, 1),
+                (Texture, 1),
+                (Sampler, 0),
+                (Sampler, 0),
+                (Sampler, 1),
+                (Sampler, 1)
+            ]
+        );
         // Patching back restores the original program.
-        let back = patch(&p.dxbc, false, &|s| Ok(s - 7)).unwrap();
+        let back = patch(&p.dxbc, false, &|_, r| Ok(r - 7)).unwrap();
         assert_eq!(back.dxbc, ps);
     }
 }
