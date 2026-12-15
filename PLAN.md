@@ -124,17 +124,19 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   curves, humanoid muscles, foot IK and animator controllers, checked against Unity's
   HumanPoseHandler. Clips with `m_UseHighQualityCurve: 0` play as Unity's dense curves
   (sampled at `m_SampleRate`, linear between samples); clip poses now match Unity to the
-  1-ULP floor (0.056°), bone-local rotations everywhere. Left: the hips placement. Unity's
-  body y axis is exactly mid upper arms − mid upper legs. The x axis is close to the projected
-  sum (LUL − RUL) + (LUA − RUA): median 0.002–0.01°, but off by up to 0.23° in muscle-pair
-  sweeps and 4.9° on extreme random poses, growing as the cube of the leg/arm yaw split.
-  Ruled out: other bone pairs or bone axes (linear), angle/quaternion/swing averages,
-  power-law weights, per-limb projection planes, non-human skeleton nodes (Manuka has
-  none). Foot IK lower legs ≤ 1° (follows the hips). Avatar-masked SSIM vs Unity (`reference` example) at
+  1-ULP floor (0.056°), bone-local rotations everywhere. The body frame and center of mass
+  are Mecanim's own (`HumanComputeOrientation`, `HumanComputeBoneMassCenter`, read from the
+  2022.3.22f1 player with its shipped PDB): unnormalized cross-product columns through
+  Mecanim's matrix→quaternion, per-bone mass points (including its left forearm quirk);
+  set/random/body poses now match to the ULP floor with 0.00 mm hips error. Left: clip root
+  settings. Unity bakes root motion through `EvaluateRootMotion`/`LoopX` (`m_Level`,
+  `m_OrientationOffsetY`, "based upon feet" from the clip's own foot goals at the start);
+  we ignore level/orientation offsets and measure feet on the retargeted pose (1.4 mm off).
+  Foot IK lower legs ≤ 0.44°. Avatar-masked SSIM vs Unity (`reference` example) at
   rest: 0.986 (front) / 0.999 (face); with Unity's own imported texels 0.994 / 0.999 and
-  95% / 97% of avatar pixels bit-exact. Clip shots 0.56–0.80: humanoid pose differences
+  95% / 97% of avatar pixels bit-exact. Clip shots 0.56–0.80 (before the body frame fix): humanoid pose differences
   (≤ 1°, a few mm) move edges. Open for exact parity: Unity's skinning arithmetic (ULP-level
-  vertex differences), the body frame x axis and center of mass above, streamed (Hermite)
+  vertex differences), clip root settings above, streamed (Hermite)
   curves (within 2.6e-6 of Unity, not bit-exact), BC7/DXT encoding (bc7e/ISPC), Unity's own
   screen-space shadow collector. Editor and MCP server not started.
 

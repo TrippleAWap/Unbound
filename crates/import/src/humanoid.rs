@@ -84,6 +84,9 @@ pub struct Axes {
     pub min: [f32; 3],
     /// Upper limits (radians).
     pub max: [f32; 3],
+    /// `m_Length`: the bone's length; for the feet, Mecanim's foot bottom height
+    /// (`Animator.leftFeetBottomHeight` reads it).
+    pub length: f32,
 }
 
 /// One human bone.
@@ -181,6 +184,7 @@ impl Humanoid {
                     sgn: f3(a.get("m_Sgn"))?,
                     min: f3(lim.and_then(|l| l.get("m_Min")))?,
                     max: f3(lim.and_then(|l| l.get("m_Max")))?,
+                    length: a.get("m_Length").and_then(Value::as_f32).unwrap_or(0.0),
                 })
             })
             .collect::<Option<_>>()
