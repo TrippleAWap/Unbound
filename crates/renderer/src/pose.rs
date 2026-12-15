@@ -32,18 +32,16 @@ impl Pose {
         }
     }
 
-    /// `localToWorldMatrix` of every node (the avatar root sits at the world origin).
+    /// `localToWorldMatrix` of every node (the avatar root sits at the world origin), computed
+    /// as Unity does, bit for bit: see [`math::local_to_world`].
     pub fn world_matrices(&self, av: &Avatar) -> Vec<Mat4> {
-        let mut world = vec![math::IDENTITY; av.nodes.len()];
-        // Nodes are numbered parents-first.
-        for (i, n) in av.nodes.iter().enumerate() {
-            let local = math::trs(self.position[i], self.rotation[i], self.scale[i]);
-            world[i] = match n.parent {
-                Some(p) => math::mul(&world[p], &local),
-                None => local,
-            };
-        }
-        world
+        let locals: Vec<math::Affine> = (0..av.nodes.len())
+            .map(|i| math::Affine::trs(self.position[i], self.rotation[i], self.scale[i]))
+            .collect();
+        let parents: Vec<Option<usize>> = av.nodes.iter().map(|n| n.parent).collect();
+        (0..av.nodes.len())
+            .map(|i| math::local_to_world(&locals, &parents, i).to_mat4())
+            .collect()
     }
 
     /// Whether a node and all of its parents are active.
@@ -130,11 +128,6 @@ pub fn apply_blend_shapes(
     }
 }
 
-fn normalize(v: [f32; 3]) -> [f32; 3] {
-    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if l > 1e-12 { v.map(|c| c / l) } else { v }
-}
-
 /// Blend shapes then skinning for one renderer, given world matrices from
 /// [`Pose::world_matrices`].
 pub fn deform(r: &Renderer, mesh: &Mesh, world: &[Mat4], weights: &[f32]) -> Deformed {
@@ -157,7 +150,19 @@ pub fn deform(r: &Renderer, mesh: &Mesh, world: &[Mat4], weights: &[f32]) -> Def
         };
     }
     let root = r.root_bone.unwrap_or(r.node);
-    let object_to_world = world[root];
+    // Unity skins into the root bone's space without its scale and draws with that matrix.
+    let mut object_to_world = world[root];
+    for c in 0..3 {
+        let len = (0..3)
+            .map(|r| object_to_world[r][c].powi(2))
+            .sum::<f32>()
+            .sqrt();
+        if len > 0.0 {
+            for row in object_to_world.iter_mut().take(3) {
+                row[c] /= len;
+            }
+        }
+    }
     let world_to_object = math::inverse(&object_to_world);
     // Per bone: object ← world ← bone ← bind pose.
     let skin: Vec<Mat4> = r
@@ -202,8 +207,9 @@ pub fn deform(r: &Renderer, mesh: &Mesh, world: &[Mat4], weights: &[f32]) -> Def
             m = math::IDENTITY;
         }
         out.positions.push(math::point(&m, pos[v]));
-        out.normals.push(normalize(math::vector(&m, nrm[v])));
-        let t = normalize(math::vector(&m, [tan[v][0], tan[v][1], tan[v][2]]));
+        // Unity doesn't renormalize skinned normals and tangents (shaders normalize them).
+        out.normals.push(math::vector(&m, nrm[v]));
+        let t = math::vector(&m, [tan[v][0], tan[v][1], tan[v][2]]);
         out.tangents.push([t[0], t[1], t[2], tan[v][3]]);
     }
     out

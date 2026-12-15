@@ -63,6 +63,72 @@ pub fn trs(t: [f32; 3], q: [f32; 4], s: [f32; 3]) -> Mat4 {
     m
 }
 
+/// An affine transform: 3×3 rotation-scale plus translation, `m[row][col]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Affine {
+    /// Rotation times scale.
+    pub rs: [[f32; 3]; 3],
+    /// Translation.
+    pub t: [f32; 3],
+}
+
+impl Affine {
+    /// A transform's local TRS (Unity's quaternion-to-matrix, columns scaled).
+    pub fn trs(t: [f32; 3], q: [f32; 4], s: [f32; 3]) -> Self {
+        let [x, y, z, w] = q;
+        let (x2, y2, z2) = (x * 2.0, y * 2.0, z * 2.0);
+        let (xx, yy, zz) = (x * x2, y * y2, z * z2);
+        let (xy, xz, yz) = (x * y2, x * z2, y * z2);
+        let (wx, wy, wz) = (w * x2, w * y2, w * z2);
+        let r = [
+            [1.0 - (yy + zz), xy - wz, xz + wy],
+            [xy + wz, 1.0 - (xx + zz), yz - wx],
+            [xz - wy, yz + wx, 1.0 - (xx + yy)],
+        ];
+        Affine {
+            rs: std::array::from_fn(|i| std::array::from_fn(|j| r[i][j] * s[j])),
+            t,
+        }
+    }
+
+    /// `self * b`, each element summed as `a0 b0 + (a1 b1 + a2 b2)`, translation last.
+    pub fn mul(&self, b: &Affine) -> Affine {
+        let a = self;
+        let dot =
+            |i: usize, v: [f32; 3]| a.rs[i][0] * v[0] + (a.rs[i][1] * v[1] + a.rs[i][2] * v[2]);
+        Affine {
+            rs: std::array::from_fn(|i| {
+                std::array::from_fn(|j| dot(i, [b.rs[0][j], b.rs[1][j], b.rs[2][j]]))
+            }),
+            t: std::array::from_fn(|i| dot(i, b.t) + a.t[i]),
+        }
+    }
+
+    /// As a 4×4 matrix.
+    pub fn to_mat4(&self) -> Mat4 {
+        let mut m = IDENTITY;
+        for ((row, rs), t) in m.iter_mut().zip(&self.rs).zip(self.t) {
+            row[..3].copy_from_slice(rs);
+            row[3] = t;
+        }
+        m
+    }
+}
+
+/// `Transform.localToWorldMatrix` as Unity 2022.3 computes it: the node's local transform,
+/// then each ancestor's multiplied in from the left (leaf to root), with
+/// [`Affine::mul`]'s summation order. Bit-exact against Unity on every transform of a
+/// 578-node avatar (tools/unity-ref `REF_SKIN` dump, `transforms.json`).
+pub fn local_to_world(locals: &[Affine], parents: &[Option<usize>], node: usize) -> Affine {
+    let mut g = locals[node];
+    let mut n = parents[node];
+    while let Some(p) = n {
+        g = locals[p].mul(&g);
+        n = parents[p];
+    }
+    g
+}
+
 /// A `Matrix4x4f` from its serialized fields `e00 e01 e02 e03 e10 …` (row-major).
 pub fn from_serialized(e: &[f32; 16]) -> Mat4 {
     std::array::from_fn(|r| std::array::from_fn(|c| e[r * 4 + c]))
