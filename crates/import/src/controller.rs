@@ -763,6 +763,11 @@ pub struct ExpressionParameter {
     pub value_type: i32,
     /// `defaultValue`.
     pub default: f32,
+    /// `networkSynced`: counts toward VRChat's 256-bit sync budget. Assets from SDKs before
+    /// the field existed have none, and every parameter there was synced.
+    pub synced: bool,
+    /// `saved`: kept between worlds.
+    pub saved: bool,
 }
 
 /// Reads a VRCExpressionParameters asset.
@@ -786,6 +791,8 @@ pub fn expression_parameters(
             name: str_of(p, "name"),
             value_type: i64_of(p, "valueType") as i32,
             default: f32_of(p, "defaultValue"),
+            synced: p.get("networkSynced").is_none() || bool_of(p, "networkSynced"),
+            saved: bool_of(p, "saved"),
         })
         .filter(|p| !p.name.is_empty())
         .collect())
