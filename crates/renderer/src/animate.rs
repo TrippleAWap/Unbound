@@ -66,8 +66,16 @@ struct Rig {
     /// Nearest human ancestor per human bone.
     human_parent: Vec<Option<usize>>,
     scale: f32,
-    root_t: [f32; 3],
     root_q: [f32; 4],
+    /// Center-of-mass weights of the 25 body bones.
+    masses: Vec<f32>,
+    /// Twist share kept by upper arm, forearm, upper leg and lower leg.
+    twist: [f32; 4],
+    /// Avatar skeleton-pose local position per human bone.
+    local_positions: Vec<Option<[f32; 3]>>,
+    /// Offset of our center-of-mass estimate from Unity's body position, in the body frame
+    /// (calibrated on the T-pose, where the body is `m_RootX`).
+    delta: [f32; 3],
 }
 
 impl Bindings {
@@ -151,12 +159,29 @@ impl Bindings {
                 None
             })
             .collect();
+        let t_pose = |i: usize| h.bones.get(i)?.as_ref().map(|b| b.t_pose);
+        let mut masses = h.masses.clone();
+        masses.resize(25, 0.0);
+        let delta = match (body_frame(&t_pose), mass_center(&t_pose, &masses)) {
+            (Some(f), Some(c)) => {
+                let d: [f32; 3] = std::array::from_fn(|k| c[k] - h.root_t[k]);
+                qrotate(qconj(f), d)
+            }
+            _ => [0.0; 3],
+        };
         self.rig = Some(Rig {
             bones,
             human_parent,
             scale: h.scale,
-            root_t: h.root_t,
             root_q: h.root_q,
+            masses,
+            twist: h.twist,
+            local_positions: h
+                .bones
+                .iter()
+                .map(|b| b.as_ref().and_then(|b| b.local_position))
+                .collect(),
+            delta,
         });
         missing
     }
@@ -580,23 +605,35 @@ pub fn write(b: &Bindings, s: &Sample, state: &mut AnimState) {
     }
 }
 
-/// World rotation of a node from local rotations (scale ignored).
+/// Rotation of a node relative to the avatar root (scale ignored).
 fn world_rot(parents: &[Option<usize>], pose: &Pose, mut n: usize) -> [f32; 4] {
+    if parents[n].is_none() {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
     let mut q = pose.rotation[n];
     while let Some(p) = parents[n] {
+        if parents[p].is_none() {
+            break;
+        }
         q = qmul(pose.rotation[p], q);
         n = p;
     }
     q
 }
 
-/// World position of a node (scale included, through the full matrices).
+/// Position of a node relative to the avatar root (scale included).
 fn world_pos(parents: &[Option<usize>], pose: &Pose, n: usize) -> [f32; 3] {
     let mut chain = vec![n];
     let mut c = n;
     while let Some(p) = parents[c] {
+        if parents[p].is_none() {
+            break;
+        }
         chain.push(p);
         c = p;
+    }
+    if parents[n].is_none() {
+        return [0.0; 3];
     }
     let mut m = crate::math::IDENTITY;
     for &i in chain.iter().rev() {
@@ -606,6 +643,119 @@ fn world_pos(parents: &[Option<usize>], pose: &Pose, n: usize) -> [f32; 3] {
         );
     }
     [m[0][3], m[1][3], m[2][3]]
+}
+
+/// Mecanim's body orientation from human bone positions: y from the upper legs' midpoint to
+/// the upper arms' midpoint, x along left→right of both pairs (orthogonalized against y).
+/// Verified against `HumanPoseHandler` poses (tools/unity-ref RefAvatar): it equals
+/// `bodyRotation · m_RootX.q · (180° about y)` to within 0.02°.
+fn body_frame(pos: &dyn Fn(usize) -> Option<[f32; 3]>) -> Option<[f32; 4]> {
+    let (ll, rl, la, ra) = (pos(1)?, pos(2)?, pos(14)?, pos(15)?);
+    let x: [f32; 3] = std::array::from_fn(|k| (ll[k] - rl[k]) + (la[k] - ra[k]));
+    let y: [f32; 3] = std::array::from_fn(|k| (la[k] + ra[k] - ll[k] - rl[k]) / 2.0);
+    let y = normalize(y)?;
+    let z = normalize(cross(x, y))?;
+    let x = cross(y, z);
+    Some(mat_to_quat(x, y, z))
+}
+
+/// Mass-weighted center of the body bones, each bone's mass at the midpoint to its child
+/// (the hips' at the upper legs' midpoint). [uncertain] Unity's exact mass points are not
+/// public; this stays within ~2 mm of `HumanPoseHandler` across single-muscle poses.
+fn mass_center(pos: &dyn Fn(usize) -> Option<[f32; 3]>, masses: &[f32]) -> Option<[f32; 3]> {
+    let mid =
+        |a: [f32; 3], b: [f32; 3]| -> [f32; 3] { std::array::from_fn(|k| (a[k] + b[k]) / 2.0) };
+    let child = |i: usize| -> Option<usize> {
+        let c = match i {
+            1 | 2 => i + 2,
+            3 | 4 => i + 2,
+            5 | 6 => i + 15,
+            7 => 8,
+            8 => {
+                if pos(9).is_some() {
+                    9
+                } else {
+                    10
+                }
+            }
+            9 => 10,
+            10 => 11,
+            12..=17 => i + 2,
+            _ => return None,
+        };
+        pos(c).map(|_| c)
+    };
+    let mut c = [0.0f32; 3];
+    let mut total = 0.0;
+    for (i, &m) in masses.iter().enumerate().take(20) {
+        if m <= 0.0 {
+            continue;
+        }
+        let p = if i == 0 {
+            mid(pos(1)?, pos(2)?)
+        } else {
+            let Some(p) = pos(i) else { continue };
+            child(i).and_then(&pos).map_or(p, |q| mid(p, q))
+        };
+        for k in 0..3 {
+            c[k] += m * p[k];
+        }
+        total += m;
+    }
+    (total > 0.0).then(|| c.map(|x| x / total))
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn normalize(v: [f32; 3]) -> Option<[f32; 3]> {
+    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    (l > 1e-9).then(|| v.map(|x| x / l))
+}
+
+/// Rotation with these orthonormal columns as a quaternion.
+fn mat_to_quat(x: [f32; 3], y: [f32; 3], z: [f32; 3]) -> [f32; 4] {
+    let (m00, m11, m22) = (x[0], y[1], z[2]);
+    let tr = m00 + m11 + m22;
+    let q = if tr > 0.0 {
+        let s = (tr + 1.0).sqrt() * 2.0;
+        [
+            (y[2] - z[1]) / s,
+            (z[0] - x[2]) / s,
+            (x[1] - y[0]) / s,
+            0.25 * s,
+        ]
+    } else if m00 > m11 && m00 > m22 {
+        let s = (1.0 + m00 - m11 - m22).sqrt() * 2.0;
+        [
+            0.25 * s,
+            (y[0] + x[1]) / s,
+            (z[0] + x[2]) / s,
+            (y[2] - z[1]) / s,
+        ]
+    } else if m11 > m22 {
+        let s = (1.0 + m11 - m00 - m22).sqrt() * 2.0;
+        [
+            (y[0] + x[1]) / s,
+            0.25 * s,
+            (z[1] + y[2]) / s,
+            (z[0] - x[2]) / s,
+        ]
+    } else {
+        let s = (1.0 + m22 - m00 - m11).sqrt() * 2.0;
+        [
+            (z[0] + x[2]) / s,
+            (z[1] + y[2]) / s,
+            0.25 * s,
+            (x[1] - y[0]) / s,
+        ]
+    };
+    qnorm(q)
 }
 
 /// Muscle space → local rotation, as Mecanim's axes define it: each muscle in −1…1 scales
@@ -622,7 +772,10 @@ pub fn muscle_rotation(a: &Axes, m: [f32; 3]) -> [f32; 4] {
     qnorm(qmul(qmul(a.pre_q, q), qconj(a.post_q)))
 }
 
-/// Poses the humanoid from muscle values and the body position/rotation.
+/// Poses the humanoid from muscle values and the body position/rotation, as
+/// `HumanPoseHandler.SetHumanPose` does: limbs from their muscles (twist shared between a limb
+/// bone and its child), then the hips moved rigidly so the body frame and center of mass land
+/// on the body rotation and position.
 fn apply_humanoid(
     parents: &[Option<usize>],
     rig: &Rig,
@@ -631,56 +784,113 @@ fn apply_humanoid(
     root_q: Option<[f32; 4]>,
     pose: &mut Pose,
 ) {
-    // Body: hips follow the body frame (RootT is in units of the avatar's human scale). With
-    // neither animated, the hips stay where they are.
-    if let Some(Some((hips, _))) = rig
-        .bones
-        .first()
-        .filter(|_| root_t.is_some() || root_q.is_some())
-    {
-        let hips = *hips;
-        let body_q = root_q.map_or(rig.root_q, qnorm);
-        let body_t = root_t.map_or(rig.root_t, |t| t.map(|x| x * rig.scale));
-        let delta = qmul(body_q, qconj(rig.root_q));
-        let rest_rot = world_rot(parents, pose, hips);
-        let rest_pos = world_pos(parents, pose, hips);
-        let rel: [f32; 3] = std::array::from_fn(|k| rest_pos[k] - rig.root_t[k]);
-        let off = qrotate(delta, rel);
-        let want_pos: [f32; 3] = std::array::from_fn(|k| body_t[k] + off[k]);
-        let want_rot = qmul(delta, rest_rot);
-        // Back to hips-local through its parent.
-        match parents[hips] {
-            Some(p) => {
-                let pr = world_rot(parents, pose, p);
-                let pp = world_pos(parents, pose, p);
-                pose.rotation[hips] = qnorm(qmul(qconj(pr), want_rot));
-                let d: [f32; 3] = std::array::from_fn(|k| want_pos[k] - pp[k]);
-                let local = qrotate(qconj(pr), d);
-                let s = pose.scale[p];
-                pose.position[hips] = std::array::from_fn(|k| local[k] / s[k].max(1e-6));
-            }
-            None => {
-                pose.rotation[hips] = want_rot;
-                pose.position[hips] = want_pos;
-            }
+    const ID: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+    // Limbs, parents first (the bone order already is). `full` is each bone's rotation as if
+    // it kept all of its twist: what its children are posed against.
+    let mut full: Vec<Option<[f32; 4]>> = vec![None; rig.bones.len()];
+    // Human bones (except the hips, placed below) go back to the Avatar's skeleton pose.
+    for (i, b) in rig.bones.iter().enumerate().skip(1) {
+        if let (Some((node, _)), Some(p)) = (b, rig.local_positions.get(i).copied().flatten()) {
+            pose.position[*node] = p;
         }
     }
-    // Limbs, parents first (the bone order already is).
     for (i, b) in rig.bones.iter().enumerate() {
         let Some((node, Some(axes))) = b else {
             continue;
         };
-        let local_human = muscle_rotation(axes, muscles[i]);
-        let parent_world = match rig.human_parent[i].and_then(|j| rig.bones[j]) {
-            Some((pn, _)) => world_rot(parents, pose, pn),
-            None => [0.0, 0.0, 0.0, 1.0],
+        let parent_ref = match rig.human_parent[i] {
+            Some(j) => full[j]
+                .unwrap_or_else(|| rig.bones[j].map_or(ID, |(pn, _)| world_rot(parents, pose, pn))),
+            None => ID,
         };
-        let want = qmul(parent_world, local_human);
-        let tp = match parents[*node] {
-            Some(p) => world_rot(parents, pose, p),
-            None => [0.0, 0.0, 0.0, 1.0],
+        let keep = match i {
+            14 | 15 => rig.twist[0],
+            16 | 17 => rig.twist[1],
+            1 | 2 => rig.twist[2],
+            3 | 4 => rig.twist[3],
+            _ => 1.0,
         };
+        let mut m = muscles[i];
+        // Without an UpperChest bone, the Chest also takes the UpperChest muscles (Unity's
+        // default UpperChest range is ±20° on each axis).
+        if i == 8 && rig.bones[9].is_none() {
+            for k in 0..3 {
+                let uc = muscles[9][k];
+                if uc != 0.0 {
+                    let angle = |m: f32| {
+                        let lim = if m >= 0.0 { axes.max[k] } else { -axes.min[k] };
+                        m * lim
+                    };
+                    let total = angle(m[k]) + uc * 20f32.to_radians();
+                    let lim = if total >= 0.0 {
+                        axes.max[k]
+                    } else {
+                        -axes.min[k]
+                    };
+                    if lim > 1e-6 {
+                        m[k] = total / lim;
+                    }
+                }
+            }
+        }
+        let want_full = qmul(parent_ref, muscle_rotation(axes, m));
+        let want = if keep < 1.0 {
+            qmul(parent_ref, muscle_rotation(axes, [m[0] * keep, m[1], m[2]]))
+        } else {
+            want_full
+        };
+        let tp = parents[*node].map_or(ID, |p| world_rot(parents, pose, p));
         pose.rotation[*node] = qnorm(qmul(qconj(tp), want));
+        full[i] = Some(want_full);
+    }
+    // Body.
+    if root_t.is_none() && root_q.is_none() {
+        return;
+    }
+    let Some(Some((hips, _))) = rig.bones.first() else {
+        return;
+    };
+    let hips = *hips;
+    let pos = |i: usize| {
+        rig.bones
+            .get(i)
+            .copied()
+            .flatten()
+            .map(|(n, _)| world_pos(parents, pose, n))
+    };
+    let (Some(fc), Some(com)) = (body_frame(&pos), mass_center(&pos, &rig.masses)) else {
+        return;
+    };
+    const RY180: [f32; 4] = [0.0, 1.0, 0.0, 0.0];
+    let rt = root_q.map_or(fc, |q| qnorm(qmul(qmul(qnorm(q), rig.root_q), RY180)));
+    let cur_delta = qrotate(fc, rig.delta);
+    let p_target = root_t.map_or_else(
+        || std::array::from_fn(|k| com[k] - cur_delta[k]),
+        |t| t.map(|x| x * rig.scale),
+    );
+    let d = qrotate(rt, rig.delta);
+    let com_target: [f32; 3] = std::array::from_fn(|k| p_target[k] + d[k]);
+    let c = qmul(rt, qconj(fc));
+    let hp = world_pos(parents, pose, hips);
+    let hr = world_rot(parents, pose, hips);
+    let off = qrotate(c, std::array::from_fn(|k| com[k] - hp[k]));
+    let want_pos: [f32; 3] = std::array::from_fn(|k| com_target[k] - off[k]);
+    let want_rot = qnorm(qmul(c, hr));
+    // Back to hips-local through its parent.
+    match parents[hips].filter(|&p| parents[p].is_some()) {
+        Some(p) => {
+            let pr = world_rot(parents, pose, p);
+            let pp = world_pos(parents, pose, p);
+            pose.rotation[hips] = qnorm(qmul(qconj(pr), want_rot));
+            let d: [f32; 3] = std::array::from_fn(|k| want_pos[k] - pp[k]);
+            let local = qrotate(qconj(pr), d);
+            let s = pose.scale[p];
+            pose.position[hips] = std::array::from_fn(|k| local[k] / s[k].max(1e-6));
+        }
+        None => {
+            pose.rotation[hips] = want_rot;
+            pose.position[hips] = want_pos;
+        }
     }
 }
 
@@ -783,5 +993,37 @@ mod tests {
         assert_eq!(s.materials[0], [Some("a".into()), Some("c".into())]);
         super::apply(&b, &clip, 1.0, &mut s);
         assert_eq!(s.materials[0][1].as_deref(), Some("d"));
+    }
+
+    #[test]
+    fn matrix_to_quaternion() {
+        // 90° about y: x → -z, z → x.
+        let q = super::mat_to_quat([0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        assert!(
+            (q[1].abs() - h).abs() < 1e-6 && (q[3].abs() - h).abs() < 1e-6,
+            "{q:?}"
+        );
+        // 180° about y (the frame of an avatar facing +z, x = left - right).
+        let q = super::mat_to_quat([-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]);
+        assert!((q[1].abs() - 1.0).abs() < 1e-6, "{q:?}");
+    }
+
+    #[test]
+    fn body_frame_of_upright_figure() {
+        // Upper legs and arms of a figure facing +z: left is -x.
+        let pts = |i: usize| match i {
+            1 => Some([-0.1, 0.9, 0.0]),
+            2 => Some([0.1, 0.9, 0.0]),
+            14 => Some([-0.2, 1.4, 0.0]),
+            15 => Some([0.2, 1.4, 0.0]),
+            _ => None,
+        };
+        let q = super::body_frame(&pts).unwrap();
+        assert!((q[1].abs() - 1.0).abs() < 1e-6, "{q:?}");
+        let masses = [0.5f32, 0.25, 0.25];
+        let c = super::mass_center(&pts, &masses).unwrap();
+        // Hips at the legs' midpoint, legs without lower legs at their own position.
+        assert!((c[1] - 0.9).abs() < 1e-6 && c[0].abs() < 1e-6, "{c:?}");
     }
 }
