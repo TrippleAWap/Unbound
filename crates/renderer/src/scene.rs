@@ -21,7 +21,7 @@ use shaderlab::PropertyKind;
 use unity_assets::mesh::{IndexFormat, Mesh, Topology};
 
 use crate::animate::AnimState;
-use crate::assets::{ShaderFiles, load_texture};
+use crate::assets::{ShaderFiles, TextureData, load_texture};
 use crate::gpu::{Anisotropic, Gpu, SamplerKey};
 use crate::math::{self, Mat4};
 use crate::pose;
@@ -233,6 +233,8 @@ struct DrawItem {
     /// For `ForwardAdd` passes, the index into [`Lighting::lights`].
     light: Option<usize>,
     buffers: Vec<wgpu::Buffer>,
+    /// What was last uploaded into each of `buffers`: unchanged ones are not uploaded again.
+    written: Vec<Vec<u8>>,
     bind_group: wgpu::BindGroup,
 }
 
@@ -274,9 +276,13 @@ pub struct Scene {
     depth_copy: Option<DepthCopy>,
     /// HDR output blit.
     blit: Option<Blit>,
+    /// Constant buffer bytes of a frame, copied from here into each draw's buffers.
+    staging: Option<wgpu::Buffer>,
     camera: CameraTarget,
     /// Problems found while building (missing shaders, unsupported features…).
     pub warnings: Vec<String>,
+    /// Camera background (linear RGBA); Unity's default camera color unless changed.
+    pub background: [f64; 4],
 }
 
 type CompileKey = (String, usize, Vec<String>);
@@ -398,31 +404,54 @@ impl Scene {
         });
         let results = results.into_inner().unwrap();
 
-        // Textures.
-        let mut textures: HashMap<String, Option<Arc<GpuTexture>>> = HashMap::new();
+        // Textures: decoded in parallel (most of an avatar's load time), uploaded in order.
+        let mut guids: Vec<(&str, &str)> = Vec::new();
         for m in av.materials.values() {
             for guid in m.textures.values() {
-                if textures.contains_key(guid) {
-                    continue;
+                if !guids.iter().any(|(g, _)| g == guid) {
+                    guids.push((guid, &m.material.name));
                 }
-                let loaded = load_texture(project, guid).and_then(|t| {
-                    let Some(dir) = &opts.unity_textures else {
-                        return Ok(t);
-                    };
-                    Ok(
-                        crate::assets::load_unity_texture(dir, guid, t.settings.clone())?
-                            .unwrap_or(t),
-                    )
-                });
-                let t = match loaded {
-                    Ok(t) => Some(Arc::new(upload_texture(gpu, &t, opts.anisotropic))),
-                    Err(e) => {
-                        warnings.push(format!("{}: {e}", m.material.name));
-                        None
-                    }
-                };
-                textures.insert(guid.clone(), t);
             }
+        }
+        let decoded: Mutex<Vec<Option<Result<TextureData, String>>>> =
+            Mutex::new((0..guids.len()).map(|_| None).collect());
+        let next = Mutex::new(0usize);
+        std::thread::scope(|s| {
+            for _ in 0..opts.compile_threads.max(1) {
+                s.spawn(|| {
+                    loop {
+                        let j = {
+                            let mut n = next.lock().unwrap();
+                            *n += 1;
+                            *n - 1
+                        };
+                        let Some((guid, _)) = guids.get(j) else {
+                            break;
+                        };
+                        let loaded = load_texture(project, guid).and_then(|t| {
+                            let Some(dir) = &opts.unity_textures else {
+                                return Ok(t);
+                            };
+                            Ok(
+                                crate::assets::load_unity_texture(dir, guid, t.settings.clone())?
+                                    .unwrap_or(t),
+                            )
+                        });
+                        decoded.lock().unwrap()[j] = Some(loaded);
+                    }
+                });
+            }
+        });
+        let mut textures: HashMap<String, Option<Arc<GpuTexture>>> = HashMap::new();
+        for ((guid, material), loaded) in guids.iter().zip(decoded.into_inner().unwrap()) {
+            let t = match loaded.expect("every texture decoded") {
+                Ok(t) => Some(Arc::new(upload_texture(gpu, &t, opts.anisotropic))),
+                Err(e) => {
+                    warnings.push(format!("{material}: {e}"));
+                    None
+                }
+            };
+            textures.insert(guid.to_string(), t);
         }
         let mut defaults = Defaults::default();
         let light_tex = LightTextures::new(gpu);
@@ -588,8 +617,10 @@ impl Scene {
             camera_depth: false,
             depth_copy: None,
             blit: None,
+            staging: None,
             camera: opts.camera,
             warnings,
+            background: [0.19, 0.30, 0.47, 0.0],
         };
         for (ri, r) in av.renderers.iter().enumerate() {
             let Some((mesh_guid, _)) = &r.mesh else {
@@ -646,6 +677,7 @@ impl Scene {
                 material: mi,
                 pass: pi,
                 light,
+                written: vec![Vec::new(); buffers.len()],
                 buffers,
                 bind_group,
             }
@@ -793,6 +825,48 @@ impl Scene {
         out
     }
 
+    /// Uploads the constant buffers in `fills` (`(list, index, bytes per buffer)`, list 0 and 1
+    /// being the casters, 2 the draws) whose bytes differ from what they last held.
+    fn upload(
+        &mut self,
+        gpu: &Gpu,
+        enc: &mut wgpu::CommandEncoder,
+        fills: Vec<(usize, usize, Vec<Vec<u8>>)>,
+    ) {
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut copies: Vec<(u64, wgpu::Buffer, u64)> = Vec::new();
+        for (list, i, cbs) in fills {
+            let d = match list {
+                2 => &mut self.draws[i],
+                v => &mut self.casters[v][i],
+            };
+            for (k, b) in cbs.into_iter().enumerate() {
+                if d.written[k] != b {
+                    copies.push((bytes.len() as u64, d.buffers[k].clone(), b.len() as u64));
+                    bytes.extend_from_slice(&b);
+                    d.written[k] = b;
+                }
+            }
+        }
+        if copies.is_empty() {
+            return;
+        }
+        let size = bytes.len() as u64;
+        if self.staging.as_ref().is_none_or(|s| s.size() < size) {
+            self.staging = Some(gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("constant buffer staging"),
+                size: size.next_power_of_two(),
+                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        let staging = self.staging.as_ref().expect("made above");
+        gpu.queue.write_buffer(staging, 0, &bytes);
+        for (offset, buf, len) in copies {
+            enc.copy_buffer_to_buffer(staging, offset, &buf, 0, len);
+        }
+    }
+
     /// Draws a frame and submits it, leaving it on the GPU: the returned 8-bit sRGB
     /// (`Rgba8UnormSrgb`) texture, sampleable, **upside down** like every Unity render
     /// texture on D3D (row 0 is the bottom of the image). Valid until the next call.
@@ -805,6 +879,7 @@ impl Scene {
         size: (u32, u32),
     ) -> &wgpu::Texture {
         let (w, h) = size;
+        let background = self.background;
         let camera_depth = camera.depth_texture || light.shadows.is_some();
         let resized = self.targets.as_ref().is_none_or(|t| t.size != size);
         if resized {
@@ -864,6 +939,9 @@ impl Scene {
                 }
             })
         });
+        // Constant buffer contents of every draw; only those that changed since the last frame
+        // are uploaded (one staging write, then GPU copies), as most hold material values.
+        let mut fills: Vec<(usize, usize, Vec<Vec<u8>>)> = Vec::new();
         let write = |d: &DrawItem, p: &PassGpu, view: Option<&HashMap<&'static str, Val>>| {
             let r = &self.renderers[d.renderer];
             let m = &self.materials[d.material];
@@ -886,13 +964,18 @@ impl Scene {
                     })
                     .or_else(|| m.values.values.get(name).map(|v| Val::V(v.clone())))
             };
-            for (cb, buf) in p.cbuffers.iter().zip(&d.buffers) {
-                gpu.queue.write_buffer(buf, 0, &uniforms::fill(cb, &look));
-            }
+            p.cbuffers
+                .iter()
+                .map(|cb| uniforms::fill(cb, &look))
+                .collect::<Vec<_>>()
         };
         for &i in &order {
             let d = &self.draws[i];
-            write(d, &self.materials[d.material].passes[d.pass], None);
+            fills.push((
+                2,
+                i,
+                write(d, &self.materials[d.material].passes[d.pass], None),
+            ));
         }
         // Casters: every current one into the light's map; opaque ones into the camera depth.
         let casters: [Vec<usize>; 2] = std::array::from_fn(|v| {
@@ -911,11 +994,16 @@ impl Scene {
             for &i in list {
                 let d = &self.casters[v][i];
                 let p = &self.materials[d.material].casters[d.pass];
-                write(d, p, if v == 0 { light_values.as_ref() } else { None });
+                fills.push((
+                    v,
+                    i,
+                    write(d, p, if v == 0 { light_values.as_ref() } else { None }),
+                ));
             }
         }
 
         let mut enc = gpu.device.create_command_encoder(&Default::default());
+        self.upload(gpu, &mut enc, fills);
         let draw = |pass: &mut wgpu::RenderPass, d: &DrawItem, p: &PassGpu| {
             let r = &self.renderers[d.renderer];
             let (first, count, base) = r.submeshes[d.submesh];
@@ -1029,10 +1117,10 @@ impl Scene {
                         ops: wgpu::Operations {
                             load: if first {
                                 wgpu::LoadOp::Clear(wgpu::Color {
-                                    r: 0.19,
-                                    g: 0.30,
-                                    b: 0.47,
-                                    a: 0.0,
+                                    r: background[0],
+                                    g: background[1],
+                                    b: background[2],
+                                    a: background[3],
                                 })
                             } else {
                                 wgpu::LoadOp::Load
