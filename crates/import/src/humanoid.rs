@@ -116,6 +116,8 @@ pub struct Humanoid {
     /// `m_ArmTwist`, `m_ForeArmTwist`, `m_UpperLegTwist`, `m_LegTwist`: the share of a limb
     /// bone's twist it keeps (the rest goes to its child).
     pub twist: [f32; 4],
+    /// `m_LegStretch`: how far foot IK may stretch the legs (a fraction of their length).
+    pub leg_stretch: f32,
 }
 
 fn f3(v: Option<&Value>) -> Option<[f32; 3]> {
@@ -277,6 +279,10 @@ impl Humanoid {
                 "m_LegTwist",
             ]
             .map(|k| human.get(k).and_then(Value::as_f32).unwrap_or(0.5)),
+            leg_stretch: human
+                .get("m_LegStretch")
+                .and_then(Value::as_f32)
+                .unwrap_or(0.05),
         })
     }
 }

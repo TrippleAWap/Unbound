@@ -77,6 +77,8 @@ pub struct State {
     pub time_param: Option<String>,
     /// `m_WriteDefaultValues`.
     pub write_defaults: bool,
+    /// `m_IKOnFeet`: humanoid feet reach the clip's foot IK goals.
+    pub ik_on_feet: bool,
     /// `m_Motion`.
     pub motion: Motion,
     /// Outgoing transitions (indices into [`Controller::transitions`]).
@@ -499,6 +501,7 @@ impl Controller {
                         cycle_offset: f32_of(n, "m_CycleOffset"),
                         time_param: param("m_TimeParameterActive", "m_TimeParameter"),
                         write_defaults: bool_of(n, "m_WriteDefaultValues"),
+                        ik_on_feet: bool_of(n, "m_IKOnFeet"),
                         motion: motion(n.get("m_Motion")),
                         transitions: refs(n, "m_Transitions", 1101),
                         behaviours: refs(n, "m_StateMachineBehaviours", 114),
@@ -917,6 +920,7 @@ AnimatorState:
   m_Transitions: []
   m_StateMachineBehaviours: []
   m_WriteDefaultValues: 1
+  m_IKOnFeet: 1
   m_Motion: {fileID: 206001}
 --- !u!206 &206001
 BlendTree:
@@ -949,6 +953,7 @@ BlendTree:
         assert!(c.transitions[0].fixed_duration);
         assert_eq!(c.states[1].motion, Motion::Tree(0));
         assert!(c.states[1].write_defaults);
+        assert!(c.states[1].ik_on_feet && !c.states[0].ik_on_feet);
         assert_eq!(c.trees[0].children[0].motion, Motion::Clip("aaaa".into()));
         assert_eq!(c.clips(), ["aaaa"]);
     }
