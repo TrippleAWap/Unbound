@@ -87,6 +87,8 @@ struct Obj {
     class_id: i32,
     script: Option<String>,
     value: Value,
+    /// Already serialized (then `value` is unused).
+    data: Option<Vec<u8>>,
 }
 
 /// Collects objects and writes them as an AssetBundle.
@@ -145,7 +147,31 @@ impl<'t> AssetBundleBuilder<'t> {
             class_id,
             script: None,
             value,
+            data: None,
         });
+    }
+
+    /// Adds a built-in object serialized now with its class's tree, so a large value (a mesh)
+    /// needn't be kept until [`Self::build`].
+    pub fn add_serialized(
+        &mut self,
+        path_id: i64,
+        class_id: i32,
+        value: &Value,
+    ) -> Result<(), String> {
+        let tree = self
+            .trees
+            .class(class_id)
+            .ok_or(format!("no type tree for class {class_id}"))?;
+        let data = write_value(tree, value).map_err(|e| format!("object {path_id}: {e}"))?;
+        self.objects.push(Obj {
+            path_id,
+            class_id,
+            script: None,
+            value: Value::Bool(false),
+            data: Some(data),
+        });
+        Ok(())
     }
 
     /// Adds a MonoBehaviour for `script`; `m_Script` is filled in at build time.
@@ -155,6 +181,7 @@ impl<'t> AssetBundleBuilder<'t> {
             class_id: class::MONO_BEHAVIOUR,
             script: Some(script.to_owned()),
             value,
+            data: None,
         });
     }
 
@@ -324,6 +351,15 @@ impl<'t> AssetBundleBuilder<'t> {
 
         // Everything else.
         for o in &mut self.objects {
+            if let Some(data) = o.data.take() {
+                let ti = type_index(&mut w, o.class_id, None)?;
+                w.objects.push(WriteObject {
+                    path_id: o.path_id,
+                    type_index: ti,
+                    data,
+                });
+                continue;
+            }
             let (ti, tree) = match &o.script {
                 Some(s) => {
                     let si = scripts

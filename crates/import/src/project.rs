@@ -126,6 +126,29 @@ impl Project {
         }
     }
 
+    /// Converts a parsed document with `tree` (e.g. a MonoBehaviour with its script's tree).
+    pub fn convert_with(
+        &mut self,
+        doc: &Document,
+        tree: &unity_assets::typetree::TypeTree,
+    ) -> Object {
+        let (guids, index) = (&mut self.guids, &mut self.guid_index);
+        let mut file_index = |g: &str| Self::file_index(guids, index, g);
+        let mut ctx = Ctx {
+            file_index: &mut file_index,
+            warnings: Vec::new(),
+        };
+        let value = value_from_yaml(tree, &doc.body, &mut ctx);
+        Object {
+            class_id: doc.class_id,
+            file_id: doc.file_id,
+            stripped: doc.stripped,
+            type_name: doc.type_name.clone(),
+            value: Some(value),
+            warnings: ctx.warnings,
+        }
+    }
+
     /// Converts every document of an asset.
     pub fn objects(&mut self, guid: &str) -> Result<Vec<Object>, String> {
         let docs = self.documents(guid)?.unwrap_or_default();

@@ -117,6 +117,45 @@ public static class RefCube
         Debug.Log("RefCube: wrote " + outDir);
     }
 
+    // A package prefab's bundle as the SDK's upload build makes it (no VRCTestMarker):
+    // REF_PREFAB (imported by run-ref.ps1 -Package), REF_NAME. Phase 2 writer fixture.
+    public static void BuildPrefab()
+    {
+        var outDir = Environment.GetEnvironmentVariable("REF_OUT");
+        var prefabPath = Environment.GetEnvironmentVariable("REF_PREFAB");
+        var outName = Environment.GetEnvironmentVariable("REF_NAME");
+        if (string.IsNullOrEmpty(outDir) || string.IsNullOrEmpty(prefabPath)) throw new Exception("REF_OUT/REF_PREFAB not set");
+        Directory.CreateDirectory(outDir);
+        if (EditorUserBuildSettings.activeBuildTarget != BuildTarget.StandaloneWindows64)
+            EditorUserBuildSettings.SwitchActiveBuildTarget(BuildTargetGroup.Standalone, BuildTarget.StandaloneWindows64);
+        PlayerSettings.colorSpace = ColorSpace.Linear;
+
+        var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath);
+        if (prefab == null) throw new Exception("prefab not found: " + prefabPath);
+        EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+        var inst = (GameObject)UnityEngine.Object.Instantiate(prefab);
+        var pm = inst.GetComponent<PipelineManager>();
+        if (pm == null) pm = inst.AddComponent<PipelineManager>();
+        if (!VRCBuildPipelineCallbacks.OnPreprocessAvatar(inst))
+            throw new Exception("OnPreprocessAvatar failed");
+
+        var prefabName = "prefab-id-v1_" + pm.blueprintId + "_0123456789.prefab";
+        var savePath = "Assets/" + prefabName;
+        PrefabUtility.SaveAsPrefabAsset(inst, savePath);
+        UnityEngine.Object.DestroyImmediate(inst);
+        var build = new AssetBundleBuild
+        {
+            assetNames = new[] { savePath },
+            assetBundleName = (prefabName + ".unity3d").ToLower(),
+        };
+        var tmpU = Path.Combine(Application.temporaryCachePath, "refbuild-u");
+        Directory.CreateDirectory(tmpU);
+        if (BuildPipeline.BuildAssetBundles(tmpU, new[] { build }, BuildAssetBundleOptions.UncompressedAssetBundle, BuildTarget.StandaloneWindows64) == null)
+            throw new Exception("BuildAssetBundles failed");
+        File.Copy(Path.Combine(tmpU, build.assetBundleName), Path.Combine(outDir, outName + "-uncompressed.unity3d"), true);
+        Debug.Log("RefCube.BuildPrefab: wrote " + outDir);
+    }
+
     // For a surface shader, saves the code Unity's surface generator expands it to (what the
     // inspector's "Show generated code" writes to Temp/GeneratedFromSurface-<name>.shader).
     internal static void DumpSurfaceCode(Shader shader, string outPath)

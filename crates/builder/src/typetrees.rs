@@ -99,6 +99,11 @@ impl TypeTrees {
         self.classes.get(&class_id)
     }
 
+    /// All scripts with type trees.
+    pub fn scripts(&self) -> &[Script] {
+        &self.scripts
+    }
+
     /// Script by class name.
     pub fn script(&self, class_name: &str) -> Option<&Script> {
         self.scripts.iter().find(|s| s.class_name == class_name)

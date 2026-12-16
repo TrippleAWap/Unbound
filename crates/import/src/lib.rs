@@ -9,6 +9,7 @@ pub mod controller;
 pub mod humanoid;
 pub mod menu;
 mod mesh_cache;
+pub mod pack_source;
 pub mod project;
 pub mod texture;
 pub mod to_value;
