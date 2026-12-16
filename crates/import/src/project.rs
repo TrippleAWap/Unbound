@@ -38,6 +38,9 @@ pub struct Object {
     pub warnings: Vec<String>,
 }
 
+/// Extensions of text files shaders can include.
+const SHADER_SOURCE_EXTENSIONS: &[&str] = &["shader", "cginc", "hlsl", "hlslinc", "glslinc", "cg"];
+
 impl Project {
     /// Reads a `.unitypackage`.
     pub fn open_unitypackage(path: &Path) -> Result<Self, String> {
@@ -54,6 +57,38 @@ impl Project {
             guid_index: HashMap::new(),
             trees: TypeTrees::unity_2022_3_22f1(),
         }
+    }
+
+    /// Writes the package's shader sources (`.shader`, `.cginc`, `.hlsl`, ...) under `root` at
+    /// their asset paths, so `#include "Assets/..."` and relative includes resolve. Files that
+    /// are already there unchanged are left alone. Paths that would leave `root` are refused.
+    pub fn write_shader_sources(&self, root: &Path) -> Result<(), String> {
+        for a in self.assets.values() {
+            let ext = Path::new(&a.path)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase);
+            let Some(data) = &a.data else { continue };
+            if !ext.is_some_and(|e| SHADER_SOURCE_EXTENSIONS.contains(&e.as_str())) {
+                continue;
+            }
+            let rel = Path::new(&a.path);
+            if !rel
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+            {
+                return Err(format!("{}: asset path leaves the project", a.path));
+            }
+            let dst = root.join(rel);
+            if std::fs::read(&dst).is_ok_and(|old| old == *data) {
+                continue;
+            }
+            if let Some(d) = dst.parent() {
+                std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+            }
+            std::fs::write(&dst, data).map_err(|e| format!("{}: {e}", dst.display()))?;
+        }
+        Ok(())
     }
 
     /// The type trees objects are converted with.

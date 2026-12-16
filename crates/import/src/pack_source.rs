@@ -1,9 +1,11 @@
 //! [`builder::pack::Source`] over a [`Project`]: objects from the package's YAML assets, with
-//! MonoBehaviours typed by their script's tree when [`builder::typetrees::TypeTrees`] has it.
+//! MonoBehaviours typed by their script's tree when [`builder::typetrees::TypeTrees`] has it,
+//! and shaders built on Windows once [`PackageSource::with_shaders`] says where.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
-use builder::pack::{Loaded, Source};
+use builder::pack::{Loaded, ShaderBuild, Source};
 use unity_assets::typehash::script_file_id;
 
 use crate::project::Project;
@@ -16,6 +18,16 @@ type Parsed = Option<(Vec<Document>, HashMap<i64, usize>)>;
 pub struct PackageSource<'p> {
     project: &'p mut Project,
     docs: HashMap<String, Parsed>,
+    shaders: Option<ShaderDirs>,
+}
+
+/// Where shaders are built from.
+#[derive(Debug, Clone)]
+struct ShaderDirs {
+    /// The package's shader sources, written by [`Project::write_shader_sources`].
+    project_root: PathBuf,
+    /// Unity's built-in `CGIncludes`.
+    cg_includes: PathBuf,
 }
 
 impl<'p> PackageSource<'p> {
@@ -24,7 +36,19 @@ impl<'p> PackageSource<'p> {
         Self {
             project,
             docs: HashMap::new(),
+            shaders: None,
         }
+    }
+
+    /// Builds the package's shaders (Windows only): writes their sources under `project_root`
+    /// so includes resolve, and compiles with Unity's built-in `cg_includes`.
+    pub fn with_shaders(mut self, project_root: &Path, cg_includes: &Path) -> Result<Self, String> {
+        self.project.write_shader_sources(project_root)?;
+        self.shaders = Some(ShaderDirs {
+            project_root: project_root.to_path_buf(),
+            cg_includes: cg_includes.to_path_buf(),
+        });
+        Ok(self)
     }
 
     /// The root GameObject of the prefab at `path`: its GUID and file ID.
@@ -82,6 +106,8 @@ impl<'p> PackageSource<'p> {
 
 /// File ID of the Texture2D a texture importer makes.
 const TEXTURE_FILE_ID: i64 = 2_800_000;
+/// File ID of the Shader a shader importer makes.
+const SHADER_FILE_ID: i64 = 4_800_000;
 
 impl PackageSource<'_> {
     /// A PNG imported for PC as a Texture2D.
@@ -138,7 +164,8 @@ fn binary_kind(path: &str) -> &'static str {
             "textures are not packed yet"
         }
         "fbx" | "obj" | "blend" | "dae" => "model files are not packed yet",
-        "shader" | "cginc" => "shaders are not packed yet",
+        "shader" => "shaders are built only with PackageSource::with_shaders",
+        "cginc" => "include files are not assets",
         _ => "binary assets are not packed yet",
     }
 }
@@ -153,8 +180,12 @@ impl Source for PackageSource<'_> {
         let path = asset.path.clone();
         self.parse(guid)?;
         let Some((docs, index)) = &self.docs[guid] else {
-            if path.to_ascii_lowercase().ends_with(".png") && path_id == TEXTURE_FILE_ID {
+            let lower = path.to_ascii_lowercase();
+            if lower.ends_with(".png") && path_id == TEXTURE_FILE_ID {
                 return self.texture(guid, &path).map(Some);
+            }
+            if lower.ends_with(".shader") && path_id == SHADER_FILE_ID && self.shaders.is_some() {
+                return Ok(Some(Loaded::Shader));
             }
             return Ok(Some(Loaded::Unsupported(format!(
                 "{}: {path}",
@@ -229,4 +260,50 @@ impl Source for PackageSource<'_> {
     fn guid(&self, file_id: i64) -> Option<String> {
         self.project.guid_for_file_id(file_id).map(str::to_owned)
     }
+
+    fn build_shader(
+        &mut self,
+        guid: &str,
+        _path_id: i64,
+        material_keywords: &[Vec<String>],
+    ) -> Result<ShaderBuild, String> {
+        let dirs = self.shaders.as_ref().ok_or("shader building is off")?;
+        let path = &self
+            .project
+            .assets
+            .get(guid)
+            .ok_or_else(|| format!("shader {guid} is not in the package"))?
+            .path;
+        let file = dirs.project_root.join(path);
+        build_shader_file(dirs, &file, material_keywords).map_err(|e| format!("{path}: {e}"))
+    }
+}
+
+#[cfg(windows)]
+fn build_shader_file(
+    dirs: &ShaderDirs,
+    file: &Path,
+    material_keywords: &[Vec<String>],
+) -> Result<ShaderBuild, String> {
+    let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+    let opts = builder::shader::ShaderOptions {
+        env: shader_compiler::unity::Environment {
+            cg_includes: dirs.cg_includes.clone(),
+            project_root: Some(dirs.project_root.clone()),
+            // VRChat projects use linear color space.
+            linear: true,
+        },
+        source_dir: file.parent().unwrap_or(Path::new(".")).to_path_buf(),
+        material_keywords: material_keywords.to_vec(),
+    };
+    let built = builder::shader::build_shader(&text, &opts)?;
+    Ok(ShaderBuild {
+        json: built.json,
+        builtin_dependencies: built.builtin_dependencies,
+    })
+}
+
+#[cfg(not(windows))]
+fn build_shader_file(_: &ShaderDirs, _: &Path, _: &[Vec<String>]) -> Result<ShaderBuild, String> {
+    Err("building shaders needs Windows (d3dcompiler_47.dll)".into())
 }

@@ -4,10 +4,12 @@
 //!
 //! The objects come from a [`Source`] (e.g. `import::project::Project` for a `.unitypackage`).
 //! Classes the source gives in their build form ([`PASSTHROUGH`]) are copied; scripts are
-//! packed when [`TypeTrees`] has their tree. Everything else (shaders until their build step is
-//! wired in, animator controllers, clips, Avatar assets, scripts without trees) is left
-//! out: references to it become null and a component that is left out is removed from its
-//! GameObject. Each such case is reported in [`Packed::warnings`].
+//! packed when [`TypeTrees`] has their tree. Shaders ([`Loaded::Shader`]) are built last, once
+//! every material using them is known, so each gets the `shader_feature` variants its materials
+//! enable. Everything else (animator controllers, clips, Avatar assets, scripts without trees,
+//! shaders that fail to build) is left out: references to it become null and a component that
+//! is left out is removed from its GameObject. Each such case is reported in
+//! [`Packed::warnings`].
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
@@ -44,8 +46,21 @@ pub enum Loaded {
         /// The object.
         value: Value,
     },
+    /// A shader the source builds with [`Source::build_shader`] after the walk, when the
+    /// keywords of every material using it are known.
+    Shader,
     /// The object exists but can't be packed; the reason is reported.
     Unsupported(String),
+}
+
+/// A shader built by a [`Source`] (from [`crate::shader::BuiltShader`] on Windows).
+#[derive(Debug, Clone)]
+pub struct ShaderBuild {
+    /// Value for [`crate::json_value::value_from_json`] with the Shader tree; its top-level
+    /// `m_Dependencies` is replaced.
+    pub json: serde_json::Value,
+    /// Path IDs in `Resources/unity_builtin_extra` of the fallback chain, in Unity's order.
+    pub builtin_dependencies: Vec<i64>,
 }
 
 /// Where the packer reads objects from.
@@ -54,6 +69,17 @@ pub trait Source {
     fn load(&mut self, guid: &str, path_id: i64) -> Result<Option<Loaded>, String>;
     /// The GUID a non-zero PPtr `m_FileID` refers to.
     fn guid(&self, file_id: i64) -> Option<String>;
+    /// Builds a shader [`Self::load`] returned as [`Loaded::Shader`], with the enabled keywords
+    /// of each material using it.
+    fn build_shader(
+        &mut self,
+        guid: &str,
+        path_id: i64,
+        material_keywords: &[Vec<String>],
+    ) -> Result<ShaderBuild, String> {
+        let _ = (guid, path_id, material_keywords);
+        Err("this source cannot build shaders".into())
+    }
 }
 
 /// Packing options.
@@ -133,6 +159,34 @@ fn build_fixups(class_id: i32, v: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
+/// The enabled keywords of each packed material using shader `id`, byte-sorted (as Unity stores
+/// them), without duplicate sets.
+fn material_keywords(packed: &[(i64, Kind, Value)], id: i64) -> Vec<Vec<String>> {
+    let mut out: Vec<Vec<String>> = Vec::new();
+    for (_, kind, v) in packed {
+        if !matches!(kind, Kind::Class(class::MATERIAL)) {
+            continue;
+        }
+        let uses = matches!(v.get("m_Shader"), Some(Value::Object(o)) if get_pptr(o) == (0, id));
+        if !uses {
+            continue;
+        }
+        let mut kw: Vec<String> = match v.get("m_ValidKeywords") {
+            Some(Value::Array(a)) => a
+                .iter()
+                .filter_map(|k| k.as_str().map(str::to_owned))
+                .collect(),
+            _ => Vec::new(),
+        };
+        kw.sort();
+        kw.dedup();
+        if !out.contains(&kw) {
+            out.push(kw);
+        }
+    }
+    out
+}
+
 /// ClassID of SkinnedMeshRenderer.
 const SKINNED_MESH_RENDERER: i32 = 137;
 
@@ -165,6 +219,7 @@ pub fn pack(
     queue.push_back((root.0.to_owned(), root.1, root_id));
 
     let mut packed: Vec<(i64, Kind, Value)> = Vec::new();
+    let mut shaders: Vec<(i64, String, i64)> = Vec::new();
     let mut dropped: HashSet<i64> = HashSet::new();
     let mut written = 0;
     while let Some((guid, path_id, id)) = queue.pop_front() {
@@ -186,6 +241,10 @@ pub fn pack(
                     .set("m_Script", crate::assetbundle::pptr(0, 0))
                     .map_err(|e| e.to_string())?;
                 (Kind::Script(script), value)
+            }
+            Some(Loaded::Shader) => {
+                shaders.push((id, guid, path_id));
+                continue;
             }
             Some(Loaded::Unsupported(why)) => {
                 warn(why);
@@ -250,6 +309,34 @@ pub fn pack(
             continue;
         }
         packed.push((id, kind, value));
+    }
+
+    for (id, guid, path_id) in shaders {
+        let keywords = material_keywords(&packed, id);
+        match source.build_shader(&guid, path_id, &keywords) {
+            Ok(built) => {
+                let mut json = built.json;
+                json["m_Dependencies"] = built
+                    .builtin_dependencies
+                    .iter()
+                    .map(|&p| match b.external(builtin::BUILTIN_EXTRA, p) {
+                        Value::Object(e) => {
+                            let (f, p) = get_pptr(&e);
+                            serde_json::json!({ "m_FileID": f, "m_PathID": p })
+                        }
+                        _ => unreachable!("external() returns a PPtr"),
+                    })
+                    .collect();
+                let tree = trees.class(class::SHADER).ok_or("no Shader type tree")?;
+                let value = crate::json_value::value_from_json(tree, &json)?;
+                b.add_serialized(id, class::SHADER, &value)?;
+                written += 1;
+            }
+            Err(e) => {
+                warn(format!("shader not built: {e}"));
+                dropped.insert(id);
+            }
+        }
     }
 
     // References to objects left out become null; components left out leave their GameObject.
@@ -352,6 +439,25 @@ mod tests {
     /// a mesh asset (file index 1).
     struct Fake {
         trees: TypeTrees,
+        /// Whether `build_shader` succeeds.
+        shader_builds: bool,
+        /// Keywords `build_shader` was given.
+        built_with: Vec<Vec<String>>,
+    }
+
+    /// Ref/FallbackDiffuse as Unity built it, with its blob (the dump abbreviates it).
+    fn fixture_shader() -> ShaderBuild {
+        let fx = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/unity-ref/shaders/ref-fallbackdiffuse");
+        let read = |ext: &str| std::fs::read(fx.with_extension(ext)).unwrap();
+        let mut json: serde_json::Value = serde_json::from_slice(&read("shader.json")).unwrap();
+        let compressed = lz4_flex::block::compress(&read("d3d11.blob"));
+        json["compressedLengths"] = serde_json::json!([[compressed.len()]]);
+        json["compressedBlob"] = serde_json::json!(compressed);
+        ShaderBuild {
+            json,
+            builtin_dependencies: vec![7, 6],
+        }
     }
 
     impl Source for Fake {
@@ -368,7 +474,7 @@ mod tests {
                 ("prefab", 10) => {
                     let mut go = new(1);
                     set(&mut go, "m_Name", Value::String("Root".into()));
-                    let cs = [11, 12, 13].map(component).to_vec();
+                    let cs = [11, 12, 13, 14].map(component).to_vec();
                     set(&mut go, "m_Component", Value::Array(cs));
                     Loaded::Object {
                         class_id: 1,
@@ -393,6 +499,28 @@ mod tests {
                     }
                 }
                 ("prefab", 13) => Loaded::Unsupported("no tree".into()),
+                ("prefab", 14) => {
+                    let mut mr = new(23);
+                    set(&mut mr, "m_GameObject", pptr(0, 10));
+                    let mats = vec![pptr(2, 2100000), pptr(2, 2100001)];
+                    set(&mut mr, "m_Materials", Value::Array(mats));
+                    Loaded::Object {
+                        class_id: 23,
+                        value: mr,
+                    }
+                }
+                ("mats", 2100000 | 2100001) => {
+                    let mut m = new(21);
+                    set(&mut m, "m_Shader", pptr(3, 4800000));
+                    let kw: &[&str] = if path_id == 2100000 { &["B", "A"] } else { &[] };
+                    let kw = kw.iter().map(|k| Value::String((*k).into())).collect();
+                    set(&mut m, "m_ValidKeywords", Value::Array(kw));
+                    Loaded::Object {
+                        class_id: 21,
+                        value: m,
+                    }
+                }
+                ("shader", 4800000) => Loaded::Shader,
                 ("mesh", 4300000) => {
                     let mut m = new(43);
                     set(&mut m, "m_Name", Value::String("Body".into()));
@@ -406,7 +534,26 @@ mod tests {
         }
 
         fn guid(&self, file_id: i64) -> Option<String> {
-            (file_id == 1).then(|| "mesh".into())
+            Some(
+                ["mesh", "mats", "shader"]
+                    .get(file_id as usize - 1)?
+                    .to_string(),
+            )
+        }
+
+        fn build_shader(
+            &mut self,
+            guid: &str,
+            path_id: i64,
+            material_keywords: &[Vec<String>],
+        ) -> Result<ShaderBuild, String> {
+            assert_eq!((guid, path_id), ("shader", 4800000));
+            self.built_with = material_keywords.to_vec();
+            if self.shader_builds {
+                Ok(fixture_shader())
+            } else {
+                Err("FXC failed".into())
+            }
         }
     }
 
@@ -415,9 +562,14 @@ mod tests {
         let trees = TypeTrees::unity_2022_3_22f1();
         let mut src = Fake {
             trees: trees.clone(),
+            shader_builds: true,
+            built_with: Vec::new(),
         };
         let packed = pack(&trees, &mut src, ("prefab", 10), &PackOptions::default()).unwrap();
-        assert_eq!(packed.objects, 4);
+        // GameObject, Transform, MeshFilter, Mesh, MeshRenderer, 2 Materials, Shader.
+        assert_eq!(packed.objects, 8);
+        // Each material's keyword set once, sorted.
+        assert_eq!(src.built_with, [vec!["A".to_string(), "B".into()], vec![]]);
         assert_eq!(packed.warnings, ["no tree"]);
         let b = UnityFsBundle::parse(packed.bytes, &LoadOptions::default()).unwrap();
         let f = SerializedFile::parse(b.read_node(&b.nodes()[0].clone()).unwrap()).unwrap();
@@ -440,6 +592,31 @@ mod tests {
         let Some(Value::Array(cs)) = go.get("m_Component") else {
             panic!()
         };
-        assert_eq!(cs.len(), 2);
+        assert_eq!(cs.len(), 3);
+        let (shader_id, _) = read(48);
+        let (_, mat) = read(21);
+        assert_eq!(target(mat.get("m_Shader").unwrap()), (0, shader_id));
+    }
+
+    #[test]
+    fn a_shader_that_fails_to_build_is_left_out() {
+        let trees = TypeTrees::unity_2022_3_22f1();
+        let mut src = Fake {
+            trees: trees.clone(),
+            shader_builds: false,
+            built_with: Vec::new(),
+        };
+        let packed = pack(&trees, &mut src, ("prefab", 10), &PackOptions::default()).unwrap();
+        assert_eq!(packed.objects, 7);
+        assert_eq!(packed.warnings, ["no tree", "shader not built: FXC failed"]);
+        let b = UnityFsBundle::parse(packed.bytes, &LoadOptions::default()).unwrap();
+        let f = SerializedFile::parse(b.read_node(&b.nodes()[0].clone()).unwrap()).unwrap();
+        for o in f.objects.iter().filter(|o| o.class_id == 21) {
+            let mat = f.read_value(o, &ReadLimits::default()).unwrap();
+            let Some(Value::Object(s)) = mat.get("m_Shader") else {
+                panic!()
+            };
+            assert_eq!(get_pptr(s), (0, 0));
+        }
     }
 }

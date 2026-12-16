@@ -22,9 +22,6 @@ const BUILTIN_EXTRA_SHADERS: &[(i64, &str)] = &[
     (211, "Particles/Standard Unlit"),
 ];
 
-/// Extensions of text files shaders can include.
-const SOURCE_EXTENSIONS: &[&str] = &["shader", "cginc", "hlsl", "hlslinc", "glslinc", "cg"];
-
 /// Shader sources for a project.
 pub struct ShaderFiles {
     /// Where the package's shader sources were written (`<root>/Assets/...`), the include
@@ -44,24 +41,7 @@ impl ShaderFiles {
         project_root: &Path,
         builtin_root: &Path,
     ) -> Result<Self, String> {
-        for a in project.assets.values() {
-            let ext = Path::new(&a.path)
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(str::to_ascii_lowercase);
-            let Some(data) = &a.data else { continue };
-            if !ext.is_some_and(|e| SOURCE_EXTENSIONS.contains(&e.as_str())) {
-                continue;
-            }
-            let dst = project_root.join(&a.path);
-            if std::fs::read(&dst).is_ok_and(|old| old == *data) {
-                continue;
-            }
-            if let Some(d) = dst.parent() {
-                std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-            }
-            std::fs::write(&dst, data).map_err(|e| format!("{}: {e}", dst.display()))?;
-        }
+        project.write_shader_sources(project_root)?;
         let mut builtin_by_name = HashMap::new();
         index_builtin(builtin_root, &mut builtin_by_name);
         Ok(ShaderFiles {

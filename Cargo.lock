@@ -1008,6 +1008,7 @@ dependencies = [
  "builder",
  "flate2",
  "png",
+ "shader-compiler",
  "unity-format",
 ]
 
