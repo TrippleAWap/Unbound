@@ -12,6 +12,7 @@ use crate::unitypackage::{self, PackageAsset};
 use crate::yaml::{self, Document};
 
 /// Assets by GUID plus the GUID ↔ file-index table PPtrs use.
+#[derive(Clone)]
 pub struct Project {
     /// Assets by GUID.
     pub assets: BTreeMap<String, PackageAsset>,
