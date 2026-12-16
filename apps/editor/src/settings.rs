@@ -18,6 +18,8 @@ pub struct Settings {
     pub cache_dir: Option<PathBuf>,
     /// Light theme.
     pub light: bool,
+    /// The 3D preview's graphics backend.
+    pub backend: renderer::backend::BackendKind,
 }
 
 fn file() -> Option<PathBuf> {
@@ -50,6 +52,11 @@ impl Settings {
             builtin_shaders: path("builtin_shaders"),
             cache_dir: path("cache_dir"),
             light: v.get("light").and_then(Value::as_bool).unwrap_or(false),
+            backend: v
+                .get("backend")
+                .and_then(Value::as_str)
+                .and_then(renderer::backend::BackendKind::parse)
+                .unwrap_or_default(),
         }
     }
 
@@ -61,6 +68,7 @@ impl Settings {
             "builtin_shaders": s(&self.builtin_shaders),
             "cache_dir": s(&self.cache_dir),
             "light": self.light,
+            "backend": self.backend.name(),
         });
         if let Some(dir) = f.parent() {
             let _ = std::fs::create_dir_all(dir);

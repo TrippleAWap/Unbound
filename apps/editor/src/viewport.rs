@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use egui::{Rect, Sense, TextureId, TextureOptions, pos2};
+use renderer::backend::BackendKind;
 use renderer::gpu::Gpu;
 use renderer::scene::Scene;
 use renderer::uniforms::{Camera, Lighting, Shadows, euler_deg};
@@ -94,6 +95,10 @@ pub struct Viewport {
     gpu_us: Arc<AtomicU32>,
     /// Last camera input; the full-quality frame follows once it is this long ago.
     last_input: Option<Instant>,
+    /// The shown image is upside down (a render texture straight from the wgpu backend).
+    flipped: bool,
+    /// Frames read back from another backend's device, uploaded here for egui.
+    uploaded: Option<((u32, u32), wgpu::Texture)>,
 }
 
 /// How long the camera must be still before the full-quality frame.
@@ -114,6 +119,8 @@ impl Default for Viewport {
             busy: Arc::default(),
             gpu_us: Arc::default(),
             last_input: None,
+            flipped: true,
+            uploaded: None,
         }
     }
 }
@@ -200,31 +207,38 @@ impl Viewport {
             let c = background;
             scene.background = [lin(c.r()), lin(c.g()), lin(c.b()), 1.0];
             let camera = orbit.camera();
-            let texture = if quick {
-                scene.render_draft_texture(&camera, &self.lighting, size)
+            if scene.backend() == BackendKind::Dx12 {
+                let texture = if quick {
+                    scene.render_draft_texture(&camera, &self.lighting, size)
+                } else {
+                    scene.render_texture(&camera, &self.lighting, 0.0, size)
+                }
+                .expect("a wgpu scene");
+                let view = texture.create_view(&Default::default());
+                self.show_view(painter, gpu, &view, size);
+                self.flipped = true;
+                // The egui texture no longer shows the upload texture.
+                self.uploaded = None;
+                self.busy.store(true, Ordering::Release);
+                let (busy, gpu_us, ctx) =
+                    (self.busy.clone(), self.gpu_us.clone(), ui.ctx().clone());
+                gpu.queue.on_submitted_work_done(move || {
+                    gpu_us.store(now.elapsed().as_micros() as u32, Ordering::Relaxed);
+                    busy.store(false, Ordering::Release);
+                    ctx.request_repaint();
+                });
             } else {
-                scene.render_texture(&camera, &self.lighting, 0.0, size)
+                // Another device (D3D11): the frame comes back as pixels, top row first.
+                let px = if quick {
+                    scene.render_draft(&camera, &self.lighting, size)
+                } else {
+                    scene.render(&camera, &self.lighting, 0.0, size)
+                };
+                self.upload(painter, gpu, &px, size);
+                self.flipped = false;
+                self.gpu_us
+                    .store(now.elapsed().as_micros() as u32, Ordering::Relaxed);
             }
-            .expect("scene on the wgpu device");
-            let view = texture.create_view(&Default::default());
-            let opts = TextureOptions::LINEAR;
-            match &mut self.texture {
-                Some((id, s)) => {
-                    painter.update_view(&gpu.device, *id, &view, opts);
-                    *s = size;
-                }
-                None => {
-                    let id = painter.register_view(&gpu.device, &view, opts);
-                    self.texture = Some((id, size));
-                }
-            }
-            self.busy.store(true, Ordering::Release);
-            let (busy, gpu_us, ctx) = (self.busy.clone(), self.gpu_us.clone(), ui.ctx().clone());
-            gpu.queue.on_submitted_work_done(move || {
-                gpu_us.store(now.elapsed().as_micros() as u32, Ordering::Relaxed);
-                busy.store(false, Ordering::Release);
-                ctx.request_repaint();
-            });
         } else if stale {
             // Waiting for the GPU: look again shortly (the callback only fires on a poll).
             ui.ctx().request_repaint_after(Duration::from_millis(4));
@@ -234,15 +248,74 @@ impl Viewport {
             ui.ctx().request_repaint_after(SETTLE);
         }
         if let Some((id, _)) = self.texture {
-            // The render texture is upside down (Unity on D3D): flip V.
-            ui.painter().image(
-                id,
-                rect,
-                Rect::from_min_max(pos2(0.0, 1.0), pos2(1.0, 0.0)),
-                egui::Color32::WHITE,
-            );
+            // A render texture is upside down (Unity on D3D): flip V.
+            let uv = if self.flipped {
+                Rect::from_min_max(pos2(0.0, 1.0), pos2(1.0, 0.0))
+            } else {
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
+            };
+            ui.painter().image(id, rect, uv, egui::Color32::WHITE);
         }
         response
+    }
+
+    /// Points the viewport's egui texture at `view`.
+    fn show_view(
+        &mut self,
+        painter: &mut Painter,
+        gpu: &Gpu,
+        view: &wgpu::TextureView,
+        size: (u32, u32),
+    ) {
+        let opts = TextureOptions::LINEAR;
+        match &mut self.texture {
+            Some((id, s)) => {
+                painter.update_view(&gpu.device, *id, view, opts);
+                *s = size;
+            }
+            None => {
+                let id = painter.register_view(&gpu.device, view, opts);
+                self.texture = Some((id, size));
+            }
+        }
+    }
+
+    /// Uploads a read-back frame (sRGB RGBA8, top row first) and shows it.
+    fn upload(&mut self, painter: &mut Painter, gpu: &Gpu, px: &[u8], (w, h): (u32, u32)) {
+        let made = self.uploaded.as_ref().is_some_and(|(s, _)| *s == (w, h));
+        if !made {
+            let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("viewport"),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            self.uploaded = Some(((w, h), tex));
+        }
+        let tex = &self.uploaded.as_ref().expect("made above").1;
+        gpu.queue.write_texture(
+            tex.as_image_copy(),
+            px,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 4),
+                rows_per_image: None,
+            },
+            tex.size(),
+        );
+        if !made {
+            let view = tex.create_view(&Default::default());
+            self.show_view(painter, gpu, &view, (w, h));
+        }
     }
 }
 

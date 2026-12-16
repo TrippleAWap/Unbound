@@ -587,9 +587,27 @@ impl Editor {
                 setting(ui, &p, "Light theme", "", |ui| {
                     switch(ui, &p, &mut light);
                 });
-                setting(ui, &p, "Graphics", "The preview runs each material's real shader on Direct3D 12.", |ui| {
-                    ui.label(RichText::new(&self.gpu.adapter).color(p.fg2));
+                let active = self
+                    .device
+                    .as_ref()
+                    .map(|(_, d)| format!("{} on {}", d.kind().label(), d.adapter()));
+                let mut backend = self.settings.backend;
+                setting(ui, &p, "3D preview renderer", "Runs each material's real shader. Direct3D 11 is what VRChat uses, and copes far better when video memory runs short. Applies to the next avatar opened.", |ui| {
+                    egui::ComboBox::from_id_salt("settings-backend")
+                        .selected_text(backend.label())
+                        .show_ui(ui, |ui| {
+                            for k in renderer::backend::BackendKind::ALL {
+                                ui.selectable_value(&mut backend, k, k.label());
+                            }
+                        });
+                    if let Some(a) = &active {
+                        ui.label(RichText::new(a).color(p.fg2));
+                    }
                 });
+                if backend != self.settings.backend {
+                    self.settings.backend = backend;
+                    self.settings.save();
+                }
             });
         if light != self.settings.light {
             let ctx = ui.ctx().clone();

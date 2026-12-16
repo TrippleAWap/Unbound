@@ -137,6 +137,9 @@ pub struct Editor {
     /// For background threads' repaint requests.
     ctx: egui::Context,
     gpu: Arc<Gpu>,
+    /// The 3D preview's device and the setting it was opened for (opened with the first
+    /// avatar).
+    device: Option<(renderer::backend::BackendKind, renderer::backend::Device)>,
     settings: Settings,
     pal: Palette,
     page: Page,
@@ -171,6 +174,7 @@ impl Editor {
         let mut e = Editor {
             ctx: ctx.clone(),
             gpu,
+            device: None,
             settings,
             pal,
             page: Page::Home,
@@ -187,7 +191,7 @@ impl Editor {
             start_menu: None,
             account: crate::account::Account::default(),
         };
-        e.info(format!("D3D12 adapter: {}", e.gpu.adapter));
+        e.info(format!("Interface: Direct3D 12 on {}", e.gpu.adapter));
         // `unbound [package] [--page <name>] [--select <object>] [--menu <a/b/c>]`: opens a
         // package straight away; the flags pick the page, the selected object and the action
         // menu control (a path of control names) once it has loaded.
@@ -247,11 +251,18 @@ impl Editor {
             self.page = Page::Settings;
             return;
         };
+        let device = match self.preview_device() {
+            Ok(d) => d,
+            Err(e) => {
+                self.log.push((LogLevel::Error, format!("3D preview: {e}")));
+                return;
+            }
+        };
         let ctx = self.ctx.clone();
         let rx = project::spawn(
             path.clone(),
             prefab,
-            renderer::backend::Device::Dx12(self.gpu.clone()),
+            device,
             Paths {
                 builtin_shaders: builtin,
                 cache: self.settings.cache_dir(),
@@ -266,6 +277,25 @@ impl Editor {
             started: Instant::now(),
         });
         self.page = Page::Scene;
+    }
+
+    /// The device the 3D preview draws with, opened for the backend setting on first use (and
+    /// again after the setting changes).
+    fn preview_device(&mut self) -> Result<renderer::backend::Device, String> {
+        let want = self.settings.backend;
+        if let Some((kind, d)) = &self.device
+            && *kind == want
+        {
+            return Ok(d.clone());
+        }
+        let d = renderer::backend::Device::open(want, Some(&self.gpu))?;
+        self.info(format!(
+            "3D preview: {} on {}",
+            d.kind().label(),
+            d.adapter()
+        ));
+        self.device = Some((want, d.clone()));
+        Ok(d)
     }
 
     pub fn set_folder(&mut self, target: Folder, p: PathBuf) {
