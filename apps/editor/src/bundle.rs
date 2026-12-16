@@ -39,6 +39,7 @@ pub struct Job {
     pub prefab: String,
     pub shaders: ShaderDirs,
     pub texture_cache: PathBuf,
+    pub object_cache: PathBuf,
     pub out: PathBuf,
 }
 
@@ -72,7 +73,8 @@ fn build(job: &Job, status: &dyn Fn(&str)) -> Result<Built, String> {
     status("Building textures, shaders and objects");
     let mut source = PackageSource::new(&mut project)
         .with_shaders(job.shaders.clone())?
-        .with_texture_cache(&job.texture_cache);
+        .with_texture_cache(&job.texture_cache)
+        .with_object_cache(&job.object_cache);
     let (guid, root) = source.prefab_root(&job.prefab)?;
     // The prefab's own blueprint ID; the upload step will set the one it reserves.
     let packed = pack(&trees, &mut source, (&guid, root), &PackOptions::default())?;

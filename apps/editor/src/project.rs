@@ -62,6 +62,8 @@ pub struct Loaded {
     pub texture_jobs: Vec<TextureJob>,
     /// Encoded textures for bundles (not the preview's, which are encoded differently).
     pub texture_cache: PathBuf,
+    /// Converted large YAML objects (meshes) for bundles.
+    pub object_cache: PathBuf,
     /// Where they build from: the preview's sources and its variant cache, which a pack uses
     /// too.
     pub shader_dirs: ShaderDirs,
@@ -252,6 +254,7 @@ fn load(
         shader_dirs,
         texture_jobs,
         texture_cache: paths.cache.join("bundle-textures"),
+        object_cache: paths.cache.join("bundle-objects"),
     })
 }
 

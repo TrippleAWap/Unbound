@@ -273,6 +273,7 @@ impl Editor {
             prefab: pr.prefab.clone(),
             shaders: pr.shader_dirs.clone(),
             texture_cache: pr.texture_cache.clone(),
+            object_cache: pr.object_cache.clone(),
             out,
         };
         self.info(format!("Building {}", job.out.display()));
