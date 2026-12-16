@@ -138,28 +138,33 @@ fn arc(c: Pos2, r: f32, a0: f32, a1: f32) -> Vec<Pos2> {
         .collect()
 }
 
-/// VRChat's action menu colors, as Gesture Manager's recreation of it uses them.
+/// VRChat's action menu colors, sampled from in-game screenshots: a translucent dark disc,
+/// a green selection that brightens toward the rim, and a green ring cursor in the hub.
 mod vrc {
     use egui::Color32;
 
-    const fn rgb(r: f32, g: f32, b: f32) -> Color32 {
-        Color32::from_rgb((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
-    }
-
-    /// Slice color at the rim and at the menu's centre, idle and selected.
-    pub const RIM: Color32 = rgb(0.14, 0.18, 0.20);
-    pub const CORE: Color32 = rgb(0.06, 0.27, 0.29);
-    pub const RIM_SEL: Color32 = rgb(0.07, 0.55, 0.58);
-    pub const CORE_SEL: Color32 = rgb(0.06, 0.20, 0.22);
-    pub const BORDER: Color32 = rgb(0.10, 0.35, 0.38);
-    pub const HUB: Color32 = rgb(0.21, 0.24, 0.27);
-    pub const BADGE: Color32 = rgb(0.22, 0.24, 0.27);
+    /// The disc (idle slices and hub), translucent over the scene behind it.
+    pub const RIM: Color32 = Color32::from_rgba_premultiplied(12, 10, 15, 205);
+    pub const CORE: Color32 = RIM;
+    /// The selected slice: darker near the hub, brighter at the rim.
+    pub const CORE_SEL: Color32 = Color32::from_rgb(34, 106, 83);
+    pub const RIM_SEL: Color32 = Color32::from_rgb(18, 160, 114);
+    /// Slice dividers and the hub ring: slightly darker than the disc.
+    pub const BORDER: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 110);
+    /// The disc's faint outer edge.
+    pub const EDGE: Color32 = Color32::from_rgba_premultiplied(22, 22, 24, 22);
+    pub const HUB: Color32 = Color32::from_rgba_premultiplied(18, 15, 21, 215);
+    /// The hub cursor's rings.
+    pub const CURSOR: Color32 = Color32::from_rgb(29, 128, 94);
+    /// Type badges behind the small glyphs.
+    pub const BADGE: Color32 = Color32::from_rgba_premultiplied(48, 48, 52, 230);
 }
 
 fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgba_unmultiplied(
+    // Color32 stores premultiplied alpha, which interpolates linearly.
+    Color32::from_rgba_premultiplied(
         m(a.r(), b.r()),
         m(a.g(), b.g()),
         m(a.b(), b.b()),
@@ -288,7 +293,7 @@ fn default_icon(painter: &egui::Painter, c: Pos2, s: f32) {
 
 /// VRChat's "running" mark on an active toggle or button: two arrows circling the icon.
 fn running(painter: &egui::Painter, c: Pos2, r: f32, t: f32) {
-    let st = Stroke::new((r * 0.06).max(1.5), Color32::from_white_alpha(230));
+    let st = Stroke::new((r * 0.12).max(2.0), Color32::from_white_alpha(215));
     for k in 0..2 {
         let a0 = t + k as f32 * std::f32::consts::PI;
         let a1 = a0 + 2.2;
@@ -298,11 +303,11 @@ fn running(painter: &egui::Painter, c: Pos2, r: f32, t: f32) {
         let out = dir(a1);
         painter.add(Shape::convex_polygon(
             vec![
-                tip + fwd * r * 0.28,
-                tip - out * r * 0.2,
-                tip + out * r * 0.2,
+                tip + fwd * r * 0.32,
+                tip - out * r * 0.24,
+                tip + out * r * 0.24,
             ],
-            Color32::WHITE,
+            Color32::from_white_alpha(215),
             Stroke::NONE,
         ));
     }
@@ -423,8 +428,8 @@ pub fn preview(
                 (vrc::CORE_SEL, vrc::RIM_SEL)
             } else if hovered {
                 (
-                    lerp(vrc::CORE, vrc::CORE_SEL, 0.5),
-                    lerp(vrc::RIM, vrc::RIM_SEL, 0.5),
+                    Color32::from_rgba_premultiplied(17, 53, 41, 220),
+                    Color32::from_rgba_premultiplied(9, 80, 57, 220),
                 )
             } else {
                 (vrc::CORE, vrc::RIM)
@@ -441,13 +446,13 @@ pub fn preview(
             let a = k as f32 * step - step / 2.0;
             painter.line_segment(
                 [c + dir(a) * r_hub, c + dir(a) * r_out],
-                Stroke::new(2.0, vrc::BORDER),
+                Stroke::new(1.5, vrc::BORDER),
             );
         }
-        painter.circle_stroke(c, r_out, Stroke::new(2.0, vrc::BORDER));
+        painter.circle_stroke(c, r_out, Stroke::new(1.5, vrc::EDGE));
 
         let isz = size * 0.14;
-        let font = FontId::proportional((size * 0.036).clamp(11.0, 15.0));
+        let font = FontId::new((size * 0.036).clamp(11.0, 15.0), semibold());
         let label = |k: usize, name: &str| {
             let at = c + dir(k as f32 * step) * (r_out * 2.0 / 3.0 + r_hub * 0.1);
             let galley = painter.layout(
@@ -456,8 +461,15 @@ pub fn preview(
                 Color32::WHITE,
                 (r_out * step * 0.8).clamp(70.0, 150.0),
             );
+            let shadow = painter.layout(
+                name.to_string(),
+                font.clone(),
+                Color32::from_black_alpha(170),
+                (r_out * step * 0.8).clamp(70.0, 150.0),
+            );
             let icon_c = at - vec2(0.0, galley.size().y / 2.0 + 2.0);
             let text_top = pos2(at.x - galley.size().x / 2.0, icon_c.y + isz / 2.0 + 2.0);
+            painter.galley(text_top + vec2(1.0, 1.5), shadow, Color32::BLACK);
             (icon_c, text_top, galley)
         };
         let (ic, tt, g) = label(0, "Back");
@@ -482,20 +494,22 @@ pub fn preview(
                 None => default_icon(&painter, ic, isz),
             }
             if active(ctl, params) {
-                running(&painter, ic, isz * 0.5, now as f32 * 2.4);
+                running(&painter, ic, isz * 0.62, now as f32 * 2.4);
                 animate = true;
             }
             if ctl.ty == ControlType::RadialPuppet
                 && let Some(v) = ctl.sub_parameters.first().and_then(|s| params.get(s))
             {
-                let r = isz * 0.62;
-                painter.circle_stroke(ic, r, Stroke::new(3.0, vrc::HUB));
-                if v > 0.0 {
-                    painter.add(Shape::line(
-                        arc(ic, r, 0.0, v.clamp(0.0, 1.0) * tau),
-                        Stroke::new(3.0, vrc::RIM_SEL),
-                    ));
-                }
+                // VRChat writes the value on a dark box over the icon.
+                let text = format!("{:.0}%", v.clamp(0.0, 1.0) * 100.0);
+                let g = painter.layout_no_wrap(
+                    text,
+                    FontId::new(isz * 0.3, semibold()),
+                    Color32::WHITE,
+                );
+                let r = egui::Rect::from_center_size(ic, g.size() + vec2(8.0, 2.0));
+                painter.rect_filled(r, 3.0, Color32::from_black_alpha(150));
+                painter.galley(r.min + vec2(4.0, 1.0), g, Color32::WHITE);
             }
             if ctl.ty != ControlType::Button {
                 let bc = ic + vec2(isz * 0.45, isz * 0.38);
@@ -622,25 +636,19 @@ fn parent_param(tree: &MenuTree, path: &[usize]) -> Option<(String, f32)> {
         .map(|c| (c.parameter.clone(), c.value))
 }
 
-/// The centre hub, where VRChat shows its cursor.
+/// The centre hub with VRChat's cursor: green concentric rings.
 fn hub(painter: &egui::Painter, c: Pos2, r: f32, hovered: bool) {
+    painter.circle(c, r, vrc::HUB, Stroke::new(2.0, vrc::BORDER));
+    let ring = if hovered { vrc::RIM_SEL } else { vrc::CURSOR };
+    let w = (r * 0.07).max(1.5);
     painter.circle(
         c,
-        r,
-        if hovered {
-            lerp(vrc::HUB, vrc::RIM_SEL, 0.25)
-        } else {
-            vrc::HUB
-        },
-        Stroke::new(2.0, vrc::BORDER),
+        r * 0.5,
+        Color32::from_rgba_premultiplied(6, 22, 17, 200),
+        Stroke::new(w, ring),
     );
-    painter.circle(
-        c,
-        r * 0.42,
-        lerp(vrc::HUB, vrc::RIM, 0.5),
-        Stroke::new(1.5, vrc::BORDER),
-    );
-    painter.circle_stroke(c, r * 0.18, Stroke::new(1.5, vrc::BORDER));
+    painter.circle_stroke(c, r * 0.33, Stroke::new(w, ring));
+    painter.circle_stroke(c, r * 0.16, Stroke::new(w, ring));
 }
 
 /// An open puppet: radial (one value around the ring) or two/four-axis (a joystick).
