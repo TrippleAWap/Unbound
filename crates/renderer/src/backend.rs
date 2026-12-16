@@ -7,6 +7,8 @@
 //!   1 GB/s at a 384 MB footprint), so this is the default on Windows.
 //! - [`BackendKind::Dx12`]: wgpu's Direct3D 12 backend with DXBC passthrough (registers
 //!   renumbered by `shader_compiler::patch`). The editor's UI runs on wgpu either way.
+//! - [`BackendKind::Vulkan`]: wgpu's Vulkan backend; the DXBC is translated to SPIR-V by
+//!   vkd3d-shader ([`crate::vkd3d`]), the same translator Wine/Proton run games through.
 
 use std::sync::Arc;
 
@@ -24,18 +26,26 @@ pub enum BackendKind {
     Dx11,
     /// Direct3D 12 through wgpu.
     Dx12,
+    /// Vulkan through wgpu.
+    Vulkan,
 }
 
 impl BackendKind {
     /// Every choice, for settings.
-    pub const ALL: [BackendKind; 3] = [BackendKind::Auto, BackendKind::Dx11, BackendKind::Dx12];
+    pub const ALL: [BackendKind; 4] = [
+        BackendKind::Auto,
+        BackendKind::Dx11,
+        BackendKind::Dx12,
+        BackendKind::Vulkan,
+    ];
 
-    /// Short name (`auto`, `dx11`, `dx12`), as settings and command lines spell it.
+    /// Short name (`auto`, `dx11`, `dx12`, `vulkan`), as settings and command lines spell it.
     pub fn name(self) -> &'static str {
         match self {
             BackendKind::Auto => "auto",
             BackendKind::Dx11 => "dx11",
             BackendKind::Dx12 => "dx12",
+            BackendKind::Vulkan => "vulkan",
         }
     }
 
@@ -45,6 +55,7 @@ impl BackendKind {
             BackendKind::Auto => "Automatic",
             BackendKind::Dx11 => "Direct3D 11",
             BackendKind::Dx12 => "Direct3D 12",
+            BackendKind::Vulkan => "Vulkan",
         }
     }
 
@@ -70,6 +81,7 @@ impl BackendKind {
             BackendKind::Auto => &[BackendKind::Dx11, BackendKind::Dx12],
             BackendKind::Dx11 => &[BackendKind::Dx11],
             BackendKind::Dx12 => &[BackendKind::Dx12],
+            BackendKind::Vulkan => &[BackendKind::Vulkan],
         }
     }
 }
@@ -81,6 +93,8 @@ pub enum Device {
     Dx12(Arc<Gpu>),
     /// Direct3D 11.
     Dx11(Arc<D3d11>),
+    /// wgpu on Vulkan (a device of its own: the editor's wgpu device is D3D12).
+    Vulkan(Arc<Gpu>),
 }
 
 impl Device {
@@ -95,6 +109,8 @@ impl Device {
                     Some(g) => Ok(Device::Dx12(g.clone())),
                     None => Gpu::new().map(|g| Device::Dx12(Arc::new(g))),
                 },
+                BackendKind::Vulkan => crate::vkd3d::get()
+                    .and_then(|_| Gpu::vulkan().map(|g| Device::Vulkan(Arc::new(g)))),
                 BackendKind::Auto => unreachable!("not concrete"),
             };
             match opened {
@@ -110,6 +126,7 @@ impl Device {
         match self {
             Device::Dx12(_) => BackendKind::Dx12,
             Device::Dx11(_) => BackendKind::Dx11,
+            Device::Vulkan(_) => BackendKind::Vulkan,
         }
     }
 
@@ -118,6 +135,7 @@ impl Device {
         match self {
             Device::Dx12(g) => &g.adapter,
             Device::Dx11(d) => &d.adapter,
+            Device::Vulkan(g) => &g.adapter,
         }
     }
 }

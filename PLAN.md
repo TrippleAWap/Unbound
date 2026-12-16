@@ -178,7 +178,12 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   selects one for examples and tests, the editor has a Settings row. D3D11 output is
   byte-identical to D3D12 with and without shadows (draft view: 98 bytes differ, HLSL vs
   WGSL). On the dev GTX 1650 at 1100x660 a shadowed frame takes 6.4 ms GPU wait on D3D11
-  vs 217 ms on D3D12; scene build 2.3 s vs 3.5 s. Vulkan next (vkd3d-shader DXBC → SPIR-V).
+  vs 217 ms on D3D12; scene build 2.3 s vs 3.5 s. Vulkan (2026-12-16): wgpu's Vulkan backend
+  with the DXBC translated to SPIR-V by vkd3d-shader 1.19 (built from Wine's release source
+  by `tools/vkd3d/build.sh`, loaded at runtime; stages linked by semantic with its varying
+  map). Same frames as D3D11 within driver differences (mean 0.1/255, under 1.5% of pixels
+  off by more than 2/255, at texture detail and edges); shadowed frame 8.3 ms CPU + 6 ms GPU
+  wait; the first scene build pays the driver's pipeline compile (27 s, then 2.4 s cached).
 
 ### Phase 5: Avatar
 - Humanoid `Avatar` (AvatarConstant), validated vs ≥ 10 rigs.

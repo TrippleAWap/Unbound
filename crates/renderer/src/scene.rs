@@ -426,7 +426,9 @@ impl Scene {
     ) -> Result<Scene, String> {
         let mut warnings = Vec::new();
         let mut backend = match device {
-            Device::Dx12(gpu) => Backend::Dx12(Box::new(dx12::Dx12::new(gpu.clone(), opts.camera))),
+            Device::Dx12(gpu) | Device::Vulkan(gpu) => {
+                Backend::Dx12(Box::new(dx12::Dx12::new(gpu.clone(), opts.camera)))
+            }
             Device::Dx11(d) => Backend::Dx11(Box::new(dx11::Dx11::new(d.clone(), opts.camera)?)),
         };
         let error_src = Arc::new(ShaderSource::parse(
@@ -968,6 +970,7 @@ impl Scene {
     /// The backend drawing this scene.
     pub fn backend(&self) -> crate::backend::BackendKind {
         match &self.backend {
+            Backend::Dx12(b) if b.vulkan() => crate::backend::BackendKind::Vulkan,
             Backend::Dx12(_) => crate::backend::BackendKind::Dx12,
             Backend::Dx11(_) => crate::backend::BackendKind::Dx11,
         }

@@ -241,6 +241,8 @@ pub struct Gpu {
     pub adapter: String,
     /// The adapter itself (a window surface asks it for its formats).
     pub wgpu_adapter: wgpu::Adapter,
+    /// On wgpu's Vulkan backend (else D3D12).
+    pub vulkan: bool,
 }
 
 impl Gpu {
@@ -254,7 +256,17 @@ impl Gpu {
         Self::with_instance(&instance, None)
     }
 
-    /// As [`Gpu::new`], on a caller's D3D12 instance, picking an adapter that can present to
+    /// As [`Gpu::new`], on wgpu's Vulkan backend (shaders then go in as SPIR-V that
+    /// vkd3d-shader translates from the DXBC, see [`crate::vkd3d`]).
+    pub fn vulkan() -> Result<Self, String> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        Self::with_instance(&instance, None)
+    }
+
+    /// As [`Gpu::new`], on a caller's instance (D3D12 or Vulkan), picking an adapter that can present to
     /// `surface` (a window that shares this device, such as the editor's).
     pub fn with_instance(
         instance: &wgpu::Instance,
@@ -262,12 +274,13 @@ impl Gpu {
     ) -> Result<Self, String> {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             compatible_surface: surface,
+            power_preference: wgpu::PowerPreference::HighPerformance,
             ..Default::default()
         }))
-        .map_err(|e| format!("no D3D12 adapter: {e}"))?;
+        .map_err(|e| format!("no adapter: {e}"))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("renderer"),
-            // BC formats: Unity's compressed texel data (every D3D12 adapter has them).
+            // BC formats: Unity's compressed texel data (every desktop adapter has them).
             // Adapter format features: MSAA sample counts beyond WebGPU's 1 and 4 (Unity's
             // quality levels use 2 and 8). Timestamps: GPU pass timings (`crate::profile`).
             required_features: wgpu::Features::PASSTHROUGH_SHADERS
@@ -279,13 +292,14 @@ impl Gpu {
             required_limits: adapter.limits(),
             ..Default::default()
         }))
-        .map_err(|e| format!("D3D12 device: {e}"))?;
+        .map_err(|e| format!("device: {e}"))?;
         let samplers = SamplerPalette::new(&device);
         Ok(Gpu {
             device,
             queue,
             samplers,
             adapter: adapter.get_info().name,
+            vulkan: adapter.get_info().backend == wgpu::Backend::Vulkan,
             wgpu_adapter: adapter,
         })
     }

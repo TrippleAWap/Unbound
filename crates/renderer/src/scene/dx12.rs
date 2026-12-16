@@ -20,6 +20,7 @@ use super::{
 use crate::assets::TextureData;
 use crate::gpu::Gpu;
 use crate::profile::GpuProfile;
+use crate::vkd3d;
 
 mod draft;
 
@@ -50,6 +51,9 @@ struct PassGpu {
     textures: Vec<wgpu::TextureView>,
     /// Shader names of `textures` (screen textures are rebound when the targets change).
     texture_names: Vec<String>,
+    /// Sampler palette slots bound after the textures: on D3D12 one placeholder (shaders
+    /// index the sampler heap themselves), on Vulkan each sampler state the pass uses.
+    samplers: Vec<u32>,
     stencil_ref: u32,
 }
 
@@ -98,6 +102,8 @@ struct CollectorGpu {
 
 pub(crate) struct Dx12 {
     gpu: Arc<Gpu>,
+    /// On wgpu's Vulkan backend: shaders go in as SPIR-V from vkd3d-shader.
+    vulkan: bool,
     camera: CameraTarget,
     textures: HashMap<String, GpuTexture>,
     light: [Option<GpuTexture>; 2],
@@ -126,8 +132,14 @@ pub(crate) struct Dx12 {
 }
 
 impl Dx12 {
+    /// On wgpu's Vulkan backend (else D3D12).
+    pub fn vulkan(&self) -> bool {
+        self.vulkan
+    }
+
     pub fn new(gpu: Arc<Gpu>, camera: CameraTarget) -> Self {
         Dx12 {
+            vulkan: gpu.vulkan,
             gpu,
             camera,
             textures: HashMap::new(),
@@ -245,51 +257,120 @@ impl Dx12 {
             SamplerUse::Comparison => 2048 + gpu.samplers.comparison_slot,
             SamplerUse::State(k) => gpu.samplers.slot(*k),
         };
-        let patch_stage = |si: usize, rename: bool| -> Result<Vec<u8>, String> {
-            let s = &l.stages[si];
-            let remap = |k: Register, r: u32| -> Result<u32, String> {
-                let found = match k {
-                    Register::ConstantBuffer => s
-                        .cbuffers
-                        .iter()
-                        .find(|(reg, _)| *reg == r)
-                        .map(|(_, i)| *i),
-                    Register::Texture => s
-                        .textures
-                        .iter()
-                        .find(|(reg, _)| *reg == r)
-                        .map(|(_, i)| *i),
-                    Register::Sampler => s
-                        .samplers
-                        .iter()
-                        .find(|(reg, _)| *reg == r)
-                        .map(|(_, u)| sampler_slot(u)),
-                    Register::Uav => return Err("UAVs are not supported".into()),
-                };
-                found.ok_or_else(|| format!("register {k:?} {r} has no binding"))
-            };
-            Ok(patch::patch(&l.dxbc[si], rename, &remap)?.dxbc)
-        };
-        let vs = patch_stage(0, true)?;
-        let ps = patch_stage(1, false)?;
-        let module = |label: &str, dxbc: Vec<u8>| unsafe {
-            gpu.device
-                .create_shader_module_passthrough(wgpu::ShaderModuleDescriptorPassthrough {
-                    label: Some(label),
-                    entry_points: vec![wgpu::PassthroughShaderEntryPoint {
-                        name: "main".into(),
-                        workgroup_size: (0, 0, 0),
-                    }]
-                    .into(),
-                    dxil: Some(dxbc.into()),
-                    ..Default::default()
-                })
-        };
-        let vs_mod = module("vs", vs);
-        let ps_mod = module("ps", ps);
-
-        // Bind group layout: b0.., t0.., placeholder sampler.
         let ncb = l.cbuffers.len();
+        let ntex = l.textures.len();
+        // Vulkan: every sampler state used, by palette slot, bound after the textures.
+        let mut samplers: Vec<u32> = Vec::new();
+        if self.vulkan {
+            for st in &l.stages {
+                for (_, u) in &st.samplers {
+                    let slot = match u {
+                        SamplerUse::Comparison => gpu.samplers.comparison_slot,
+                        SamplerUse::State(k) => gpu.samplers.slot(*k),
+                    };
+                    if !samplers.contains(&slot) {
+                        samplers.push(slot);
+                    }
+                }
+            }
+        } else {
+            samplers.push(0);
+        }
+        let (vs_mod, ps_mod) = if self.vulkan {
+            let vk = crate::vkd3d::get()?;
+            let bindings: Vec<Vec<vkd3d::Binding>> = l
+                .stages
+                .iter()
+                .map(|st| {
+                    let cbs = st.cbuffers.iter().map(|&(r, i)| vkd3d::Binding {
+                        kind: vkd3d::Descriptor::ConstantBuffer,
+                        register: r,
+                        binding: i,
+                    });
+                    let texs = st.textures.iter().map(|&(r, i)| vkd3d::Binding {
+                        kind: vkd3d::Descriptor::Texture,
+                        register: r,
+                        binding: ncb as u32 + i,
+                    });
+                    let smps = st.samplers.iter().map(|(r, u)| {
+                        let slot = match u {
+                            SamplerUse::Comparison => gpu.samplers.comparison_slot,
+                            SamplerUse::State(k) => gpu.samplers.slot(*k),
+                        };
+                        let m = samplers.iter().position(|s| *s == slot).expect("listed");
+                        vkd3d::Binding {
+                            kind: vkd3d::Descriptor::Sampler,
+                            register: *r,
+                            binding: (ncb + ntex + m) as u32,
+                        }
+                    });
+                    cbs.chain(texs).chain(smps).collect()
+                })
+                .collect();
+            let [vs, ps] = vk.translate(&l.dxbc[0], &l.dxbc[1], [&bindings[0], &bindings[1]])?;
+            let module = |label: &str, spirv: Vec<u32>| unsafe {
+                gpu.device.create_shader_module_passthrough(
+                    wgpu::ShaderModuleDescriptorPassthrough {
+                        label: Some(label),
+                        entry_points: vec![wgpu::PassthroughShaderEntryPoint {
+                            name: "main".into(),
+                            workgroup_size: (0, 0, 0),
+                        }]
+                        .into(),
+                        spirv: Some(spirv.into()),
+                        ..Default::default()
+                    },
+                )
+            };
+            (module("vs", vs), module("ps", ps))
+        } else {
+            let patch_stage = |si: usize, rename: bool| -> Result<Vec<u8>, String> {
+                let s = &l.stages[si];
+                let remap = |k: Register, r: u32| -> Result<u32, String> {
+                    let found = match k {
+                        Register::ConstantBuffer => s
+                            .cbuffers
+                            .iter()
+                            .find(|(reg, _)| *reg == r)
+                            .map(|(_, i)| *i),
+                        Register::Texture => s
+                            .textures
+                            .iter()
+                            .find(|(reg, _)| *reg == r)
+                            .map(|(_, i)| *i),
+                        Register::Sampler => s
+                            .samplers
+                            .iter()
+                            .find(|(reg, _)| *reg == r)
+                            .map(|(_, u)| sampler_slot(u)),
+                        Register::Uav => return Err("UAVs are not supported".into()),
+                    };
+                    found.ok_or_else(|| format!("register {k:?} {r} has no binding"))
+                };
+                Ok(patch::patch(&l.dxbc[si], rename, &remap)?.dxbc)
+            };
+            let vs = patch_stage(0, true)?;
+            let ps = patch_stage(1, false)?;
+            let module = |label: &str, dxbc: Vec<u8>| unsafe {
+                gpu.device.create_shader_module_passthrough(
+                    wgpu::ShaderModuleDescriptorPassthrough {
+                        label: Some(label),
+                        entry_points: vec![wgpu::PassthroughShaderEntryPoint {
+                            name: "main".into(),
+                            workgroup_size: (0, 0, 0),
+                        }]
+                        .into(),
+                        dxil: Some(dxbc.into()),
+                        ..Default::default()
+                    },
+                )
+            };
+            let vs_mod = module("vs", vs);
+            let ps_mod = module("ps", ps);
+            (vs_mod, ps_mod)
+        };
+
+        // Bind group layout: b0.., t0.., samplers.
         let mut entries = Vec::new();
         for i in 0..ncb {
             entries.push(wgpu::BindGroupLayoutEntry {
@@ -319,12 +400,20 @@ impl Dx12 {
                 count: None,
             });
         }
-        entries.push(wgpu::BindGroupLayoutEntry {
-            binding: (ncb + l.textures.len()) as u32,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-            count: None,
-        });
+        for (m, &slot) in samplers.iter().enumerate() {
+            entries.push(wgpu::BindGroupLayoutEntry {
+                binding: (ncb + ntex + m) as u32,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Sampler(
+                    if self.vulkan && slot == gpu.samplers.comparison_slot {
+                        wgpu::SamplerBindingType::Comparison
+                    } else {
+                        wgpu::SamplerBindingType::Filtering
+                    },
+                ),
+                count: None,
+            });
+        }
         let bgl = gpu
             .device
             .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -463,6 +552,7 @@ impl Dx12 {
             bgl,
             textures,
             texture_names: l.texture_names().map(str::to_string).collect(),
+            samplers,
             stencil_ref: st.stencil_ref,
         });
         Ok(self.passes.len() - 1)
@@ -829,10 +919,7 @@ impl Dx12 {
                 resource: wgpu::BindingResource::TextureView(v),
             });
         }
-        entries.push(wgpu::BindGroupEntry {
-            binding: (buffers.len() + p.textures.len()) as u32,
-            resource: wgpu::BindingResource::Sampler(&gpu.samplers.samplers[0]),
-        });
+        push_samplers(&gpu, p, buffers.len(), &mut entries);
         let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("shadow collector"),
             layout: &p.bgl,
@@ -1135,7 +1222,7 @@ fn uniform_buffers(gpu: &Gpu, cbuffers: &[ConstantBuffer]) -> Vec<wgpu::Buffer> 
 }
 
 /// A draw's bind group: its constant buffers, its textures (screen textures from `targets`
-/// when they exist) and the placeholder sampler.
+/// when they exist) and its samplers.
 fn bind_group(
     gpu: &Gpu,
     p: &PassGpu,
@@ -1161,15 +1248,27 @@ fn bind_group(
             resource: wgpu::BindingResource::TextureView(v),
         });
     }
-    entries.push(wgpu::BindGroupEntry {
-        binding: (buffers.len() + p.textures.len()) as u32,
-        resource: wgpu::BindingResource::Sampler(&gpu.samplers.samplers[0]),
-    });
+    push_samplers(gpu, p, buffers.len(), &mut entries);
     gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &p.bgl,
         entries: &entries,
     })
+}
+
+/// Adds a pass's sampler entries (after its `ncb` constant buffers and its textures).
+fn push_samplers<'a>(
+    gpu: &'a Gpu,
+    p: &PassGpu,
+    ncb: usize,
+    entries: &mut Vec<wgpu::BindGroupEntry<'a>>,
+) {
+    for (m, &slot) in p.samplers.iter().enumerate() {
+        entries.push(wgpu::BindGroupEntry {
+            binding: (ncb + p.textures.len() + m) as u32,
+            resource: wgpu::BindingResource::Sampler(&gpu.samplers.samplers[slot as usize]),
+        });
+    }
 }
 
 /// Copies a depth texture into a `Depth32Float` one (which shaders can sample).

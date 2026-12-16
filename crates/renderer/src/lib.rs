@@ -1,6 +1,7 @@
 //! Preview renderer: draws avatars with their real shaders, compiled to DXBC exactly as the
-//! bundle ships them, on wgpu's D3D12 backend (shader passthrough). See PLAN.md Phase 4 and
-//! `shader_compiler::patch` for how DXBC is adapted to wgpu's binding model.
+//! bundle ships them, on a selectable backend (`backend`): native D3D11, wgpu's D3D12
+//! (shader passthrough; `shader_compiler::patch` adapts DXBC to wgpu's binding model) or
+//! wgpu's Vulkan (DXBC translated to SPIR-V by vkd3d-shader, `vkd3d`). See PLAN.md Phase 4.
 
 #[cfg(windows)]
 pub mod shaders;
@@ -21,6 +22,8 @@ pub mod profile;
 pub mod scene;
 #[cfg(windows)]
 pub mod uniforms;
+#[cfg(windows)]
+pub mod vkd3d;
 
 #[cfg(windows)]
 pub mod animate;

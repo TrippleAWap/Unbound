@@ -282,7 +282,11 @@ impl Editor {
     /// The device the 3D preview draws with, opened for the backend setting on first use (and
     /// again after the setting changes).
     fn preview_device(&mut self) -> Result<renderer::backend::Device, String> {
-        let want = self.settings.backend;
+        // `UNBOUND_BACKEND` overrides the setting (as for the renderer's examples).
+        let want = match std::env::var_os("UNBOUND_BACKEND") {
+            Some(_) => renderer::backend::BackendKind::from_env(),
+            None => self.settings.backend,
+        };
         if let Some((kind, d)) = &self.device
             && *kind == want
         {
