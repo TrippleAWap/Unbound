@@ -608,6 +608,14 @@ impl Editor {
                     self.settings.backend = backend;
                     self.settings.save();
                 }
+                let mut simplify = self.settings.simplify_moving;
+                setting(ui, &p, "Simplify while moving", "Draws textures only, without the avatar's shaders and shadows, while you orbit, pan or zoom. Smoother on slow GPUs; the full render returns when the camera stops.", |ui| {
+                    switch(ui, &p, &mut simplify);
+                });
+                if simplify != self.settings.simplify_moving {
+                    self.settings.simplify_moving = simplify;
+                    self.settings.save();
+                }
             });
         if light != self.settings.light {
             let ctx = ui.ctx().clone();

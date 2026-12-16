@@ -20,6 +20,8 @@ pub struct Settings {
     pub light: bool,
     /// The 3D preview's graphics backend.
     pub backend: renderer::backend::BackendKind,
+    /// Draw a simplified preview while the camera moves.
+    pub simplify_moving: bool,
 }
 
 fn file() -> Option<PathBuf> {
@@ -57,6 +59,10 @@ impl Settings {
                 .and_then(Value::as_str)
                 .and_then(renderer::backend::BackendKind::parse)
                 .unwrap_or_default(),
+            simplify_moving: v
+                .get("simplify_moving")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         }
     }
 
@@ -69,6 +75,7 @@ impl Settings {
             "cache_dir": s(&self.cache_dir),
             "light": self.light,
             "backend": self.backend.name(),
+            "simplify_moving": self.simplify_moving,
         });
         if let Some(dir) = f.parent() {
             let _ = std::fs::create_dir_all(dir);

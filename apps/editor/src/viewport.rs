@@ -83,6 +83,8 @@ impl Orbit {
 pub struct Viewport {
     pub orbit: Option<Orbit>,
     pub lighting: Lighting,
+    /// While the camera moves, show a cheap draft frame instead of the full render.
+    pub simplify_moving: bool,
     texture: Option<(TextureId, (u32, u32))>,
     dirty: bool,
     /// What the shown image was rendered with: camera, size, and whether it was a quick
@@ -113,6 +115,7 @@ impl Default for Viewport {
                 shadows: Some(Shadows::default()),
                 ..Lighting::default()
             },
+            simplify_moving: false,
             texture: None,
             dirty: true,
             shown: None,
@@ -184,11 +187,13 @@ impl Viewport {
             self.last_input = Some(now);
         }
 
-        // While the camera moves: a draft (one cheap textured pass per material slot instead of
-        // the avatar's shaders and shadows). The real frame follows once it settles.
-        let quick = self
-            .last_input
-            .is_some_and(|t| now.duration_since(t) < SETTLE);
+        // While the camera moves (if enabled): a draft (one cheap textured pass per material
+        // slot instead of the avatar's shaders and shadows). The real frame follows once it
+        // settles.
+        let quick = self.simplify_moving
+            && self
+                .last_input
+                .is_some_and(|t| now.duration_since(t) < SETTLE);
         let ppp = ui.ctx().pixels_per_point();
         let size = (
             (rect.width() * ppp).round().max(1.0) as u32,

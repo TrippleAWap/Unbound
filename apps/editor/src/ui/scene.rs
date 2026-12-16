@@ -31,6 +31,7 @@ impl Editor {
             .frame(Frame::new().fill(p.viewport))
             .show(ui, |ui| {
                 let rect = ui.max_rect();
+                self.viewport.simplify_moving = self.settings.simplify_moving;
                 self.viewport.show(ui, rect, painter, &gpu, &mut pr.scene, p.viewport);
                 // Overlay: view options on the left, facts on the right.
                 let mut x = rect.left() + 12.0;
