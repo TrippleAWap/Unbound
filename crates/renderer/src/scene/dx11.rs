@@ -104,12 +104,30 @@ struct Texture {
     srv: ID3D11ShaderResourceView,
 }
 
-/// One stage's bindings, by register.
+/// One stage's bindings as tables from register 0 (gaps `None`), so each kind binds with
+/// one call.
 #[derive(Default)]
 struct StageBind {
-    cbuffers: Vec<(u32, usize)>,
-    textures: Vec<(u32, usize)>,
-    samplers: Vec<(u32, ID3D11SamplerState)>,
+    /// Constant buffer index per register.
+    cbuffers: Vec<Option<usize>>,
+    /// Texture slot per register.
+    slots: Vec<Option<usize>>,
+    /// The slots' views when no screen texture of their name is bound.
+    textures: Vec<Option<ID3D11ShaderResourceView>>,
+    samplers: Vec<Option<ID3D11SamplerState>>,
+}
+
+/// `items` placed at their registers, gaps `None`.
+fn table<T: Clone>(items: impl IntoIterator<Item = (u32, T)>) -> Vec<Option<T>> {
+    let mut out: Vec<Option<T>> = Vec::new();
+    for (r, x) in items {
+        let r = r as usize;
+        if out.len() <= r {
+            out.resize(r + 1, None);
+        }
+        out[r] = Some(x);
+    }
+    out
 }
 
 struct PassDx {
@@ -121,22 +139,23 @@ struct PassDx {
     raster: ID3D11RasterizerState,
     stencil_ref: u32,
     stages: [StageBind; 2],
-    /// Per texture slot: the view bound when no screen texture of that name is.
+    /// Per texture slot: the pass's own view.
     textures: Vec<ID3D11ShaderResourceView>,
     texture_names: Vec<String>,
 }
 
 struct MeshDx {
     dynamic: ID3D11Buffer,
-    channels: [Option<ID3D11Buffer>; CHANNELS],
+    /// Vertex buffers by slot: the skinned stream, then each channel (or its default).
+    vbs: [Option<ID3D11Buffer>; 1 + CHANNELS],
     indices: ID3D11Buffer,
 }
 
 struct DrawDx {
     pass: usize,
     buffers: Vec<ID3D11Buffer>,
-    /// What was last uploaded into each of `buffers`.
-    written: Vec<Vec<u8>>,
+    /// `buffers` per stage, by register.
+    tables: [Vec<Option<ID3D11Buffer>>; 2],
 }
 
 /// A 2D texture with the views it is used through.
@@ -343,16 +362,18 @@ impl Dx11 {
             (m.vertex_count as u64 * DYN_STRIDE).max(4) as u32,
             D3D11_BIND_VERTEX_BUFFER,
         )?;
-        let mut channels: [Option<ID3D11Buffer>; CHANNELS] = Default::default();
+        let mut vbs: [Option<ID3D11Buffer>; 1 + CHANNELS] = Default::default();
+        vbs[0] = Some(dynamic.clone());
         for (c, b) in m.channels.iter().enumerate() {
-            if let Some(b) = b {
-                channels[c] = Some(immutable_buffer(d, b, D3D11_BIND_VERTEX_BUFFER)?);
-            }
+            vbs[1 + c] = Some(match b {
+                Some(b) => immutable_buffer(d, b, D3D11_BIND_VERTEX_BUFFER)?,
+                None => self.channel_defaults[usize::from(c > 0)].clone(),
+            });
         }
         let indices = immutable_buffer(d, &m.indices, D3D11_BIND_INDEX_BUFFER)?;
         self.meshes.push(MeshDx {
             dynamic,
-            channels,
+            vbs,
             indices,
         });
         Ok(())
@@ -583,23 +604,31 @@ impl Dx11 {
             MultisampleEnable: FALSE,
             AntialiasedLineEnable: FALSE,
         };
+        let textures: Vec<ID3D11ShaderResourceView> = l
+            .textures
+            .iter()
+            .map(|t| self.view_of(&t.source, t.dim))
+            .collect::<Result<_, _>>()?;
         let mut stages: [StageBind; 2] = Default::default();
         for (si, s) in l.stages.iter().enumerate() {
-            stages[si].cbuffers = s.cbuffers.iter().map(|&(r, i)| (r, i as usize)).collect();
-            stages[si].textures = s.textures.iter().map(|&(r, i)| (r, i as usize)).collect();
+            let st = &mut stages[si];
+            st.cbuffers = table(s.cbuffers.iter().map(|&(r, i)| (r, i as usize)));
+            st.slots = table(s.textures.iter().map(|&(r, i)| (r, i as usize)));
+            st.textures = table(
+                s.textures
+                    .iter()
+                    .map(|&(r, i)| (r, textures[i as usize].clone())),
+            );
+            let mut samplers = Vec::new();
             for (r, u) in &s.samplers {
                 let state = match u {
                     SamplerUse::Comparison => self.comparison.clone(),
                     SamplerUse::State(k) => self.sampler(*k)?,
                 };
-                stages[si].samplers.push((*r, state));
+                samplers.push((*r, state));
             }
+            st.samplers = table(samplers);
         }
-        let textures = l
-            .textures
-            .iter()
-            .map(|t| self.view_of(&t.source, t.dim))
-            .collect::<Result<_, _>>()?;
         self.passes.push(PassDx {
             vs: vs.ok_or("no vertex shader")?,
             ps: ps.ok_or("no pixel shader")?,
@@ -624,15 +653,25 @@ impl Dx11 {
             .map(|cb| buffer(&self.dev.device, cb_size(cb), D3D11_BIND_CONSTANT_BUFFER))
             .collect::<Result<Vec<_>, _>>()
             .expect("constant buffer");
+        let p = &self.passes[pass.id];
+        let tables = std::array::from_fn(|si| {
+            p.stages[si]
+                .cbuffers
+                .iter()
+                .map(|k| k.map(|k| buffers[k].clone()))
+                .collect()
+        });
         self.draws[list].push(DrawDx {
             pass: pass.id,
-            written: vec![Vec::new(); buffers.len()],
             buffers,
+            tables,
         });
     }
 
     /// Binds draw `i` of `list` (its pass, constant buffers, textures, samplers, vertex and
-    /// index buffers) and draws it.
+    /// index buffers) and draws it. `bound` is the pass bound by the previous draw (`None`
+    /// after anything else changed the pipeline); its shaders, states, textures and samplers
+    /// are not bound again.
     fn record(
         &self,
         ctx: &ID3D11DeviceContext,
@@ -640,6 +679,7 @@ impl Dx11 {
         list: usize,
         i: usize,
         camera_depth: bool,
+        bound: &mut Option<usize>,
     ) {
         let d = &core.draws[list][i];
         let g = &self.draws[list][i];
@@ -655,35 +695,29 @@ impl Dx11 {
         };
         // SAFETY: every object belongs to this device; slices outlive the calls.
         unsafe {
-            self.bind_pass(ctx, p, &g.buffers, &screen);
-            let mut vbs: Vec<Option<ID3D11Buffer>> = Vec::with_capacity(1 + CHANNELS);
-            vbs.push(Some(m.dynamic.clone()));
-            for c in 0..CHANNELS {
-                vbs.push(Some(m.channels[c].clone().unwrap_or_else(|| {
-                    self.channel_defaults[usize::from(c > 0)].clone()
-                })));
+            if *bound != Some(g.pass) {
+                self.bind_pass(ctx, p, &screen);
+                *bound = Some(g.pass);
             }
-            let strides: [u32; 1 + CHANNELS] =
-                std::array::from_fn(|k| if k == 0 { DYN_STRIDE } else { CHANNEL_STRIDE } as u32);
-            let offsets = [0u32; 1 + CHANNELS];
+            bind_cbuffers(ctx, &g.tables);
             ctx.IASetVertexBuffers(
                 0,
-                vbs.len() as u32,
-                Some(vbs.as_ptr()),
-                Some(strides.as_ptr()),
-                Some(offsets.as_ptr()),
+                m.vbs.len() as u32,
+                Some(m.vbs.as_ptr()),
+                Some(STRIDES.as_ptr()),
+                Some([0u32; 1 + CHANNELS].as_ptr()),
             );
             ctx.IASetIndexBuffer(&m.indices, DXGI_FORMAT_R32_UINT, 0);
             ctx.DrawIndexed(count, first, base);
         }
     }
 
-    /// Sets a pass's shaders, states and resources; `screen` gives screen textures by name.
+    /// Sets a pass's shaders, states, textures and samplers; `screen` gives screen textures
+    /// by name (bound over the pass's own view of that slot).
     unsafe fn bind_pass(
         &self,
         ctx: &ID3D11DeviceContext,
         p: &PassDx,
-        buffers: &[ID3D11Buffer],
         screen: &dyn Fn(&str) -> Option<ID3D11ShaderResourceView>,
     ) {
         // SAFETY: the caller's.
@@ -695,30 +729,30 @@ impl Dx11 {
             ctx.OMSetDepthStencilState(&p.depth, p.stencil_ref);
             ctx.RSSetState(&p.raster);
             for (si, s) in p.stages.iter().enumerate() {
-                for &(r, k) in &s.cbuffers {
-                    let b = [Some(buffers[k].clone())];
-                    if si == 0 {
-                        ctx.VSSetConstantBuffers(r, Some(&b));
+                let (vs, tex, smp) = (si == 0, &s.textures[..], &s.samplers[..]);
+                if !tex.is_empty() {
+                    if vs {
+                        ctx.VSSetShaderResources(0, Some(tex));
                     } else {
-                        ctx.PSSetConstantBuffers(r, Some(&b));
+                        ctx.PSSetShaderResources(0, Some(tex));
                     }
                 }
-                for &(r, k) in &s.textures {
-                    let v = [Some(
-                        screen(&p.texture_names[k]).unwrap_or_else(|| p.textures[k].clone()),
-                    )];
-                    if si == 0 {
-                        ctx.VSSetShaderResources(r, Some(&v));
+                for (r, slot) in s.slots.iter().enumerate() {
+                    let Some(v) = slot.and_then(|k| screen(&p.texture_names[k])) else {
+                        continue;
+                    };
+                    let v = [Some(v)];
+                    if vs {
+                        ctx.VSSetShaderResources(r as u32, Some(&v));
                     } else {
-                        ctx.PSSetShaderResources(r, Some(&v));
+                        ctx.PSSetShaderResources(r as u32, Some(&v));
                     }
                 }
-                for (r, state) in &s.samplers {
-                    let v = [Some(state.clone())];
-                    if si == 0 {
-                        ctx.VSSetSamplers(*r, Some(&v));
+                if !smp.is_empty() {
+                    if vs {
+                        ctx.VSSetSamplers(0, Some(smp));
                     } else {
-                        ctx.PSSetSamplers(*r, Some(&v));
+                        ctx.PSSetSamplers(0, Some(smp));
                     }
                 }
             }
@@ -748,19 +782,20 @@ impl Dx11 {
         }
         mark(&mut self.profile, ctx, "start");
         // Constant buffers whose bytes changed.
-        for (list, i, cbs) in frame.fills {
-            let g = &mut self.draws[list][i];
-            for (k, b) in cbs.into_iter().enumerate() {
-                if g.written[k] != b {
-                    let mut padded = b.clone();
-                    padded.resize((b.len().div_ceil(16) * 16).max(16), 0);
-                    // SAFETY: `padded` is the buffer's whole size.
-                    unsafe {
-                        ctx.UpdateSubresource(&g.buffers[k], 0, None, padded.as_ptr().cast(), 0, 0)
-                    };
-                    g.written[k] = b;
-                }
-            }
+        for (list, i, k, mut b) in frame.fills {
+            let size = (b.len().div_ceil(16) * 16).max(16);
+            b.resize(size, 0);
+            // SAFETY: `b` is the buffer's whole size.
+            unsafe {
+                ctx.UpdateSubresource(
+                    &self.draws[list][i].buffers[k],
+                    0,
+                    None,
+                    b.as_ptr().cast(),
+                    0,
+                    0,
+                )
+            };
         }
         mark(&mut self.profile, ctx, "constant buffers");
         let viewport = |w: u32, h: u32| D3D11_VIEWPORT {
@@ -783,8 +818,9 @@ impl Dx11 {
                 ctx.OMSetRenderTargets(None, dsv);
                 ctx.ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH.0 | D3D11_CLEAR_STENCIL.0, 0.0, 0);
             }
+            let mut bound = None;
             for &i in &frame.casters[1] {
-                self.record(ctx, core, DEPTH_CASTERS, i, frame.camera_depth);
+                self.record(ctx, core, DEPTH_CASTERS, i, frame.camera_depth, &mut bound);
             }
             // `_CameraDepthTexture`: the prepass depth copied into a sampleable format.
             let hp = self.helpers.as_ref().expect("made above");
@@ -821,8 +857,9 @@ impl Dx11 {
                         0,
                     );
                 }
+                let mut bound = None;
                 for &i in &frame.casters[LIGHT_CASTERS] {
-                    self.record(ctx, core, LIGHT_CASTERS, i, frame.camera_depth);
+                    self.record(ctx, core, LIGHT_CASTERS, i, frame.camera_depth, &mut bound);
                 }
                 mark(&mut self.profile, ctx, "shadow map");
                 // SAFETY: as above.
@@ -874,8 +911,11 @@ impl Dx11 {
         for step in &frame.steps {
             match step {
                 Step::Draws(list) => {
+                    // A grab copy in between leaves the bindings alone, but the copied texture
+                    // must be bound again: start over each step.
+                    let mut bound = None;
                     for &i in list {
-                        self.record(ctx, core, FORWARD, i, frame.camera_depth);
+                        self.record(ctx, core, FORWARD, i, frame.camera_depth, &mut bound);
                     }
                     resolve(ctx);
                 }
@@ -979,19 +1019,24 @@ impl Dx11 {
                 MinDepth: 0.0,
                 MaxDepth: 1.0,
             }]));
-            self.bind_pass(ctx, p, &c.buffers[variant], &screen);
+            self.bind_pass(ctx, p, &screen);
+            let tables: [Vec<Option<ID3D11Buffer>>; 2] = std::array::from_fn(|si| {
+                p.stages[si]
+                    .cbuffers
+                    .iter()
+                    .map(|k| k.map(|k| c.buffers[variant][k].clone()))
+                    .collect()
+            });
+            bind_cbuffers(ctx, &tables);
             let vbs: Vec<Option<ID3D11Buffer>> = std::iter::once(Some(c.dynamic.clone()))
                 .chain(c.channels.iter().map(|b| Some(b.clone())))
                 .collect();
-            let strides: [u32; 1 + CHANNELS] =
-                std::array::from_fn(|k| if k == 0 { DYN_STRIDE } else { CHANNEL_STRIDE } as u32);
-            let offsets = [0u32; 1 + CHANNELS];
             ctx.IASetVertexBuffers(
                 0,
                 vbs.len() as u32,
                 Some(vbs.as_ptr()),
-                Some(strides.as_ptr()),
-                Some(offsets.as_ptr()),
+                Some(STRIDES.as_ptr()),
+                Some([0u32; 1 + CHANNELS].as_ptr()),
             );
             ctx.IASetIndexBuffer(&c.indices, DXGI_FORMAT_R32_UINT, 0);
             ctx.DrawIndexed(6, 0, 0);
@@ -1088,10 +1133,7 @@ impl Dx11 {
                     .unwrap_or_else(|| dr.white.srv.clone());
                 ctx.PSSetShaderResources(0, Some(&[Some(main)]));
                 let m = &self.meshes[ri];
-                let uv0 = m.channels[1]
-                    .clone()
-                    .unwrap_or_else(|| self.channel_defaults[1].clone());
-                let vbs = [Some(m.dynamic.clone()), Some(uv0)];
+                let vbs = [m.vbs[0].clone(), m.vbs[2].clone()];
                 let strides = [DYN_STRIDE as u32, CHANNEL_STRIDE as u32];
                 ctx.IASetVertexBuffers(
                     0,
@@ -1238,6 +1280,29 @@ impl Dx11 {
 }
 
 /// A timestamp after the work recorded so far, naming that work.
+/// Vertex buffer strides by slot: the skinned stream, then the channels.
+const STRIDES: [u32; 1 + CHANNELS] = {
+    let mut s = [CHANNEL_STRIDE as u32; 1 + CHANNELS];
+    s[0] = DYN_STRIDE as u32;
+    s
+};
+
+/// Binds per-stage constant buffer tables (vertex, pixel), one call each.
+///
+/// # Safety
+/// The buffers belong to `ctx`'s device.
+unsafe fn bind_cbuffers(ctx: &ID3D11DeviceContext, tables: &[Vec<Option<ID3D11Buffer>>; 2]) {
+    // SAFETY: the caller's.
+    unsafe {
+        if !tables[0].is_empty() {
+            ctx.VSSetConstantBuffers(0, Some(&tables[0]));
+        }
+        if !tables[1].is_empty() {
+            ctx.PSSetConstantBuffers(0, Some(&tables[1]));
+        }
+    }
+}
+
 fn mark(profile: &mut Option<Profile>, ctx: &ID3D11DeviceContext, label: &'static str) {
     if let Some(p) = profile {
         let i = p.labels.len();

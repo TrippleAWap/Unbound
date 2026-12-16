@@ -252,9 +252,12 @@ pub(crate) struct Draw {
 struct StaticFill {
     /// (dynamic-name signature, renderer `props_gen`) it was built for.
     key: (u64, u64),
+    /// Material values only (dynamic variables at their defaults).
     bytes: Vec<Vec<u8>>,
     /// Per constant buffer: the variables written each frame.
     dynamic: Vec<Vec<usize>>,
+    /// What the backend's buffers hold: `bytes` with the last frame's dynamic values.
+    live: Vec<Vec<u8>>,
 }
 
 /// Draw lists: the light's shadow map casters, the camera depth casters, the forward draws.
@@ -303,8 +306,9 @@ pub(crate) struct Frame {
     pub casters: [Vec<usize>; 2],
     pub shadow: Option<ShadowFrame>,
     pub steps: Vec<Step>,
-    /// Constant buffer contents: (draw list, index, bytes per buffer).
-    pub fills: Vec<(usize, usize, Vec<Vec<u8>>)>,
+    /// Constant buffers whose contents changed since the backend last got them: (draw list,
+    /// draw index, buffer index, bytes).
+    pub fills: Vec<(usize, usize, usize, Vec<u8>)>,
 }
 
 /// How a material is drawn in a draft.
@@ -1145,11 +1149,13 @@ impl Core {
         for (c, list) in cache.iter_mut().zip(&core.draws) {
             c.resize_with(list.len(), || None);
         }
-        let mut fills: Vec<(usize, usize, Vec<Vec<u8>>)> = Vec::new();
-        let write = |list: usize,
-                     d: &Draw,
-                     view: Option<&HashMap<&'static str, Val>>,
-                     cached: &mut Option<StaticFill>| {
+        let mut fills: Vec<(usize, usize, usize, Vec<u8>)> = Vec::new();
+        let mut scratch: Vec<u8> = Vec::new();
+        let mut write = |list: usize,
+                         i: usize,
+                         d: &Draw,
+                         view: Option<&HashMap<&'static str, Val>>,
+                         cached: &mut Option<StaticFill>| {
             let p = &core.pass(list, d).layout;
             let r = &core.renderers[d.renderer];
             let m = &core.materials[d.material];
@@ -1171,7 +1177,8 @@ impl Core {
                     .or_else(|| material(name))
             };
             let key = (sig, r.props_gen);
-            if cached.as_ref().is_none_or(|c| c.key != key) {
+            let fresh = cached.as_ref().is_none_or(|c| c.key != key);
+            if fresh {
                 let fixed = |name: &str| {
                     if dynamic.contains(name) {
                         None
@@ -1179,13 +1186,15 @@ impl Core {
                         material(name)
                     }
                 };
+                let bytes: Vec<Vec<u8>> = p
+                    .cbuffers
+                    .iter()
+                    .map(|cb| uniforms::fill(cb, &fixed))
+                    .collect();
                 *cached = Some(StaticFill {
                     key,
-                    bytes: p
-                        .cbuffers
-                        .iter()
-                        .map(|cb| uniforms::fill(cb, &fixed))
-                        .collect(),
+                    live: bytes.clone(),
+                    bytes,
                     dynamic: p
                         .cbuffers
                         .iter()
@@ -1197,29 +1206,33 @@ impl Core {
                         .collect(),
                 });
             }
-            let c = cached.as_ref().expect("filled above");
-            p.cbuffers
-                .iter()
-                .zip(&c.bytes)
-                .zip(&c.dynamic)
-                .map(|((cb, bytes), dyn_vars)| {
-                    let mut out = bytes.clone();
-                    for &i in dyn_vars {
-                        let v = &cb.variables[i];
-                        if let Some(val) = look(&v.name) {
-                            uniforms::write(&mut out, v, &val);
-                        }
+            // Dynamic variables are rewritten in place; a buffer goes to the backend only when
+            // its bytes changed (or it was just rebuilt).
+            let c = cached.as_mut().expect("filled above");
+            for (k, cb) in p.cbuffers.iter().enumerate() {
+                let (live, base) = (&mut c.live[k], &c.bytes[k]);
+                let mut changed = fresh;
+                for &vi in &c.dynamic[k] {
+                    let v = &cb.variables[vi];
+                    let range = v.offset as usize..(v.offset + v.size) as usize;
+                    let Some(at) = live.get(range.clone()) else {
+                        continue;
+                    };
+                    scratch.clear();
+                    scratch.extend_from_slice(at);
+                    match look(&v.name) {
+                        Some(val) => uniforms::write(live, v, &val),
+                        None => live[range.clone()].copy_from_slice(&base[range.clone()]),
                     }
-                    out
-                })
-                .collect::<Vec<_>>()
+                    changed |= live[range] != scratch[..];
+                }
+                if changed {
+                    fills.push((list, i, k, live.clone()));
+                }
+            }
         };
         for &i in &order {
-            fills.push((
-                FORWARD,
-                i,
-                write(FORWARD, &draws[i], None, &mut cache[FORWARD][i]),
-            ));
+            write(FORWARD, i, &draws[i], None, &mut cache[FORWARD][i]);
         }
         // Casters: every current one into the light's map; opaque ones into the camera depth.
         let casters: [Vec<usize>; 2] = std::array::from_fn(|v| {
@@ -1243,7 +1256,7 @@ impl Core {
                 None
             };
             for &i in list {
-                fills.push((v, i, write(v, &core.draws[v][i], view, &mut cache[v][i])));
+                write(v, i, &core.draws[v][i], view, &mut cache[v][i]);
             }
         }
 

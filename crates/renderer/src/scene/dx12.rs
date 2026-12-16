@@ -63,8 +63,6 @@ struct MeshGpu {
 struct DrawGpu {
     pass: usize,
     buffers: Vec<wgpu::Buffer>,
-    /// What was last uploaded into each of `buffers`: unchanged ones are not uploaded again.
-    written: Vec<Vec<u8>>,
     bind_group: wgpu::BindGroup,
 }
 
@@ -483,25 +481,23 @@ impl Dx12 {
         );
         self.draws[list].push(DrawGpu {
             pass: pass.id,
-            written: vec![Vec::new(); buffers.len()],
             buffers,
             bind_group,
         });
     }
 
-    /// Uploads the constant buffers in `fills` whose bytes differ from what they last held.
-    fn upload(&mut self, enc: &mut wgpu::CommandEncoder, fills: Vec<(usize, usize, Vec<Vec<u8>>)>) {
+    /// Uploads the constant buffers in `fills` (those whose bytes changed).
+    fn upload(
+        &mut self,
+        enc: &mut wgpu::CommandEncoder,
+        fills: Vec<(usize, usize, usize, Vec<u8>)>,
+    ) {
         let mut bytes: Vec<u8> = Vec::new();
         let mut copies: Vec<(u64, wgpu::Buffer, u64)> = Vec::new();
-        for (list, i, cbs) in fills {
-            let d = &mut self.draws[list][i];
-            for (k, b) in cbs.into_iter().enumerate() {
-                if d.written[k] != b {
-                    copies.push((bytes.len() as u64, d.buffers[k].clone(), b.len() as u64));
-                    bytes.extend_from_slice(&b);
-                    d.written[k] = b;
-                }
-            }
+        for (list, i, k, b) in fills {
+            let d = &self.draws[list][i];
+            copies.push((bytes.len() as u64, d.buffers[k].clone(), b.len() as u64));
+            bytes.extend_from_slice(&b);
         }
         if copies.is_empty() {
             return;
