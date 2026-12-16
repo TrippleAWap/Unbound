@@ -498,7 +498,8 @@ pub struct Clip {
     pub root: RootMotion,
     /// Animation event times (`m_Events`); they count toward the clip's compiled range.
     pub events: Vec<f32>,
-    /// The dense-curve grid, when any curve compiles dense ([`Clip::apply_quality`]).
+    /// The dense-curve grid over the clip's range before any curve was dropped; every compiled
+    /// clip has one, with or without dense curves ([`Clip::apply_quality`]).
     pub dense: Option<Dense>,
 }
 
@@ -694,8 +695,7 @@ impl Clip {
             .and_then(|n| n.as_str()?.trim().parse::<f32>().ok())
             .unwrap_or(60.0);
         let (begin, end) = self.compiled_range(rate);
-        fn compile<K, const N: usize>(list: &mut Vec<(K, Curve<N>)>, hq: bool, rate: f32) -> bool {
-            let mut dense = false;
+        fn compile<K, const N: usize>(list: &mut Vec<(K, Curve<N>)>, hq: bool, rate: f32) {
             list.retain_mut(|(_, c)| {
                 if c.is_weighted() {
                     *c = c.to_hermite(rate);
@@ -704,22 +704,20 @@ impl Clip {
                     return false;
                 };
                 c.compiled = kind;
-                dense |= kind == Compiled::Dense;
                 true
             });
-            dense
         }
-        let mut dense = compile(&mut self.floats, hq, rate);
-        dense |= compile(&mut self.positions, hq, rate);
-        dense |= compile(&mut self.rotations, hq, rate);
-        dense |= compile(&mut self.eulers, hq, rate);
-        dense |= compile(&mut self.scales, hq, rate);
-        self.dense = dense.then(|| Dense::new(begin, end, rate));
+        compile(&mut self.floats, hq, rate);
+        compile(&mut self.positions, hq, rate);
+        compile(&mut self.rotations, hq, rate);
+        compile(&mut self.eulers, hq, rate);
+        compile(&mut self.scales, hq, rate);
+        self.dense = Some(Dense::new(begin, end, rate));
     }
 
     /// `AnimationClip::GetRange`: the earliest and latest key of any curve, PPtr curves to
     /// `1/rate + last`, and event times; (0, 1) when there is nothing.
-    fn compiled_range(&self, rate: f32) -> (f32, f32) {
+    pub(crate) fn compiled_range(&self, rate: f32) -> (f32, f32) {
         let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
         let mut add = |r: Option<(f32, f32)>| {
             if let Some((a, b)) = r {

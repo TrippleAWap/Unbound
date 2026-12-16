@@ -6,6 +6,7 @@ pub mod avatar;
 pub mod bc;
 pub mod bc7;
 pub mod clip;
+pub mod clip_build;
 pub mod controller;
 pub mod humanoid;
 pub mod menu;
