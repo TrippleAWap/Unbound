@@ -1,6 +1,7 @@
 // Dev-only: how Unity binds and compiles each kind of curve an avatar clip carries (blend
 // shapes, GameObject active state, renderer material properties, component enables, material
-// swaps, humanoid muscles and root motion), on synthetic clips. Writes <REF_OUT>/clip-bindings/
+// swaps, humanoid muscles and root motion, Animator parameters, script fields), on synthetic
+// clips. Writes <REF_OUT>/clip-bindings/
 // (each clip's .anim as the editor saved it) and <REF_OUT>/clip-bindings.unity3d (the clips
 // compiled, uncompressed). Run with tools/unity-ref/run-ref.ps1 -Method RefClipBindings.Run.
 // Never from product code or cargo test.
@@ -103,8 +104,8 @@ public static class RefClipBindings
         Save(clip, "enabled", true, paths);
 
         clip = new AnimationClip { frameRate = 60 };
-        var red = new Material(Shader.Find("Standard")) { name = "Red" };
-        var blue = new Material(Shader.Find("Standard")) { name = "Blue" };
+        var red = new Material(Shader.Find("Ref/Unlit")) { name = "Red" };
+        var blue = new Material(Shader.Find("Ref/Unlit")) { name = "Blue" };
         AssetDatabase.CreateAsset(red, Dir + "/Red.mat");
         AssetDatabase.CreateAsset(blue, Dir + "/Blue.mat");
         AnimationUtility.SetObjectReferenceCurve(clip,
@@ -136,6 +137,27 @@ public static class RefClipBindings
         Float(clip, "", typeof(Animator), "RootQ.w", Curve(0, 1, 1, 0.9238795f));
         Float(clip, "", typeof(Animator), "Spine Front-Back", Curve(0, 0, 1, 0.3f));
         Save(clip, "root", true, paths);
+
+        clip = new AnimationClip { frameRate = 60 };
+        Float(clip, "", typeof(Animator), "FT/v2/JawOpen", Curve(0, 0, 1, 1));
+        Float(clip, "", typeof(Animator), "GestureWeight", Curve(0, 0.25f, 1, 0.25f));
+        Float(clip, "", typeof(Animator), "Drive/Toggle", Steps(0, 0, 0.5f, 1));
+        Float(clip, "Body", typeof(SkinnedMeshRenderer), "blendShape.Smile", Curve(0, 0, 1, 50));
+        Save(clip, "parameters", true, paths);
+
+        clip = new AnimationClip { frameRate = 60 };
+        Float(clip, "", typeof(Animator), "Spine Front-Back", Curve(0, 0, 1, 0.5f));
+        Float(clip, "", typeof(Animator), "FT/v2/JawOpen", Curve(0, 0, 1, 1));
+        Save(clip, "parameters-humanoid", true, paths);
+
+        clip = new AnimationClip { frameRate = 60 };
+        Float(clip, "Rig", typeof(RefScriptTarget), "m_Enabled", Steps(0, 1, 0.5f, 0));
+        Float(clip, "Rig", typeof(RefScriptTarget), "GlobalWeight", Curve(0, 0, 1, 1));
+        Float(clip, "Rig", typeof(RefScriptTarget), "Count", Steps(0, 1, 0.5f, 3));
+        Float(clip, "Rig", typeof(RefScriptTarget), "Flag", Steps(0, 0, 0.5f, 1));
+        Float(clip, "Rig", typeof(RefScriptTarget), "Offset.y", Curve(0, 0, 1, 2));
+        Float(clip, "Rig/Other", typeof(RefScriptTarget), "GlobalWeight", Curve(0, 0.5f, 1, 0.5f));
+        Save(clip, "script", true, paths);
 
         clip = new AnimationClip { frameRate = 60 };
         Mixed(clip);

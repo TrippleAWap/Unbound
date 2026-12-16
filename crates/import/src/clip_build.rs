@@ -62,6 +62,8 @@ struct Entry<'a> {
     discrete: bool,
     /// The muscle-clip slot (`m_IndexArray` entry) of a humanoid curve.
     muscle: Option<usize>,
+    /// Index in `m_FloatCurves` of a float curve.
+    float_curve: Option<usize>,
 }
 
 /// `GenericBinding`.
@@ -84,6 +86,8 @@ const BIND_BLEND_SHAPE: u32 = 20;
 const BIND_MATERIAL_SLOT: u32 = 21;
 /// `customType` of a renderer material property.
 const BIND_MATERIAL_PROPERTY: u32 = 22;
+/// `customType` of a script component's `m_Enabled`.
+const BIND_SCRIPT_ENABLED: u32 = 24;
 
 /// Muscle names in Mecanim's order (`HumanTrait.MuscleName`, finger names in their clip
 /// form): body, left leg, right leg, left arm, right arm, left fingers, right fingers.
@@ -202,7 +206,11 @@ fn float_binding(b: &crate::clip::Binding) -> (Binding, Option<usize>) {
         out.custom_type = BIND_MUSCLE;
         return (out, Some(i));
     }
-    if let Some(shape) = b.attribute.strip_prefix("blendShape.") {
+    // Other Animator curves are controller parameters: CRC-32 of the name, no custom type.
+    // [uncertain] the humanoid translation DoFs (`… T.x`) would land here too; none seen yet.
+    if b.class_id == 114 && b.attribute == "m_Enabled" {
+        out.custom_type = BIND_SCRIPT_ENABLED;
+    } else if let Some(shape) = b.attribute.strip_prefix("blendShape.") {
         out.attribute = crc32(shape.as_bytes());
         out.custom_type = BIND_BLEND_SHAPE;
     } else if let Some(prop) = b.attribute.strip_prefix("material.") {
@@ -260,6 +268,7 @@ fn entry<'a, const N: usize>(clip: &'a Clip, curve: &'a Curve<N>, binding: Bindi
         binding,
         discrete: false,
         muscle: None,
+        float_curve: None,
     }
 }
 
@@ -294,24 +303,11 @@ fn entries(clip: &Clip) -> Result<(Vec<Entry<'_>>, PPtrMapping), String> {
     for (path, c) in &clip.scales {
         out.push(entry(clip, c, transform(path, 3)));
     }
-    for (b, c) in &clip.floats {
-        if b.class_id == 114 {
-            // Script properties bind through the script (`GenericBinding.script`).
-            return Err(format!(
-                "script property curves are not compiled yet ({})",
-                b.attribute
-            ));
-        }
-        if b.class_id == 95 && muscle_index(&b.attribute).is_none() {
-            // Animator parameters and the translation DoFs bind differently (TODO: fixture).
-            return Err(format!(
-                "Animator curve {} is not compiled yet",
-                b.attribute
-            ));
-        }
+    for (i, (b, c)) in clip.floats.iter().enumerate() {
         let (binding, muscle) = float_binding(b);
         let mut e = entry(clip, c, binding);
         e.muscle = muscle;
+        e.float_curve = Some(i);
         out.push(e);
     }
     for (b, keys) in &clip.pptrs {
@@ -343,6 +339,7 @@ fn entries(clip: &Clip) -> Result<(Vec<Entry<'_>>, PPtrMapping), String> {
             },
             discrete: true,
             muscle: None,
+            float_curve: None,
         });
     }
     Ok((out, mapping))
@@ -611,7 +608,9 @@ pub fn compile(
     set(v, &format!("{mc}.m_AverageAngularSpeed"), f(angular))?;
     set(v, &format!("{mc}.m_StartX"), xform_value(start_x))?;
     set(v, &format!("{mc}.m_StopX"), xform_value(stop_x))?;
-    if clip.is_humanoid() {
+    // Humanoid when any curve drives a muscle-clip slot (`HasHumanCurves`); Animator parameter
+    // curves alone don't count.
+    if order.iter().any(|(_, e)| e.muscle.is_some()) {
         let a = Pose::from_values(|i| muscle(&at_start, i));
         let b = Pose::from_values(|i| muscle(&at_stop, i));
         set(
@@ -675,16 +674,28 @@ pub fn compile(
         + 8 * deltas.len() as u64;
     set(v, "m_MuscleClipSize", Value::UInt(size))?;
 
+    let scripts: Vec<Option<Value>> = match v.get("m_FloatCurves") {
+        Some(Value::Array(curves)) => curves.iter().map(|c| c.get("script").cloned()).collect(),
+        _ => Vec::new(),
+    };
+    if scripts.len() != clip.floats.len() && clip.floats.iter().any(|(b, _)| b.class_id == 114) {
+        return Err("float curves don't line up with m_FloatCurves".into());
+    }
     let bindings: Vec<Value> = order
         .iter()
         .map(|(_, e)| {
             let b = e.binding;
+            // Script fields bind through the curve's script (`GenericBinding.script`).
+            let script = e
+                .float_curve
+                .and_then(|i| scripts.get(i).cloned().flatten())
+                .unwrap_or_else(pptr_null);
             Value::Object(Object {
                 type_name: "GenericBinding".into(),
                 fields: vec![
                     ("path".into(), Value::UInt(b.path.into())),
                     ("attribute".into(), Value::UInt(b.attribute.into())),
-                    ("script".into(), pptr_null()),
+                    ("script".into(), script),
                     ("typeID".into(), Value::Int(b.type_id.into())),
                     ("customType".into(), Value::UInt(b.custom_type.into())),
                     ("isPPtrCurve".into(), Value::UInt(b.is_pptr.into())),

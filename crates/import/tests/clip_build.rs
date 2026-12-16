@@ -2,7 +2,8 @@
 //! `RefClipRules.Run` wrote clip-weighted, `RefClipBindings.Run` clip-bindings; each holds
 //! every `<clip>.anim` as the editor saved it and `compiled.unity3d`, the bundle Unity built
 //! from them). Every field must match, floats by bit pattern, except the object references in
-//! `pptrCurveMapping`, which point into the project here and into the bundle there, and the
+//! `pptrCurveMapping` and the bindings' `script`, which point into the project here and into
+//! the bundle there (only checked to be set alike), and the
 //! average root speeds, which `clip_pose::average_speed` computes to within a few ULP only.
 
 use std::collections::BTreeMap;
@@ -41,6 +42,9 @@ fn diff(a: &Value, b: &Value, path: &str, out: &mut Vec<String>, max: usize) {
         }
         (Value::Float(_), Value::Float(_)) => {}
         _ if path.contains("pptrCurveMapping[") => {}
+        _ if path.contains(".script.m_FileID") => {}
+        (Value::Int(x), Value::Int(y))
+            if path.contains(".script.m_PathID") && (*x == 0) == (*y == 0) => {}
         _ if a != b => out.push(format!("{path}: {a:?} vs {b:?}")),
         _ => {}
     }
@@ -53,7 +57,7 @@ fn weighted_clips_compile_as_unity_does() {
 
 #[test]
 fn clip_bindings_compile_as_unity_does() {
-    check("clip-bindings", 9);
+    check("clip-bindings", 12);
 }
 
 fn check(fixture: &str, count: usize) {

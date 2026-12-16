@@ -197,7 +197,13 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   AvatarMasks are packed as stored; on Manuka they match Unity's bundle except `m_TOS` entry
   order (a hash map; lookups don't depend on it). Not yet: Avatars that are FBX importer
   sub-assets (most rigs: needs our own AvatarConstant), AnimatorController
-  `ControllerConstant`, compiled AnimationClips, AudioSource/Light/ParticleSystem, cubemaps.
+  `ControllerConstant`, AudioSource/Light/ParticleSystem, cubemaps.
+- Clips (2026-12-16): `import::clip_build` compiles AnimationClips to the player form
+  (streamed/dense/constant data, bindings, humanoid delta pose and start/stop roots) and
+  matches Unity's bundles bit for bit on the `clip-weighted` and `clip-bindings` fixtures,
+  except `m_AverageSpeed`/`m_AverageAngularSpeed` (a few ULP off: Unity's swing-twist and
+  clip-setting paths aren't replayed; VRChat playback doesn't read them). All 1950 of
+  Manuka's clips compile. Not yet packed (class 74 stays out of PASSTHROUGH).
 
 ### Phase 6: Editor-only tools (.NET compat layer, §9)
 - NDMF host → Modular Avatar → Avatar Optimizer → lilToon/Poiyomi lock-in → VRCFury.
