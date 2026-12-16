@@ -125,8 +125,25 @@ pub fn write_value(tree: &TypeTree, v: &Value) -> Result<Vec<u8>> {
         return Err(bad("empty type tree"));
     }
     let mut out = Vec::new();
-    write_node(tree, 0, v, &mut out, "")?;
+    write_node(tree, 0, v, &mut out, None)?;
     Ok(out)
+}
+
+/// Where [`write_node`] is in the tree, for error messages: a chain of field names that is
+/// only formatted when an error is reported (formatting it for every node took most of the
+/// time of writing a large bundle).
+struct At<'a> {
+    parent: Option<&'a At<'a>>,
+    name: &'a str,
+}
+
+impl std::fmt::Display for At<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(p) = self.parent {
+            write!(f, "{p}.")?;
+        }
+        f.write_str(self.name)
+    }
 }
 
 fn pad4(out: &mut Vec<u8>) {
@@ -135,7 +152,7 @@ fn pad4(out: &mut Vec<u8>) {
     }
 }
 
-fn int_of(v: &Value, path: &str) -> Result<i64> {
+fn int_of(v: &Value, path: &At<'_>) -> Result<i64> {
     match v {
         Value::Bool(b) => Ok(i64::from(*b)),
         Value::Int(i) => Ok(*i),
@@ -144,7 +161,7 @@ fn int_of(v: &Value, path: &str) -> Result<i64> {
     }
 }
 
-fn float_of(v: &Value, path: &str) -> Result<f64> {
+fn float_of(v: &Value, path: &At<'_>) -> Result<f64> {
     match v {
         Value::Float(f) => Ok(f64::from(*f)),
         Value::Double(d) => Ok(*d),
@@ -154,36 +171,42 @@ fn float_of(v: &Value, path: &str) -> Result<f64> {
     }
 }
 
-fn write_node(tree: &TypeTree, i: usize, v: &Value, out: &mut Vec<u8>, path: &str) -> Result<()> {
+fn write_node(
+    tree: &TypeTree,
+    i: usize,
+    v: &Value,
+    out: &mut Vec<u8>,
+    parent: Option<&At<'_>>,
+) -> Result<()> {
     let nodes = tree.nodes();
     let node = &nodes[i];
-    let path = if path.is_empty() {
-        node.name.clone()
-    } else {
-        format!("{path}.{}", node.name)
+    let at = At {
+        parent,
+        name: &node.name,
     };
+    let path = &at;
     let mut align = node.aligns();
     let first_child = tree.children(i).next();
     match node.type_name.as_str() {
-        "SInt8" | "UInt8" | "bool" => out.push(int_of(v, &path)? as u8),
+        "SInt8" | "UInt8" | "bool" => out.push(int_of(v, path)? as u8),
         "char" => {
             if node.byte_size == 2 {
-                out.extend_from_slice(&(int_of(v, &path)? as u16).to_le_bytes());
+                out.extend_from_slice(&(int_of(v, path)? as u16).to_le_bytes());
             } else {
-                out.push(int_of(v, &path)? as u8);
+                out.push(int_of(v, path)? as u8);
             }
         }
         "short" | "SInt16" | "UInt16" | "unsigned short" => {
-            out.extend_from_slice(&(int_of(v, &path)? as u16).to_le_bytes())
+            out.extend_from_slice(&(int_of(v, path)? as u16).to_le_bytes())
         }
         "int" | "SInt32" | "UInt32" | "unsigned int" | "Type*" => {
-            out.extend_from_slice(&(int_of(v, &path)? as u32).to_le_bytes())
+            out.extend_from_slice(&(int_of(v, path)? as u32).to_le_bytes())
         }
         "long long" | "SInt64" | "UInt64" | "unsigned long long" | "FileSize" => {
-            out.extend_from_slice(&(int_of(v, &path)? as u64).to_le_bytes())
+            out.extend_from_slice(&(int_of(v, path)? as u64).to_le_bytes())
         }
-        "float" => out.extend_from_slice(&(float_of(v, &path)? as f32).to_le_bytes()),
-        "double" => out.extend_from_slice(&float_of(v, &path)?.to_le_bytes()),
+        "float" => out.extend_from_slice(&(float_of(v, path)? as f32).to_le_bytes()),
+        "double" => out.extend_from_slice(&float_of(v, path)?.to_le_bytes()),
         "string" => {
             let s = v
                 .as_str()
@@ -218,22 +241,22 @@ fn write_node(tree: &TypeTree, i: usize, v: &Value, out: &mut Vec<u8>, path: &st
             };
             out.extend_from_slice(&(m.len() as i32).to_le_bytes());
             for (k, val) in m {
-                write_node(tree, f, k, out, &path)?;
-                write_node(tree, s, val, out, &path)?;
+                write_node(tree, f, k, out, Some(path))?;
+                write_node(tree, s, val, out, Some(path))?;
             }
         }
-        "Array" => write_array(tree, i, v, out, &path)?,
+        "Array" => write_array(tree, i, v, out, path)?,
         _ => match first_child {
             Some(c) if nodes[c].type_name == "Array" => {
                 align |= nodes[c].aligns();
-                write_array(tree, c, v, out, &path)?;
+                write_array(tree, c, v, out, path)?;
             }
             Some(_) => {
                 for c in tree.children(i) {
                     let fv = v
                         .get(&nodes[c].name)
                         .ok_or_else(|| bad(format!("{path}: missing field {}", nodes[c].name)))?;
-                    write_node(tree, c, fv, out, &path)?;
+                    write_node(tree, c, fv, out, Some(path))?;
                 }
             }
             None => match v {
@@ -256,7 +279,7 @@ fn write_array(
     array: usize,
     v: &Value,
     out: &mut Vec<u8>,
-    path: &str,
+    path: &At<'_>,
 ) -> Result<()> {
     let elem = tree
         .children(array)
@@ -270,7 +293,7 @@ fn write_array(
         Value::Array(a) => {
             out.extend_from_slice(&(a.len() as i32).to_le_bytes());
             for e in a {
-                write_node(tree, elem, e, out, path)?;
+                write_node(tree, elem, e, out, Some(path))?;
             }
         }
         _ => return Err(bad(format!("{path}: expected array, got {v:?}"))),
@@ -669,6 +692,15 @@ mod tests {
         });
         let e = write_value(&t, &v).unwrap_err().to_string();
         assert!(e.contains("m_Enabled"), "{e}");
+    }
+
+    #[test]
+    fn write_value_reports_the_full_path_of_a_bad_leaf() {
+        let t = tree();
+        let mut v = default_value(&t);
+        v.set("m_Pos.y", Value::String("up".into())).unwrap();
+        let e = write_value(&t, &v).unwrap_err().to_string();
+        assert!(e.contains("Base.m_Pos.y: expected float"), "{e}");
     }
 
     fn sample_file() -> Vec<u8> {
