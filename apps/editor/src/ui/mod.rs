@@ -266,6 +266,12 @@ impl Editor {
         self.settings.save();
     }
 
+    /// Whether background work is still running (an avatar loading or a sign-in), for the
+    /// `UNBOUND_SHOT` capture to wait on.
+    pub fn busy(&self) -> bool {
+        self.loading.is_some() || matches!(self.account, crate::account::Account::Working(_))
+    }
+
     pub fn take_window_cmds(&mut self) -> Vec<WindowCmd> {
         std::mem::take(&mut self.cmds)
     }

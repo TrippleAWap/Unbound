@@ -63,6 +63,25 @@ struct Running {
     resize_edge: Option<ResizeDirection>,
     cursor: PhysicalPosition<f64>,
     shown: bool,
+    /// Dev capture (`UNBOUND_SHOT=<file.png>`): once the editor is idle and has settled, the
+    /// frame is painted into an offscreen texture, saved, and the app exits. The window's own
+    /// swapchain can't be read back by other processes (PrintWindow gives black on D3D12).
+    shot: Option<Shot>,
+}
+
+struct Shot {
+    path: std::path::PathBuf,
+    /// When the editor first went idle plus the settle delay.
+    at: Option<Instant>,
+}
+
+/// How long the editor must stay idle before `UNBOUND_SHOT` captures (lets the viewport and
+/// layout settle). `UNBOUND_SHOT_DELAY` (seconds) overrides it.
+fn shot_delay() -> Duration {
+    std::env::var("UNBOUND_SHOT_DELAY")
+        .ok()
+        .and_then(|s| s.parse::<f32>().ok())
+        .map_or(Duration::from_secs(2), Duration::from_secs_f32)
 }
 
 /// Width of the invisible resize border, in physical pixels at 100% scale.
@@ -139,6 +158,10 @@ impl App {
             resize_edge: None,
             cursor: PhysicalPosition::new(0.0, 0.0),
             shown: false,
+            shot: std::env::var_os("UNBOUND_SHOT").map(|p| Shot {
+                path: p.into(),
+                at: None,
+            }),
         })
     }
 }
@@ -292,6 +315,28 @@ impl Running {
         }
 
         let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
+
+        // Dev capture: paint this frame offscreen instead of presenting it, save it, and quit.
+        let mut capture = false;
+        if let Some(shot) = &mut self.shot {
+            if self.editor.busy() {
+                shot.at = None;
+            } else if shot.at.is_none() {
+                shot.at = Some(Instant::now() + shot_delay());
+            }
+            capture = shot.at.is_some_and(|t| Instant::now() >= t);
+            if !capture {
+                self.window.request_redraw();
+            }
+        }
+        if capture {
+            let path = self.shot.take().expect("checked").path;
+            if let Err(e) = self.capture(&primitives, &output.textures_delta, &path) {
+                eprintln!("UNBOUND_SHOT: {e}");
+            }
+            return true;
+        }
+
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f)
             | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
@@ -326,6 +371,100 @@ impl Running {
             self.window.set_visible(true);
         }
         quit
+    }
+}
+
+impl Running {
+    /// Paints one frame into an offscreen texture and writes it to `path` as PNG.
+    fn capture(
+        &mut self,
+        primitives: &[egui::ClippedPrimitive],
+        textures: &egui::TexturesDelta,
+        path: &std::path::Path,
+    ) -> Result<(), String> {
+        let (w, h) = (self.config.width, self.config.height);
+        let format = self.config.format;
+        let device = &self.gpu.device;
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("shot"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = tex.create_view(&Default::default());
+        let mut enc = device.create_command_encoder(&Default::default());
+        let bg = self.editor.palette().bg1;
+        let clear = [bg.r(), bg.g(), bg.b()].map(|c| f64::from(c) / 255.0);
+        self.painter.paint(
+            device,
+            &self.gpu.queue,
+            &mut enc,
+            &view,
+            [w, h],
+            self.ctx.pixels_per_point(),
+            primitives,
+            textures,
+            [clear[0], clear[1], clear[2], 1.0],
+        );
+        let row = (w * 4).div_ceil(256) * 256;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shot readback"),
+            size: u64::from(row * h),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        enc.copy_texture_to_buffer(
+            tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: None,
+                },
+            },
+            tex.size(),
+        );
+        self.gpu.queue.submit([enc.finish()]);
+        readback.map_async(wgpu::MapMode::Read, .., |_| {});
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| format!("poll: {e}"))?;
+        let data = readback
+            .get_mapped_range(..)
+            .map_err(|e| format!("map: {e:?}"))?
+            .to_vec();
+        let bgra = matches!(
+            format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            let s = (y * row) as usize;
+            for px in data[s..s + (w * 4) as usize].as_chunks::<4>().0 {
+                if bgra {
+                    rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                } else {
+                    rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+                }
+            }
+        }
+        let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header()
+            .and_then(|mut wr| wr.write_image_data(&rgba))
+            .map_err(|e| e.to_string())
     }
 }
 
