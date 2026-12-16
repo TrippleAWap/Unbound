@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use super::{DYN_STRIDE, RendererGpu, STATIC_STRIDE, Scene};
+use super::{CHANNEL_STRIDE, DYN_STRIDE, RendererGpu, Scene, channel};
 use crate::gpu::Gpu;
 use crate::math::{self, Mat4};
 use crate::uniforms::{self, Camera, Lighting, Val};
@@ -160,13 +160,13 @@ impl Draft {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
         };
-        // The static stream: color, then texcoord 0.
+        // Texcoord 0 (static channel 1).
         let statics = wgpu::VertexBufferLayout {
-            array_stride: STATIC_STRIDE,
+            array_stride: CHANNEL_STRIDE,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &[wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x2,
-                offset: 16,
+                offset: 0,
                 shader_location: 2,
             }],
         };
@@ -522,7 +522,7 @@ impl Scene {
                 pass.set_pipeline(&draft.pipelines[&it.mode]);
                 pass.set_bind_group(1, &it.bind_group, &[]);
                 pass.set_vertex_buffer(0, r.dynamic.slice(..));
-                pass.set_vertex_buffer(1, r._static.slice(..));
+                pass.set_vertex_buffer(1, channel(r, &self.channel_defaults, 1).slice(..));
                 pass.set_index_buffer(r.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(first..first + count, base, 0..1);
             }

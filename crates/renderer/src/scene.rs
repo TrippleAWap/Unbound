@@ -96,7 +96,18 @@ impl AddKind {
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 const DYN_STRIDE: u64 = 40;
-const STATIC_STRIDE: u64 = 144;
+/// Static vertex channels, one vertex buffer each (slots 1..=9): color, then texcoords 0–7.
+/// A mesh without a channel binds a shared buffer of its default value instead.
+const CHANNELS: usize = 9;
+const CHANNEL_STRIDE: u64 = 16;
+
+/// The vertex buffer bound for static channel `c` (0 color, 1..=8 texcoord 0..7): the
+/// renderer's own, else the shared default (white color, texcoord (0, 0, 0, 1)).
+fn channel<'a>(r: &'a RendererGpu, defaults: &'a [wgpu::Buffer; 2], c: usize) -> &'a wgpu::Buffer {
+    r.channels[c]
+        .as_ref()
+        .unwrap_or(&defaults[usize::from(c > 0)])
+}
 
 /// Scene settings.
 #[derive(Debug, Clone)]
@@ -226,7 +237,8 @@ struct RendererGpu {
     avatar_index: usize,
     mesh_guid: String,
     dynamic: wgpu::Buffer,
-    _static: wgpu::Buffer,
+    /// Static channels the mesh has (see [`CHANNELS`]).
+    channels: [Option<wgpu::Buffer>; CHANNELS],
     indices: wgpu::Buffer,
     submeshes: Vec<(u32, u32, i32)>,
     object_to_world: Mat4,
@@ -303,6 +315,9 @@ pub struct Scene {
     pub profile: Option<crate::profile::GpuProfile>,
     /// GPU memory the avatar's textures and meshes take.
     pub memory: GpuMemory,
+    /// Shared default vertex channels: [white color, texcoord (0, 0, 0, 1)], as long as the
+    /// largest mesh.
+    channel_defaults: [wgpu::Buffer; 2],
     /// Draft rendering, made on first use.
     draft: Option<draft::Draft>,
     camera: CameraTarget,
@@ -671,6 +686,24 @@ impl Scene {
             .then(|| Collector::new(gpu, compiler, &mut defaults, &mut warnings));
 
         // Renderers and draws.
+        let most = av
+            .meshes
+            .values()
+            .map(|m| m.vertex_count)
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let channel_defaults = [[1.0f32; 4], [0.0, 0.0, 0.0, 1.0]].map(|v| {
+            use wgpu::util::DeviceExt;
+            let one: Vec<u8> = v.iter().flat_map(|f| f.to_le_bytes()).collect();
+            gpu.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("default vertex channel"),
+                    contents: &one.repeat(most),
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+        });
+        memory.meshes += 2 * most as u64 * CHANNEL_STRIDE;
         let mut scene = Scene {
             renderers: Vec::new(),
             materials,
@@ -688,6 +721,7 @@ impl Scene {
             fill_cache: Default::default(),
             profile: None,
             memory,
+            channel_defaults,
             draft: None,
             camera: opts.camera,
             warnings,
@@ -1169,7 +1203,10 @@ impl Scene {
             pass.set_pipeline(&p.pipeline);
             pass.set_bind_group(0, &d.bind_group, &[]);
             pass.set_vertex_buffer(0, r.dynamic.slice(..));
-            pass.set_vertex_buffer(1, r._static.slice(..));
+            for c in 0..CHANNELS {
+                let b = channel(r, &self.channel_defaults, c);
+                pass.set_vertex_buffer(1 + c as u32, b.slice(..));
+            }
             pass.set_index_buffer(r.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.set_stencil_reference(p.stencil_ref);
             pass.draw_indexed(first..first + count, base, 0..1);
@@ -1871,9 +1908,9 @@ const COLLECTOR_SHADER: &str = "DefaultResourcesExtra/Internal-ScreenSpaceShadow
 struct Collector {
     /// By `Shadows::soft`: the `HardShadow` and `PCF_SOFT` subshaders.
     passes: [Option<(PassGpu, Vec<wgpu::Buffer>)>; 2],
-    /// The quad: positions (`DYN_STRIDE`), texcoords (`STATIC_STRIDE`), indices.
+    /// The quad: positions (`DYN_STRIDE`), static channels ([`CHANNELS`]), indices.
     dynamic: wgpu::Buffer,
-    statics: wgpu::Buffer,
+    channels: Vec<wgpu::Buffer>,
     indices: wgpu::Buffer,
 }
 
@@ -1944,7 +1981,9 @@ impl Collector {
         Collector {
             passes,
             dynamic: buffer("collector positions", 4 * DYN_STRIDE, B::VERTEX),
-            statics: buffer("collector texcoords", 4 * STATIC_STRIDE, B::VERTEX),
+            channels: (0..CHANNELS)
+                .map(|_| buffer("collector channel", 4 * CHANNEL_STRIDE, B::VERTEX))
+                .collect(),
             indices,
         }
     }
@@ -1970,7 +2009,8 @@ impl Collector {
         // corner, TEXCOORD1 = the camera ray through it.
         let corners = [[0.0f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
         let mut dynamic = vec![0u8; (4 * DYN_STRIDE) as usize];
-        let mut statics = vec![0u8; (4 * STATIC_STRIDE) as usize];
+        let mut uv0 = vec![0u8; (4 * CHANNEL_STRIDE) as usize];
+        let mut uv1 = vec![0u8; (4 * CHANNEL_STRIDE) as usize];
         let put = |buf: &mut [u8], at: usize, xs: &[f32]| {
             for (k, x) in xs.iter().enumerate() {
                 buf[at + 4 * k..at + 4 * k + 4].copy_from_slice(&x.to_le_bytes());
@@ -1978,12 +2018,13 @@ impl Collector {
         };
         for (i, ([x, y], r)) in corners.iter().zip(rays).enumerate() {
             put(&mut dynamic, i * DYN_STRIDE as usize, &[*x, *y, 0.1]);
-            let s = i * STATIC_STRIDE as usize;
-            put(&mut statics, s + 16, &[*x, *y, 0.0, 0.0]);
-            put(&mut statics, s + 32, &[r[0], r[1], r[2], 0.0]);
+            let s = i * CHANNEL_STRIDE as usize;
+            put(&mut uv0, s, &[*x, *y, 0.0, 0.0]);
+            put(&mut uv1, s, &[r[0], r[1], r[2], 0.0]);
         }
         gpu.queue.write_buffer(&self.dynamic, 0, &dynamic);
-        gpu.queue.write_buffer(&self.statics, 0, &statics);
+        gpu.queue.write_buffer(&self.channels[1], 0, &uv0);
+        gpu.queue.write_buffer(&self.channels[2], 0, &uv1);
         for (cb, buf) in p.cbuffers.iter().zip(buffers) {
             gpu.queue.write_buffer(buf, 0, &uniforms::fill(cb, look));
         }
@@ -2036,7 +2077,9 @@ impl Collector {
         pass.set_pipeline(&p.pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.set_vertex_buffer(0, self.dynamic.slice(..));
-        pass.set_vertex_buffer(1, self.statics.slice(..));
+        for (c, b) in self.channels.iter().enumerate() {
+            pass.set_vertex_buffer(1 + c as u32, b.slice(..));
+        }
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..6, 0, 0..1);
         true
@@ -2538,7 +2581,7 @@ fn build_pass(
     // Vertex inputs by semantic: buffer 0 = deformed (position, normal, tangent),
     // buffer 1 = static (color, uv0..7).
     let mut dyn_attrs = Vec::new();
-    let mut static_attrs = Vec::new();
+    let mut channel_attrs: [Vec<wgpu::VertexAttribute>; CHANNELS] = Default::default();
     for i in v.vertex.inputs.iter().filter(|i| i.system_value == 0) {
         let (buf, offset, format) =
             match (i.semantic.to_ascii_uppercase().as_str(), i.semantic_index) {
@@ -2546,9 +2589,7 @@ fn build_pass(
                 ("NORMAL", 0) => (0, 12, wgpu::VertexFormat::Float32x3),
                 ("TANGENT", 0) => (0, 24, wgpu::VertexFormat::Float32x4),
                 ("COLOR", 0) => (1, 0, wgpu::VertexFormat::Float32x4),
-                ("TEXCOORD", n) if n < 8 => {
-                    (1, 16 + 16 * u64::from(n), wgpu::VertexFormat::Float32x4)
-                }
+                ("TEXCOORD", n) if n < 8 => (2 + n as usize, 0, wgpu::VertexFormat::Float32x4),
                 (s, n) => return Err(format!("vertex input {s}{n} not supported")),
             };
         let a = wgpu::VertexAttribute {
@@ -2559,10 +2600,25 @@ fn build_pass(
         if buf == 0 {
             dyn_attrs.push(a);
         } else {
-            static_attrs.push(a);
+            channel_attrs[buf - 1].push(a);
         }
     }
 
+    // Only the channels the shader reads get a layout; the rest stay unbound slots.
+    let buffers: Vec<Option<wgpu::VertexBufferLayout>> =
+        std::iter::once(Some(wgpu::VertexBufferLayout {
+            array_stride: DYN_STRIDE,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &dyn_attrs,
+        }))
+        .chain(channel_attrs.iter().map(|attrs| {
+            (!attrs.is_empty()).then_some(wgpu::VertexBufferLayout {
+                array_stride: CHANNEL_STRIDE,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: attrs,
+            })
+        }))
+        .collect();
     let st = RenderState { json: &v.state, mv };
     // Casters write depth only; their color output is dropped.
     let color_format = match target {
@@ -2588,18 +2644,7 @@ fn build_pass(
                 module: &vs_mod,
                 entry_point: Some("main"),
                 compilation_options: Default::default(),
-                buffers: &[
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: DYN_STRIDE,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &dyn_attrs,
-                    }),
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: STATIC_STRIDE,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &static_attrs,
-                    }),
-                ],
+                buffers: &buffers,
             },
             fragment: Some(wgpu::FragmentState {
                 module: &ps_mod,
@@ -2829,21 +2874,30 @@ fn upload_mesh(
 ) -> RendererGpu {
     use wgpu::util::DeviceExt;
     let n = mesh.vertex_count;
-    let mut st: Vec<u8> = Vec::with_capacity(n * STATIC_STRIDE as usize);
-    for v in 0..n {
-        let color = mesh.colors.get(v).copied().unwrap_or([1.0; 4]);
-        let mut row: Vec<f32> = color.to_vec();
-        for uv in &mesh.uvs {
-            let d = usize::from(uv.dimension);
+    // Static channels the mesh has; absent ones use the scene's shared defaults.
+    let mut channel_bytes: [Option<Vec<u8>>; CHANNELS] = Default::default();
+    if !mesh.colors.is_empty() {
+        channel_bytes[0] = Some(
+            (0..n)
+                .flat_map(|v| mesh.colors.get(v).copied().unwrap_or([1.0; 4]))
+                .flat_map(f32::to_le_bytes)
+                .collect(),
+        );
+    }
+    for (k, uv) in mesh.uvs.iter().enumerate().take(CHANNELS - 1) {
+        let d = usize::from(uv.dimension);
+        if d == 0 || uv.data.is_empty() {
+            continue;
+        }
+        let mut bytes = Vec::with_capacity(n * CHANNEL_STRIDE as usize);
+        for v in 0..n {
             let mut c = [0.0, 0.0, 0.0, 1.0];
-            for (k, slot) in c.iter_mut().enumerate().take(d.min(4)) {
-                *slot = uv.data.get(v * d + k).copied().unwrap_or(0.0);
+            for (j, slot) in c.iter_mut().enumerate().take(d.min(4)) {
+                *slot = uv.data.get(v * d + j).copied().unwrap_or(0.0);
             }
-            row.extend_from_slice(&c);
+            bytes.extend(c.iter().flat_map(|f| f.to_le_bytes()));
         }
-        for f in row {
-            st.extend_from_slice(&f.to_le_bytes());
-        }
+        channel_bytes[k + 1] = Some(bytes);
     }
     let width = match mesh.index_format {
         Some(IndexFormat::UInt16) => 2,
@@ -2867,13 +2921,17 @@ fn upload_mesh(
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let stat = gpu
-        .device
-        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some(&mesh.name),
-            contents: if st.is_empty() { &[0; 4] } else { &st },
-            usage: wgpu::BufferUsages::VERTEX,
-        });
+    let channel_len: u64 = channel_bytes.iter().flatten().map(|b| b.len() as u64).sum();
+    let channels = channel_bytes.map(|b| {
+        b.filter(|b| !b.is_empty()).map(|b| {
+            gpu.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(&mesh.name),
+                    contents: &b,
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+        })
+    });
     let idx: Vec<u8> = mesh.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
     let indices = gpu
         .device
@@ -2882,13 +2940,13 @@ fn upload_mesh(
             contents: if idx.is_empty() { &[0; 4] } else { &idx },
             usage: wgpu::BufferUsages::INDEX,
         });
-    let bytes = (n as u64 * DYN_STRIDE).max(4) + st.len() as u64 + idx.len() as u64;
+    let bytes = (n as u64 * DYN_STRIDE).max(4) + channel_len + idx.len() as u64;
     RendererGpu {
         bytes,
         avatar_index,
         mesh_guid: mesh_guid.to_string(),
         dynamic,
-        _static: stat,
+        channels,
         indices,
         submeshes,
         object_to_world: math::IDENTITY,
