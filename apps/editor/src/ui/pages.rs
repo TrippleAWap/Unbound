@@ -489,13 +489,36 @@ impl Editor {
                 ui.painter().vline(full.left() + 0.5, full.y_range(), Stroke::new(1.0, p.line));
                 ui.label(RichText::new("Upload to VRChat").family(semibold()).size(14.0).color(p.fg));
                 ui.add_space(8.0);
-                ui.label(RichText::new("Not available yet. Building the avatar bundle (.vrca) comes with PLAN Phase 5, uploading with Phase 7.").size(12.0).color(p.mute));
+                ui.label(RichText::new("Uploading comes with PLAN Phase 7. You can save the avatar bundle (.vrca) now; animators, expressions and PhysBones are not in it yet.").size(12.0).color(p.mute));
+                ui.add_space(12.0);
+                if let Some(b) = &self.bundle {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(12.0).color(p.mute));
+                        ui.label(
+                            RichText::new(format!("{} · {:.0} s", b.status, b.started.elapsed().as_secs_f32()))
+                                .size(12.0)
+                                .color(p.fg2),
+                        );
+                    });
+                } else if let Some((path, summary)) = &self.last_bundle {
+                    let file = path.file_name().map_or_else(String::new, |f| f.to_string_lossy().into_owned());
+                    ui.label(RichText::new(format!("Saved {file}")).size(12.0).color(p.fg2))
+                        .on_hover_text(path.display().to_string());
+                    ui.label(RichText::new(summary).size(12.0).color(p.mute));
+                }
+                let building = self.bundle.is_some();
                 ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+                    ui.set_width(ui.available_width());
                     ui.add_enabled_ui(false, |ui| {
                         ui.set_width(ui.available_width());
-                        button(ui, &p, "Save .vrca only");
-                        ui.add_space(6.0);
                         primary(ui, &p, "Upload", false);
+                    });
+                    ui.add_space(6.0);
+                    ui.add_enabled_ui(!building, |ui| {
+                        ui.set_width(ui.available_width());
+                        if button(ui, &p, "Save .vrca only").clicked() {
+                            self.cmds.push(WindowCmd::SaveBundle);
+                        }
                     });
                 });
             });

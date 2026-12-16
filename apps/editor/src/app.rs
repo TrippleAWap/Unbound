@@ -300,6 +300,14 @@ impl Running {
                     }
                     self.window.request_redraw();
                 }
+                WindowCmd::SaveBundle => {
+                    if let Some(name) = self.editor.bundle_name()
+                        && let Some(p) = crate::dialog::save_vrca(&self.window, &name)
+                    {
+                        self.editor.save_bundle(p);
+                    }
+                    self.window.request_redraw();
+                }
                 WindowCmd::PickFolder(target) => {
                     if let Some(p) = crate::dialog::pick_folder(&self.window) {
                         self.editor.set_folder(target, p);

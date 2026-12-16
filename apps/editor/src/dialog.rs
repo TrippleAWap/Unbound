@@ -1,4 +1,4 @@
-//! Windows' own file dialogs (IFileOpenDialog), owned by the editor window.
+//! Windows' own file dialogs (IFileOpenDialog, IFileSaveDialog), owned by the editor window.
 
 use std::path::PathBuf;
 
@@ -8,9 +8,10 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+    FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog,
+    IFileOpenDialog, IFileSaveDialog, SIGDN_FILESYSPATH,
 };
-use windows::core::w;
+use windows::core::{HSTRING, w};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
@@ -22,6 +23,33 @@ pub fn open_package(owner: &Window) -> Option<PathBuf> {
 /// Asks for a folder.
 pub fn pick_folder(owner: &Window) -> Option<PathBuf> {
     show(owner, true)
+}
+
+/// Asks where to save an avatar bundle, suggesting `name`.vrca.
+pub fn save_vrca(owner: &Window, name: &str) -> Option<PathBuf> {
+    // SAFETY: as in `show`.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let d: IFileSaveDialog =
+            CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let opts = d.GetOptions().ok()?;
+        d.SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT)
+            .ok()?;
+        let spec = [COMDLG_FILTERSPEC {
+            pszName: w!("VRChat avatar bundle (*.vrca)"),
+            pszSpec: w!("*.vrca"),
+        }];
+        d.SetFileTypes(&spec).ok()?;
+        d.SetDefaultExtension(w!("vrca")).ok()?;
+        d.SetFileName(&HSTRING::from(format!("{name}.vrca"))).ok()?;
+        // Err when cancelled.
+        d.Show(hwnd(owner)).ok()?;
+        let item = d.GetResult().ok()?;
+        let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = name.to_string().ok();
+        CoTaskMemFree(Some(name.0 as *const _));
+        path.map(PathBuf::from)
+    }
 }
 
 fn hwnd(w: &Window) -> Option<HWND> {

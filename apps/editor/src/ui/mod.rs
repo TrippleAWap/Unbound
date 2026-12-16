@@ -42,6 +42,8 @@ pub enum WindowCmd {
     Close,
     OpenDialog,
     PickFolder(Folder),
+    /// Ask where to save the opened avatar's bundle, then build it.
+    SaveBundle,
 }
 
 /// Folders chosen in Settings.
@@ -147,6 +149,10 @@ pub struct Editor {
     loading: Option<Loading>,
     /// The opened avatar's shaders building for upload in the background.
     prebuild: Option<crate::prebuild::Prebuild>,
+    /// A `.vrca` build in progress.
+    bundle: Option<crate::bundle::BundleBuild>,
+    /// The last bundle saved: path and summary, shown on the Build page.
+    last_bundle: Option<(PathBuf, String)>,
     scene: SceneState,
     viewport: Viewport,
     log: Vec<(LogLevel, String)>,
@@ -159,6 +165,7 @@ pub struct Editor {
     start_page: Option<Page>,
     start_select: Option<String>,
     start_menu: Option<String>,
+    start_save: Option<PathBuf>,
     /// VRChat sign-in state (Settings page).
     account: crate::account::Account,
 }
@@ -183,6 +190,8 @@ impl Editor {
             project: None,
             loading: None,
             prebuild: None,
+            bundle: None,
+            last_bundle: None,
             scene: SceneState::default(),
             viewport: Viewport::default(),
             log: Vec::new(),
@@ -192,12 +201,14 @@ impl Editor {
             start_page: None,
             start_select: None,
             start_menu: None,
+            start_save: None,
             account: crate::account::Account::default(),
         };
         e.info(format!("Interface: Direct3D 12 on {}", e.gpu.adapter));
-        // `unbound [package] [--page <name>] [--select <object>] [--menu <a/b/c>]`: opens a
-        // package straight away; the flags pick the page, the selected object and the action
-        // menu control (a path of control names) once it has loaded.
+        // `unbound [package] [--page <name>] [--select <object>] [--menu <a/b/c>]
+        // [--save-vrca <file>]`: opens a package straight away; the flags pick the page, the
+        // selected object and the action menu control (a path of control names) once it has
+        // loaded, and build its bundle into a file.
         let mut args = std::env::args_os().skip(1);
         let mut package = None;
         while let Some(a) = args.next() {
@@ -211,6 +222,7 @@ impl Editor {
                 Some("--menu") => {
                     e.start_menu = args.next().map(|v| v.to_string_lossy().into_owned());
                 }
+                Some("--save-vrca") => e.start_save = args.next().map(PathBuf::from),
                 _ => package = Some(PathBuf::from(a)),
             }
         }
@@ -242,8 +254,58 @@ impl Editor {
         self.open_prefab(path, None);
     }
 
+    /// The file name suggested when saving the opened avatar's bundle.
+    pub fn bundle_name(&self) -> Option<String> {
+        self.project.as_ref().map(|p| p.name.clone())
+    }
+
+    /// Builds the opened avatar's bundle into `out`.
+    pub fn save_bundle(&mut self, out: PathBuf) {
+        let Some(pr) = &self.project else { return };
+        if self.bundle.is_some() {
+            return;
+        }
+        // The build compiles whatever the prebuild hasn't yet; both running would compile the
+        // same shaders twice.
+        self.prebuild = None;
+        let job = crate::bundle::Job {
+            package: pr.path.clone(),
+            prefab: pr.prefab.clone(),
+            shaders: pr.shader_dirs.clone(),
+            texture_cache: pr.texture_cache.clone(),
+            out,
+        };
+        self.info(format!("Building {}", job.out.display()));
+        self.bundle = Some(crate::bundle::spawn(job, self.ctx.clone()));
+    }
+
+    fn poll_bundle(&mut self) {
+        let Some(b) = &mut self.bundle else { return };
+        let Some(r) = b.poll() else { return };
+        self.bundle = None;
+        match r {
+            Ok(built) => {
+                for w in &built.warnings {
+                    self.log
+                        .push((LogLevel::Warning, format!("Bundle: left out {w}")));
+                }
+                let summary = format!(
+                    "{:.1} MB, {} objects, {:.0} s",
+                    built.bytes as f64 / 1e6,
+                    built.objects,
+                    built.time.as_secs_f32()
+                );
+                self.info(format!("Saved {} ({summary})", built.path.display()));
+                self.last_bundle = Some((built.path, summary));
+            }
+            Err(e) => self
+                .log
+                .push((LogLevel::Error, format!("Bundle build failed: {e}"))),
+        }
+    }
+
     fn open_prefab(&mut self, path: PathBuf, prefab: Option<String>) {
-        if self.loading.is_some() {
+        if self.loading.is_some() || self.bundle.is_some() {
             return;
         }
         let Some(builtin) = self.settings.builtin_shaders() else {
@@ -316,10 +378,12 @@ impl Editor {
         self.settings.save();
     }
 
-    /// Whether background work is still running (an avatar loading or a sign-in), for the
-    /// `UNBOUND_SHOT` capture to wait on.
+    /// Whether background work is still running (an avatar loading, a bundle build or a
+    /// sign-in), for the `UNBOUND_SHOT` capture to wait on. The shader prebuild doesn't count.
     pub fn busy(&self) -> bool {
-        self.loading.is_some() || matches!(self.account, crate::account::Account::Working(_))
+        self.loading.is_some()
+            || self.bundle.is_some()
+            || matches!(self.account, crate::account::Account::Working(_))
     }
 
     pub fn take_window_cmds(&mut self) -> Vec<WindowCmd> {
@@ -371,14 +435,21 @@ impl Editor {
                             if let Some(page) = self.start_page.take() {
                                 self.page = page;
                             }
-                            if !p.shader_jobs.is_empty() {
+                            if !p.shader_jobs.is_empty() || !p.texture_jobs.is_empty() {
                                 self.prebuild = Some(crate::prebuild::spawn(
-                                    p.shader_jobs.clone(),
-                                    p.shader_dirs.clone(),
+                                    crate::prebuild::Jobs {
+                                        textures: p.texture_jobs.clone(),
+                                        texture_cache: p.texture_cache.clone(),
+                                        shaders: p.shader_jobs.clone(),
+                                        shader_dirs: p.shader_dirs.clone(),
+                                    },
                                     self.ctx.clone(),
                                 ));
                             }
                             self.project = Some(p);
+                            if let Some(out) = self.start_save.take() {
+                                self.save_bundle(out);
+                            }
                         }
                         Err(e) => {
                             self.log
@@ -409,12 +480,11 @@ impl Editor {
         for m in msgs {
             match m {
                 Msg::Started(_) => {}
-                Msg::Failed(e) => self.log.push((
-                    LogLevel::Warning,
-                    format!("Shader won't build for upload: {e}"),
-                )),
+                Msg::Failed(e) => self
+                    .log
+                    .push((LogLevel::Warning, format!("Won't build for upload: {e}"))),
                 Msg::Done(t) => self.info(format!(
-                    "Shaders ready for upload: {total} in {:.0} s",
+                    "Textures and shaders ready for upload: {total} in {:.0} s",
                     t.as_secs_f32()
                 )),
             }
@@ -424,6 +494,7 @@ impl Editor {
     pub fn ui(&mut self, ui: &mut egui::Ui, painter: &mut Painter, maximized: bool) {
         self.poll_loading();
         self.poll_prebuild();
+        self.poll_bundle();
         self.account.poll();
         if ui
             .ctx()
@@ -762,7 +833,7 @@ impl Editor {
                             ui.add_space(16.0);
                             ui.label(
                                 RichText::new(format!(
-                                    "Building shaders for upload {} / {}",
+                                    "Preparing upload {} / {}",
                                     pb.current + 1,
                                     pb.total
                                 ))

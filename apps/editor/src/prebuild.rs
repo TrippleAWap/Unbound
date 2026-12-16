@@ -1,49 +1,72 @@
-//! Builds an opened avatar's shaders for upload in the background, at low priority, into the
-//! variant cache the bundle build reads: locked Poiyomi takes FXC minutes per shader, so this
-//! runs while the creator works and the build itself then takes seconds.
+//! Prepares an opened avatar's upload in the background, at low priority: encodes its textures
+//! (BC7 takes seconds per large texture) and builds its shaders (locked Poiyomi takes FXC
+//! minutes each) into the caches the bundle build reads, so the build itself is quick.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
-use import::pack_source::{ShaderDirs, ShaderJob, build_shader_job};
+use import::pack_source::{ShaderDirs, ShaderJob, TextureJob, build_shader_job, build_texture_job};
 
 pub enum Msg {
-    /// Started shader `index` (0-based) of the jobs.
+    /// Started item `index` (0-based; textures first, then shaders).
     Started(usize),
-    /// A shader that won't build (the bundle will leave it out).
+    /// An item that won't build (the bundle will leave it out).
     Failed(String),
-    /// Every shader done.
+    /// Everything done.
     Done(Duration),
 }
 
-/// A running prebuild. Dropping it stops it after the shader in progress.
+/// What to prepare.
+pub struct Jobs {
+    pub textures: Vec<TextureJob>,
+    pub texture_cache: PathBuf,
+    pub shaders: Vec<ShaderJob>,
+    pub shader_dirs: ShaderDirs,
+}
+
+enum Item<'a> {
+    Texture(&'a TextureJob),
+    Shader(&'a ShaderJob),
+}
+
+/// A running prebuild. Dropping it stops it after the item in progress.
 pub struct Prebuild {
     rx: Receiver<Msg>,
     cancel: Arc<AtomicBool>,
     pub total: usize,
-    /// Index of the shader being built.
+    /// Index of the item being built.
     pub current: usize,
 }
 
-pub fn spawn(jobs: Vec<ShaderJob>, dirs: ShaderDirs, ctx: egui::Context) -> Prebuild {
+pub fn spawn(jobs: Jobs, ctx: egui::Context) -> Prebuild {
     let (tx, rx) = channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = cancel.clone();
-    let total = jobs.len();
+    let total = jobs.textures.len() + jobs.shaders.len();
     std::thread::Builder::new()
-        .name("prebuild shaders".into())
+        .name("prebuild".into())
         .spawn(move || {
             crate::project::lower_priority();
             let t0 = Instant::now();
-            for (i, job) in jobs.iter().enumerate() {
+            let items = jobs
+                .textures
+                .iter()
+                .map(Item::Texture)
+                .chain(jobs.shaders.iter().map(Item::Shader));
+            for (i, item) in items.enumerate() {
                 if stop.load(Ordering::Relaxed) {
                     return;
                 }
                 let _ = tx.send(Msg::Started(i));
                 ctx.request_repaint();
-                if let Err(e) = build_shader_job(&dirs, job) {
+                let r = match item {
+                    Item::Texture(j) => build_texture_job(j, &jobs.texture_cache),
+                    Item::Shader(j) => build_shader_job(&jobs.shader_dirs, j).map(|_| ()),
+                };
+                if let Err(e) = r {
                     let _ = tx.send(Msg::Failed(e));
                 }
             }

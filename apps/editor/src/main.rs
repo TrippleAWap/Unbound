@@ -14,6 +14,8 @@ mod account;
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod bundle;
+#[cfg(windows)]
 mod dialog;
 #[cfg(windows)]
 mod icons;

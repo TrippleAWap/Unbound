@@ -18,6 +18,7 @@ wgpu = { version = "31", default-features = false, features = ["dx12", "wgsl"] }
 bytemuck = "1"
 png = "0.18"
 serde_json = "1"
+builder = { path = "../../crates/builder" }
 import = { path = "../../crates/import" }
 renderer = { path = "../../crates/renderer" }
 

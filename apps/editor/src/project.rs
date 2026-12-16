@@ -11,7 +11,7 @@ use import::controller::{
     Controller, Descriptor, ExpressionParameter, descriptor, expression_parameters,
 };
 use import::menu::{MenuTree, expressions_menu};
-use import::pack_source::{ShaderDirs, ShaderJob, shader_jobs};
+use import::pack_source::{ShaderDirs, ShaderJob, TextureJob, shader_jobs, texture_jobs};
 use import::project::Project;
 use renderer::animate::AnimState;
 use renderer::animator::layer_type_name;
@@ -58,6 +58,10 @@ pub struct Loaded {
     pub load_time: Duration,
     /// The package shaders a bundle of this avatar builds, for [`crate::prebuild`].
     pub shader_jobs: Vec<ShaderJob>,
+    /// The textures it encodes (BC7/DXT for PC), likewise.
+    pub texture_jobs: Vec<TextureJob>,
+    /// Encoded textures for bundles (not the preview's, which are encoded differently).
+    pub texture_cache: PathBuf,
     /// Where they build from: the preview's sources and its variant cache, which a pack uses
     /// too.
     pub shader_dirs: ShaderDirs,
@@ -211,6 +215,13 @@ fn load(
             .values()
             .filter_map(|m| Some((m.shader.as_deref()?, m.material.valid_keywords.as_slice()))),
     );
+    let texture_jobs = texture_jobs(
+        &project,
+        avatar
+            .materials
+            .values()
+            .flat_map(|m| m.textures.values().map(String::as_str)),
+    );
     let shader_dirs = ShaderDirs {
         project_root: files.project_root.clone(),
         cg_includes: compiler.env.cg_includes.clone(),
@@ -239,6 +250,8 @@ fn load(
         load_time: t0.elapsed(),
         shader_jobs,
         shader_dirs,
+        texture_jobs,
+        texture_cache: paths.cache.join("bundle-textures"),
     })
 }
 
