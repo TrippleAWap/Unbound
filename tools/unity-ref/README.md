@@ -55,6 +55,16 @@ c.x, then the runtime c.x, c.y, d.x, e.x, r.xyzw), which `crates/import/tests/cl
 plays. Point `CLIP_COMPILE_DIR` at a full `<dir>/clip-weighted` (after converting its samples
 the same way) to check all twelve.
 
+```powershell
+# How Unity binds curves (RefClipBindings.Run): clips on blend shapes, m_IsActive, m_Enabled,
+# material properties, material swaps (object-reference curves), muscles and the humanoid
+# root, built into clip-bindings.unity3d, plus clip-bindings/*.anim as the editor saved them.
+./run-ref.ps1 ... -Method RefClipBindings.Run -Out <dir>
+```
+
+`fixtures/unity-ref/clip-bindings/` holds those clips and the bundle (as `compiled.unity3d`);
+`crates/import/tests/clip_build.rs` compiles them and compares every field with Unity's.
+
 Compare our renders with a capture (SSIM per shot, side-by-side `cmp-*.png`) and our humanoid
 solver with its poses (per-bone rotation and hips position error):
 

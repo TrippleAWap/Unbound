@@ -7,6 +7,7 @@ pub mod bc;
 pub mod bc7;
 pub mod clip;
 pub mod clip_build;
+mod clip_pose;
 pub mod controller;
 pub mod humanoid;
 pub mod menu;

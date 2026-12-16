@@ -1,7 +1,9 @@
-//! Clips compiled for a player build against Unity 2022.3's own (`tools/unity-ref`
-//! `RefClipRules.Run`, clip-weighted: each `<clip>.anim` as the editor saved it, and
-//! `compiled.unity3d`, the bundle Unity built from them). Every field must match, floats by
-//! bit pattern.
+//! Clips compiled for a player build against Unity 2022.3's own (`tools/unity-ref`:
+//! `RefClipRules.Run` wrote clip-weighted, `RefClipBindings.Run` clip-bindings; each holds
+//! every `<clip>.anim` as the editor saved it and `compiled.unity3d`, the bundle Unity built
+//! from them). Every field must match, floats by bit pattern, except the object references in
+//! `pptrCurveMapping`, which point into the project here and into the bundle there, and the
+//! average root speeds, which `clip_pose::average_speed` computes to within a few ULP only.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -19,6 +21,8 @@ fn diff(a: &Value, b: &Value, path: &str, out: &mut Vec<String>, max: usize) {
         return;
     }
     match (a, b) {
+        (Value::Float(x), Value::Float(y))
+            if path.contains(".m_Average") && (x - y).abs() <= 1e-5 * y.abs().max(1.0) => {}
         (Value::Float(x), Value::Float(y)) if x.to_bits() != y.to_bits() => {
             out.push(format!("{path}: {x:e} vs {y:e}"))
         }
@@ -36,14 +40,26 @@ fn diff(a: &Value, b: &Value, path: &str, out: &mut Vec<String>, max: usize) {
             }
         }
         (Value::Float(_), Value::Float(_)) => {}
+        _ if path.contains("pptrCurveMapping[") => {}
         _ if a != b => out.push(format!("{path}: {a:?} vs {b:?}")),
         _ => {}
     }
 }
 
 #[test]
-fn clips_compile_as_unity_does() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/unity-ref/clip-weighted");
+fn weighted_clips_compile_as_unity_does() {
+    check("clip-weighted", 12);
+}
+
+#[test]
+fn clip_bindings_compile_as_unity_does() {
+    check("clip-bindings", 9);
+}
+
+fn check(fixture: &str, count: usize) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/unity-ref")
+        .join(fixture);
     let bundle = std::fs::read(dir.join("compiled.unity3d")).unwrap();
     let b = UnityFsBundle::parse(bundle, &LoadOptions::default()).unwrap();
     let f = SerializedFile::parse(b.read_node(&b.nodes()[0].clone()).unwrap()).unwrap();
@@ -74,6 +90,6 @@ fn clips_compile_as_unity_does() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 12);
+    assert_eq!(checked, count);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
