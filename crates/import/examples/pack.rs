@@ -2,17 +2,22 @@
 //!
 //! usage: cargo run --release -p import --example pack -- <file.unitypackage> <prefab path> <out.vrca>
 //!        [--blueprint <id>] [--shaders <source dir> <CGIncludes dir>] [--shader-cache <dir>]
+//!        [--texture-cache <dir>]
 //!
 //! `--shaders` builds the package's shaders (Windows): their sources are written under
 //! `<source dir>`, and `<CGIncludes dir>` is Unity's built-in includes
 //! (`fixtures/large/builtin_shaders-2022.3.22f1/CGIncludes`). Compiled variants are cached in
-//! `--shader-cache` (default `target/shader-cache/variants`, shared with the renderer).
+//! `--shader-cache` (default `target/shader-cache/variants`, shared with the renderer), and
+//! encoded textures in `--texture-cache`. Prints where the time went.
 
-use builder::pack::{PackOptions, pack};
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+use builder::pack::{Loaded, PackOptions, ShaderBuild, Source, pack};
 use import::pack_source::PackageSource;
 use import::project::Project;
 
-const USAGE: &str = "usage: pack <file.unitypackage> <prefab path> <out.vrca> [--blueprint <id>] [--shaders <source dir> <CGIncludes dir>] [--shader-cache <dir>]";
+const USAGE: &str = "usage: pack <file.unitypackage> <prefab path> <out.vrca> [--blueprint <id>] [--shaders <source dir> <CGIncludes dir>] [--shader-cache <dir>] [--texture-cache <dir>]";
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -22,12 +27,14 @@ fn main() {
     };
     let mut opts = PackOptions::default();
     let mut shaders = None;
+    let mut textures = None;
     let mut cache = String::from("target/shader-cache/variants");
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--blueprint" => opts.blueprint_id = Some(it.next().expect(USAGE).clone()),
             "--shader-cache" => cache = it.next().expect(USAGE).clone(),
+            "--texture-cache" => textures = Some(it.next().expect(USAGE).clone()),
             "--shaders" => {
                 let dir = it.next().expect(USAGE);
                 let inc = it.next().expect(USAGE);
@@ -36,10 +43,14 @@ fn main() {
             _ => panic!("unknown argument {a}\n{USAGE}"),
         }
     }
-    let t = std::time::Instant::now();
+    let t = Instant::now();
     let mut project = Project::open_unitypackage(pkg.as_ref()).unwrap();
     let trees = project.trees().clone();
+    let read = t.elapsed();
     let mut source = PackageSource::new(&mut project);
+    if let Some(dir) = &textures {
+        source = source.with_texture_cache(dir.as_ref());
+    }
     if let Some((dir, inc)) = &shaders {
         source = source
             .with_shaders(import::pack_source::ShaderDirs {
@@ -49,9 +60,26 @@ fn main() {
             })
             .unwrap();
     }
+    let sources = t.elapsed() - read;
     let (guid, root) = source.prefab_root(prefab).unwrap();
-    let packed = pack(&trees, &mut source, (&guid, root), &opts).unwrap();
+    let mut timed = Timed {
+        inner: source,
+        times: BTreeMap::new(),
+    };
+    let t_pack = Instant::now();
+    let packed = pack(&trees, &mut timed, (&guid, root), &opts).unwrap();
+    let packing = t_pack.elapsed();
     std::fs::write(out, &packed.bytes).unwrap();
+    println!("read package {read:.1?}, write shader sources {sources:.1?}, pack {packing:.1?}");
+    let mut spent = Duration::ZERO;
+    for (what, (n, d)) in &timed.times {
+        println!("  {what}: {n} in {d:.1?}");
+        spent += *d;
+    }
+    println!(
+        "  rest of pack (walk, serialize, compress): {:.1?}",
+        packing - spent
+    );
     println!(
         "{} objects, {} bytes in {:.1?}",
         packed.objects,
@@ -60,5 +88,52 @@ fn main() {
     );
     for w in &packed.warnings {
         println!("left out: {w}");
+    }
+}
+
+/// Times each kind of object a [`Source`] loads.
+struct Timed<S> {
+    inner: S,
+    times: BTreeMap<String, (usize, Duration)>,
+}
+
+impl<S> Timed<S> {
+    fn add(&mut self, what: String, d: Duration) {
+        let e = self.times.entry(what).or_default();
+        e.0 += 1;
+        e.1 += d;
+    }
+}
+
+impl<S: Source> Source for Timed<S> {
+    fn load(&mut self, guid: &str, path_id: i64) -> Result<Option<Loaded>, String> {
+        let t = Instant::now();
+        let r = self.inner.load(guid, path_id);
+        let what = match &r {
+            Ok(Some(Loaded::Object { class_id, .. })) => format!("load class {class_id}"),
+            Ok(Some(Loaded::Script { script, .. })) => format!("load {script}"),
+            Ok(Some(Loaded::Shader)) => "load shader".into(),
+            Ok(Some(Loaded::Unsupported(_))) => "load unsupported".into(),
+            Ok(None) => "load missing".into(),
+            Err(_) => "load failed".into(),
+        };
+        self.add(what, t.elapsed());
+        r
+    }
+
+    fn guid(&self, file_id: i64) -> Option<String> {
+        self.inner.guid(file_id)
+    }
+
+    fn build_shader(
+        &mut self,
+        guid: &str,
+        path_id: i64,
+        material_keywords: &[Vec<String>],
+    ) -> Result<ShaderBuild, String> {
+        let t = Instant::now();
+        let r = self.inner.build_shader(guid, path_id, material_keywords);
+        self.add("build shader".into(), t.elapsed());
+        r
     }
 }
