@@ -12,6 +12,7 @@ pub mod digest;
 pub mod http;
 pub mod signature;
 pub mod upload;
+pub mod uploader;
 
 pub use cookies::Cookies;
 
@@ -86,6 +87,16 @@ impl Session {
     }
 
     fn get(&self, path: &str) -> Result<http::Response, String> {
+        self.send("GET", path, None)
+    }
+
+    /// One API request with the session's cookies and the client headers.
+    fn send(
+        &self,
+        method: &str,
+        path: &str,
+        json: Option<&serde_json::Value>,
+    ) -> Result<http::Response, String> {
         let mut headers = vec![http::Header {
             name: "Cookie",
             value: self.cookies.header(),
@@ -104,12 +115,26 @@ impl Session {
                 value: mac,
             });
         }
+        headers.push(http::Header {
+            name: "Accept",
+            value: "application/json".into(),
+        });
+        let body = match json {
+            Some(v) => {
+                headers.push(http::Header {
+                    name: "Content-Type",
+                    value: "application/json".into(),
+                });
+                serde_json::to_vec(v).map_err(|e| e.to_string())?
+            }
+            None => Vec::new(),
+        };
         http::request(
             &self.user_agent,
-            "GET",
+            method,
             &format!("{API}{path}"),
             &headers,
-            &[],
+            &body,
         )
     }
 
@@ -174,4 +199,65 @@ fn api_error(r: &http::Response) -> String {
         return format!("VRChat API error {}: {}", r.status, m.trim_matches('"'));
     }
     format!("VRChat API error {}", r.status)
+}
+
+/// The live uploader transport: real requests on the user's account.
+#[cfg(all(windows, feature = "upload"))]
+impl uploader::Transport for Session {
+    fn api(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value, String> {
+        let r = self.send(method, path, body)?;
+        if !r.ok() {
+            return Err(format!("{method} {}: {}", redact_path(path), api_error(&r)));
+        }
+        if r.body.is_empty() {
+            return Ok(serde_json::Value::Null);
+        }
+        serde_json::from_slice(&r.body)
+            .map_err(|e| format!("{method} {}: bad JSON: {e}", redact_path(path)))
+    }
+
+    fn put_presigned(
+        &mut self,
+        url: &str,
+        body: &[u8],
+        content_type: Option<&str>,
+        content_md5: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        // No VRChat cookies or client headers: the URL carries its own authorization.
+        let mut headers = Vec::new();
+        if let Some(t) = content_type {
+            headers.push(http::Header {
+                name: "Content-Type",
+                value: t.to_string(),
+            });
+        }
+        if let Some(m) = content_md5 {
+            headers.push(http::Header {
+                name: "Content-MD5",
+                value: m.to_string(),
+            });
+        }
+        let r = http::request(&self.user_agent, "PUT", url, &headers, body)?;
+        if !r.ok() {
+            // The URL is a signed credential: never echo it.
+            return Err(format!("storage upload failed with HTTP {}", r.status));
+        }
+        Ok(r.etag)
+    }
+
+    fn sleep(&mut self, ms: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
+
+/// An API path for error messages, without its query (which can hold part numbers only, but
+/// keep messages short).
+#[cfg(all(windows, feature = "upload"))]
+fn redact_path(path: &str) -> &str {
+    path.split('?').next().unwrap_or(path)
 }

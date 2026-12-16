@@ -13,9 +13,9 @@
 //!      `Content-MD5` to the raw MD5 bytes (serialized base64), and reads the `ETag` from the
 //!      response.
 //!    - `PUT /file/{fileId}/{versionId}/{fileType}/finish`. A single-part (simple) upload sends
-//!      no body; a multipart upload sends `{ etags: [...] }` (plus deprecated `maxParts` /
-//!      `nextPartNumber` = `"0"`). The SDK chooses simple vs multipart by size, so a small part
-//!      (the signature, usually) finishes with no etags and a large one (the bundle) with them.
+//!      no body; a multipart upload sends `{ etags: [...] }`. The server chooses which (each
+//!      part's `category` in the new version); this plan assumes a small signature and a large
+//!      bundle. The executor that follows the server is [`crate::uploader`].
 //! 4. Create or update the avatar record so its `assetUrl` points at the new file version. (Out
 //!    of scope here; the caller owns the avatar record.)
 //!

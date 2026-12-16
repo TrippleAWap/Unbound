@@ -1,19 +1,21 @@
 //! Writes the Phase 1 slice avatar.
 //!
-//! `build-slice <out.vrca> [--name NAME] [--no-test-marker] [--no-pipeline] [--no-descriptor]
+//! `build-slice <out.vrca> [--name NAME] [--blueprint-id avtr_…] [--no-test-marker] [--no-pipeline] [--no-descriptor]
 //! [--no-animator] [--material none|builtin-extra|inline-standard|inline-no-shader]
 //! [--shader <file.shader> --cg-includes <CGIncludes dir> [--color NAME=r,g,b,a]...
 //! [--keyword KEYWORD]...]`
 //!
 //! `--shader` compiles the shader into the bundle and puts it on the cube (Windows only);
 //! `--keyword` enables a keyword on the cube's material (and builds its variants).
+//! `--blueprint-id` is the avatar id the bundle is uploaded as (its PipelineManager's
+//! `blueprintId`, reserved by `POST /avatars`).
 
 use std::path::{Path, PathBuf};
 
 use builder::slice::{SliceMaterial, SliceOptions, build_slice};
 use builder::typetrees::TypeTrees;
 
-const USAGE: &str = "usage: build-slice <out.vrca> [--name NAME] [--no-test-marker] [--no-pipeline] [--no-descriptor] [--no-animator] [--material none|builtin-extra|inline-standard|inline-no-shader] [--shader FILE --cg-includes DIR [--color NAME=r,g,b,a]... [--keyword KEYWORD]...]";
+const USAGE: &str = "usage: build-slice <out.vrca> [--name NAME] [--blueprint-id avtr_…] [--no-test-marker] [--no-pipeline] [--no-descriptor] [--no-animator] [--material none|builtin-extra|inline-standard|inline-no-shader] [--shader FILE --cg-includes DIR [--color NAME=r,g,b,a]... [--keyword KEYWORD]...]";
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -25,6 +27,7 @@ fn main() {
     while let Some(a) = args.next() {
         match a.as_str() {
             "--name" => opts.name = args.next().expect("--name value"),
+            "--blueprint-id" => opts.blueprint_id = args.next().expect("--blueprint-id value"),
             "--no-test-marker" => opts.test_marker = false,
             "--no-pipeline" => opts.pipeline_manager = false,
             "--no-descriptor" => opts.descriptor = false,

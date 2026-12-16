@@ -15,7 +15,11 @@ windows = { version = "0.62", features = [
 ] }
 
 [features]
-# Reserved for the live upload executor (the real file/version/S3 requests), which is not
-# implemented yet. The upload *planner* (`upload::plan`, which sends nothing) and reads (login,
-# listing avatars) are always available; a live upload will touch the user's real account.
+# The live upload transport (`Session` as an `uploader::Transport`: real file/version/S3
+# requests on the user's account). The uploader logic itself, the dry-run planner and reads
+# (login, listing avatars) are always available.
 upload = []
+
+[[example]]
+name = "upload_avatar"
+required-features = ["upload"]

@@ -9,6 +9,8 @@ use windows::core::PCWSTR;
 pub struct Response {
     pub status: u16,
     pub body: Vec<u8>,
+    /// The `ETag` header without its quotes (S3 returns one per uploaded part).
+    pub etag: Option<String>,
 }
 
 impl Response {
@@ -108,6 +110,10 @@ pub fn request(
         if session.0.is_null() {
             return Err(format!("WinHttpOpen failed: {}", last_error()));
         }
+        // Resolve and connect within a minute; sending and receiving an upload part may take
+        // up to an hour, as the SDK allows (its 100 MB parts on a slow uplink).
+        WinHttpSetTimeouts(session.0, 60_000, 60_000, 3_600_000, 3_600_000)
+            .map_err(|e| format!("WinHttpSetTimeouts: {e}"))?;
         let connect = Handle(WinHttpConnect(
             session.0,
             PCWSTR(wide(&u.host).as_ptr()),
@@ -159,6 +165,8 @@ pub fn request(
             .map_err(|e| format!("WinHttpReceiveResponse: {e}"))?;
 
         let status = query_status(request.0)?;
+        let etag = query_text(request.0, WINHTTP_QUERY_ETAG)
+            .map(|t| t.trim_matches(|c| c == '"' || c == '\'').to_string());
         let mut out = Vec::new();
         loop {
             let mut avail = 0u32;
@@ -182,7 +190,11 @@ pub fn request(
                 break;
             }
         }
-        Ok(Response { status, body: out })
+        Ok(Response {
+            status,
+            body: out,
+            etag,
+        })
     }
 }
 
@@ -202,6 +214,25 @@ unsafe fn query_status(request: *mut core::ffi::c_void) -> Result<u16, String> {
     }
     .map_err(|e| format!("reading status code: {e}"))?;
     Ok(code as u16)
+}
+
+/// A response header as text, if present.
+unsafe fn query_text(request: *mut core::ffi::c_void, info: u32) -> Option<String> {
+    let mut buf = vec![0u16; 256];
+    let mut len = (buf.len() * 2) as u32;
+    unsafe {
+        WinHttpQueryHeaders(
+            request,
+            info,
+            PCWSTR::null(),
+            Some(buf.as_mut_ptr() as *mut _),
+            &mut len,
+            std::ptr::null_mut(),
+        )
+    }
+    .ok()?;
+    buf.truncate(len as usize / 2);
+    Some(String::from_utf16_lossy(&buf))
 }
 
 fn last_error() -> String {

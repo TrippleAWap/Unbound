@@ -1,14 +1,15 @@
 # VRChat avatar upload protocol
 
-How a built avatar bundle (`.vrca`) is pushed to VRChat (PLAN §6 D1, Phase 7). This covers
-authentication and the file API; building the bundle itself is Phase 5, and creating/updating the
-avatar record (so its `assetUrl` points at the new file version) is the caller's job.
+How a built avatar bundle (`.vrca`) is pushed to VRChat (PLAN §6 D1, Phase 7): authentication,
+the avatar record, and the file API. Building the bundle itself is Phase 5.
 
-Status: **login is implemented and verified live**; the upload flow below is implemented as a
-**dry-run planner only** (`crates/vrchat-api/src/upload.rs::plan`) that computes every value and
-lays out the request sequence without sending. No live upload has been performed. The protocol
-and the signature format are confirmed from the **VRChat SDK's own source** (`com.vrchat.base`
-3.10.7: `Editor/.../API/VRCApi.cs`, `Runtime/.../Scripts/ApiFileHelper.cs`, and the bundled
+Status: **login is implemented and verified live.** The whole upload (avatar record, file
+versions, simple and multipart S3 parts, retries and cleanup) is implemented as a port of the
+SDK's own code (`crates/vrchat-api/src/uploader.rs`) and tested end to end against a fake API;
+the live transport is `Session` behind the `upload` feature, driven by the `upload_avatar`
+example. **No live upload has been performed yet.** The protocol and the signature format come
+from the **VRChat SDK's own source** (`com.vrchat.base` 3.10.7: `Editor/.../API/VRCApi.cs`,
+`VRCFile.cs`, `VRCTools.cs`, `Runtime/.../Scripts/ApiFileHelper.cs`, and the bundled
 `Runtime/.../librsync/librsync.net.dll`), not guessed.
 
 ## 1. Authentication
@@ -36,6 +37,36 @@ Verified live against `GET /auth/user` (returns `displayName`, `id`) and
 `GET /avatars?user=me`. `X-Client-Version`/`X-Unity-Version` track the shipped build and need
 updating when VRChat ships a new client.
 
+The SDK itself signs in on its own (not with the client's token) and sends `User-Agent:
+VRC.Core.BestHTTP`, `X-MacAddress` (its device id), `X-SDK-Version`, `X-Platform`,
+`X-Unity-Version` and `Accept: application/json`; cookies go only to the API host, never to the
+presigned storage URLs. We send the client headers above with the client's session; whether the
+API accepts avatar writes from a client-derived token is the open question a first live upload
+answers.
+
+## 1a. The avatar record
+
+A **new** avatar (`CreateAvatarRecord`, then `CreateNewAvatar`):
+
+1. `POST /avatars` `{ name, description, tags, releaseStatus, platform, unityVersion,
+   assetVersion: 1 }` reserves an id (`avtr_…`) with `pendingUpload: true`.
+2. The bundle is built with that id as its PipelineManager `blueprintId` (the SDK reserves
+   first for exactly this).
+3. `GET /avatars/{id}` must still say `pendingUpload`; then the bundle and a thumbnail are each
+   uploaded as a **new** file (§2), and
+4. `PUT /avatars/{id}` `{ name, description, assetUrl, imageUrl, tags, releaseStatus, platform,
+   unityVersion, assetVersion: 1 }` (plus `primaryStyle`/`secondaryStyle` when set) links them.
+
+An **existing** avatar (`UpdateAvatarBundle`): `GET /avatars/{id}`, take the file id from its
+newest `unityPackages` entry for the platform (else `assetUrl`), upload a new version of that
+file, then `PUT /avatars/{id}` `{ assetUrl, platform, unityVersion, assetVersion: 1 }`. A new
+thumbnail (`UpdateAvatarImage`): the same against `imageUrl`, then `PUT { imageUrl }`.
+
+Values: `platform` = `standalonewindows`, `unityVersion` = `2022.3.22f1`, `releaseStatus` =
+`private` / `public`. File record names are `Avatar - {name} - Asset bundle - {unityVersion}_1_
+standalonewindows_Release` (and `- Image -` for the thumbnail). The thumbnail is a PNG
+(`image/png`).
+
 ## 2. File upload flow
 
 For an avatar, upload the bundle as a file, then its rsync signature.
@@ -47,17 +78,25 @@ For an avatar, upload the bundle as a file, then its rsync signature.
 2. `POST /file/{fileId}` `{ signatureMd5, signatureSizeInBytes, fileMd5, fileSizeInBytes }` → a
    new version. `signature*` required; `file*` present for a full (non-delta) upload. All MD5s are
    **base64** of the raw digest bytes (`Convert.ToBase64String`), same as the S3 `Content-MD5`.
-3. For `fileType` = `file`, then `signature`:
-   - `PUT /file/{fileId}/{versionId}/{fileType}/start` → `{ url }`, a presigned AWS S3 URL
-     (carries `AWSAccessKeyId`, `Expires`, `Signature`, `partNumber`, `uploadId`).
-   - `PUT <url>` with the part bytes. The SDK sets `Content-Type` to the file's mime
-     (`application/x-avatar` / `application/x-rsync-signature`) and `Content-MD5` to the raw MD5
-     bytes (HttpContent serializes it base64). It reads the `ETag` from the response.
-   - `PUT /file/{fileId}/{versionId}/{fileType}/finish`. A **simple** (single-part) upload sends
-     **no body**; a **multipart** upload sends `{ etags: [...] }`. The SDK picks simple vs
-     multipart by size, so the signature (small) finishes with no body and the bundle (large)
-     with ETags.
-4. Create or update the avatar record referencing the new file version. Out of scope here.
+3. For `fileType` = `file`, then `signature`, each only while its status is `waiting`. The
+   **server** decides how: the new version's `file.category` / `signature.category` is
+   `simple` or multipart.
+   - Simple: `PUT /file/{fileId}/{versionId}/{fileType}/start` → `{ url }` (presigned S3);
+     `PUT <url>` with the bytes, `Content-Type` = the mime (`application/x-avatar`,
+     `application/x-rsync-signature`, `image/png`) and `Content-MD5` = base64 MD5; then
+     `PUT …/finish` with **no body**.
+   - Multipart: `GET …/{fileType}/status` → `{ nextPartNumber, etags }` (resume point); parts of
+     100 MiB, count `max(1, floor(size / 100 MiB))`, the last taking the remainder; for each,
+     `PUT …/start?partNumber=n` → `{ url }`, `PUT <url>` with the slice (no content headers),
+     keep the response `ETag` without quotes; then `PUT …/finish` `{ etags: [...] }`.
+4. `GET /file/{fileId}` again (the SDK waits 5 s first); the version's `file.url` is the URL the
+   avatar record takes.
+
+Before step 2 the SDK cleans up: a latest version still `queued` or in `error` is deleted
+(`DELETE /file/{fileId}/{version}`). If the latest version holds the same MD5 it is retried
+only while `waiting` (else "already uploaded"); a different `waiting` version is deleted. A
+failed upload into a file created for it deletes the file (`DELETE /file/{fileId}`). Versions
+are numbered by position (`versions.length - 1` is the latest).
 
 `versionId` is an integer ≥ 1. `fileType` ∈ `file | signature | delta` (we use `file` and
 `signature`; delta is for incremental re-uploads and is not used for a first upload).
@@ -89,12 +128,10 @@ implemented and selectable but is not what VRChat uses.
 
 ## 4. Open questions
 
-- The multipart threshold and per-part mechanics for a very large bundle (the `partNumber` loop,
-  resuming from an existing version's ETags). The simple single-part path is fully mapped.
-- The avatar record create/update step (`VRCApi.CreateNewAvatar` / update, i.e.
-  `POST /avatars` / `PUT /avatars/{id}`) is not documented here yet.
-- No live upload has been performed, so the end-to-end round trip against the real API is
-  unverified even though each component is.
+- No live upload has been performed: whether the API accepts these writes from the client's
+  session (rather than an SDK sign-in) is unverified.
+- The SDK resumes a multipart upload by part number but reads the file from its start; we seek
+  to the part's offset (the evident intent).
 
 ## Implementation map
 
@@ -105,3 +142,6 @@ implemented and selectable but is not what VRChat uses.
 | MD5 / MD4 / base64 | `crates/vrchat-api/src/digest.rs` |
 | rsync signature | `crates/vrchat-api/src/signature.rs` |
 | upload planner (no live send) | `crates/vrchat-api/src/upload.rs` |
+| upload executor (SDK port, fake-API tests) | `crates/vrchat-api/src/uploader.rs` |
+| live transport | `crates/vrchat-api/src/lib.rs` (`impl Transport for Session`, feature `upload`) |
+| CLI | `crates/vrchat-api/examples/upload_avatar.rs` |
