@@ -154,6 +154,61 @@ pub struct VariantParams {
     pub textures: Vec<BindingParam>,
     /// Constant buffer bindings (kind 1) in register order.
     pub cbuffer_bindings: Vec<BindingParam>,
+    /// Inline sampler states (kind 4: no name, `index` = register, `extra` = state bits from
+    /// [`inline_sampler_state`]) in register order.
+    pub samplers: Vec<BindingParam>,
+}
+
+/// Unity's sampler state bits for an inline sampler (a sampler named after its filter and wrap
+/// modes, e.g. `sampler_linear_clampU_mirrorV`), or `None` when the name is not one. Bits 0-1
+/// filter (point 0, linear 1, trilinear 2), 2-3/4-5/6-7 wrap U/V/W (repeat 0, clamp 1, mirror 2,
+/// mirroronce 3), bit 8 compare, bits 9+ log2 of the anisotropy. Words are `_`-separated and
+/// case-insensitive; a wrap word ending in `u`, `v` or `w` sets that axis only. Fixture:
+/// Ref/InlineSampler.
+pub fn inline_sampler_state(name: &str) -> Option<u32> {
+    let lower = name.to_ascii_lowercase();
+    let (mut filter, mut wrap, mut state) = (None, false, 0u32);
+    for word in lower.split('_') {
+        match word {
+            "point" => filter = Some(0),
+            "linear" => filter = Some(1),
+            "trilinear" => filter = Some(2),
+            "compare" => state |= 1 << 8,
+            _ => {}
+        }
+        if let Some(n) = word.strip_prefix("aniso") {
+            let n: u32 = n.parse().ok()?;
+            if !matches!(n, 2 | 4 | 8 | 16) {
+                return None;
+            }
+            state |= n.trailing_zeros() << 9;
+        }
+        for (mode, bits) in [
+            ("mirroronce", 3),
+            ("mirror", 2),
+            ("clamp", 1),
+            ("repeat", 0),
+        ] {
+            let Some(rest) = word.strip_prefix(mode) else {
+                continue;
+            };
+            let axes: &[u32] = match rest {
+                "" => &[0, 1, 2],
+                "u" => &[0],
+                "v" => &[1],
+                "w" => &[2],
+                _ => continue,
+            };
+            for a in axes {
+                state = state & !(3 << (2 + 2 * a)) | bits << (2 + 2 * a);
+            }
+            wrap = true;
+            break;
+        }
+    }
+    // [uncertain] whether Unity accepts a name with only a filter or only a wrap mode, and
+    // what it defaults the other to; such names are refused here.
+    Some(state | filter.filter(|_| wrap)?)
 }
 
 /// Unity `ShaderParamType` for a D3D variable type. Unity stores `uint` as int (1).
@@ -258,12 +313,22 @@ pub fn variant_params(r: &Reflection) -> Result<VariantParams, String> {
                     t.input_type == input_type::TEXTURE
                         && (b.name == t.name || b.name == format!("sampler{}", t.name))
                 });
-                if !paired {
-                    return Err(format!(
-                        "sampler {} without a texture (inline sampler state) not supported yet",
-                        b.name
-                    ));
+                if paired {
+                    continue;
                 }
+                let state = inline_sampler_state(&b.name).ok_or_else(|| {
+                    format!(
+                        "sampler {} matches no texture and is not an inline sampler state name",
+                        b.name
+                    )
+                })?;
+                out.samplers.push(BindingParam {
+                    name: String::new(),
+                    kind: 4,
+                    index: b.bind_point as i32,
+                    extra: state as i32,
+                    texture_extra: None,
+                });
             }
             t => {
                 return Err(format!(
@@ -328,6 +393,12 @@ pub fn common_params(variants: &[VariantParams]) -> VariantParams {
         .filter(|t| in_all(variants, *t, |v| &v.cbuffer_bindings))
         .cloned()
         .collect();
+    out.samplers = first
+        .samplers
+        .iter()
+        .filter(|t| in_all(variants, *t, |v| &v.samplers))
+        .cloned()
+        .collect();
     out
 }
 
@@ -348,7 +419,8 @@ fn swap_remove_common<T: PartialEq + Clone>(list: &[T], common: &[T]) -> Vec<T> 
 
 /// A variant's parameter record: an empty unnamed group, one group per cbuffer with its
 /// non-common variables (vectors, then matrices), and its non-common bindings (textures,
-/// then cbuffers).
+/// then cbuffers, then inline samplers; [uncertain] where samplers go relative to the others:
+/// Ref/InlineSampler has only samplers left).
 pub fn param_entry(variant: &VariantParams, common: &VariantParams) -> ParamEntry {
     let mut groups = vec![ParamGroup {
         name: String::new(),
@@ -376,6 +448,7 @@ pub fn param_entry(variant: &VariantParams, common: &VariantParams) -> ParamEntr
         &variant.cbuffer_bindings,
         &common.cbuffer_bindings,
     ));
+    bindings.extend(swap_remove_common(&variant.samplers, &common.samplers));
     ParamEntry { groups, bindings }
 }
 
@@ -435,5 +508,32 @@ impl BlobBuilder {
     /// The finished blob bytes.
     pub fn finish(&self) -> Vec<u8> {
         crate::blob::encode_blob(&self.entries)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inline_sampler_state as state;
+
+    /// Values from Unity's Ref/InlineSampler build (`m_CommonParameters.m_Samplers` and the
+    /// per-variant kind-4 bindings).
+    #[test]
+    fn inline_sampler_states_match_unity() {
+        assert_eq!(state("sampler_point_clamp"), Some(84));
+        assert_eq!(state("sampler_linear_repeat"), Some(1));
+        assert_eq!(state("sampler_trilinear_clamp"), Some(86));
+        assert_eq!(state("sampler_point_repeat"), Some(0));
+        assert_eq!(state("sampler_linear_clampU_mirrorV"), Some(37));
+        assert_eq!(state("sampler_trilinear_mirroronce_aniso8"), Some(1790));
+        assert_eq!(state("sampler_LTCGI_trilinear_clamp_sampler"), Some(86));
+        assert_eq!(state("sampler_linear_clamp_compare"), Some(341));
+    }
+
+    #[test]
+    fn other_sampler_names_are_refused() {
+        assert_eq!(state("sampler_MainTex"), None);
+        assert_eq!(state("sampler_linear"), None);
+        assert_eq!(state("sampler_clamp"), None);
+        assert_eq!(state("sampler_point_clamp_aniso3"), None);
     }
 }

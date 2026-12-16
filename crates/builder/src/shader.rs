@@ -448,10 +448,15 @@ fn common_json(c: &VariantParams, names: &mut Names) -> Json {
         .iter()
         .map(|b| json!({ "m_NameIndex": names.get(&b.name), "m_Index": b.index, "m_ArraySize": 1 }))
         .collect();
+    let samplers: Vec<Json> = c
+        .samplers
+        .iter()
+        .map(|s| json!({ "sampler": s.extra as u32, "bindPoint": s.index }))
+        .collect();
     json!({
         "m_VectorParams": [], "m_MatrixParams": [], "m_TextureParams": textures,
         "m_BufferParams": [], "m_ConstantBuffers": cbuffers,
-        "m_ConstantBufferBindings": bindings, "m_UAVParams": [], "m_Samplers": [],
+        "m_ConstantBufferBindings": bindings, "m_UAVParams": [], "m_Samplers": samplers,
     })
 }
 

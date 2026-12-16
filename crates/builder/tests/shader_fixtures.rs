@@ -19,6 +19,7 @@ const FIXTURES: &[(&str, &str, &[&str])] = &[
     ("RefInputs.shader", "ref-inputs", &[]),
     ("RefStats.shader", "ref-stats", &[]),
     ("RefState.shader", "ref-state", &[]),
+    ("RefInlineSampler.shader", "ref-inlinesampler", &[]),
     ("RefKeywords.shader", "ref-keywords", &["_FEAT_ON", "LOCF"]),
     (
         "RefKeywordsMix.shader",

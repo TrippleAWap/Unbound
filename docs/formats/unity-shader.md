@@ -203,7 +203,7 @@ enum class ShaderBindingKind : i32 {
     ConstantBuffer = 1, // index = cbuffer register (b#)
     Buffer         = 2, // [uncertain] from uTinyRipper, not seen in a fixture
     UAV            = 3, // [uncertain] as above
-    Sampler        = 4, // [uncertain] as above
+    Sampler        = 4, // inline sampler state: name "", index = s# register, extra = InlineSamplerState (Ref/InlineSampler)
 };
 ```
 
@@ -405,8 +405,33 @@ struct ShaderBindingParam {
     ShaderAlignedString name;
     VAR(ShaderBindingKind, kind);
     VAR(lei32, index);          // register
-    VAR(lei32, extra);          // texture: register of the sampler named like it or "sampler"+name, else -1; others 0
+    VAR(lei32, extra);          // texture: register of the sampler named like it or "sampler"+name, else -1; sampler: InlineSamplerState; others 0
     VAR(le32, texture_extra, "kind == Texture: (TextureDimension << 1) | multisampled; 2D 4, 3D 6, Cube 8, 2DArray 10");
+};
+```
+
+### struct InlineSamplerState
+Source: `crates/shader-compiler/src/entries.rs:168`.
+
+A sampler that matches no texture (`sampler<Tex>` or the texture's own name) is an inline sampler
+state: its name, split at `_` and read case-insensitively, gives the state. Words: `point`,
+`linear`, `trilinear` (filter); `repeat`, `clamp`, `mirror`, `mirroronce` (all axes), or with a
+`u`/`v`/`w` suffix for one axis (`clampU_mirrorV`); `compare`; `aniso2/4/8/16`. Other words are
+ignored (`sampler_LTCGI_trilinear_clamp_sampler` is trilinear clamp). The name itself is not
+stored anywhere. The same value is `m_Samplers[].sampler` in the parsed form's
+`m_CommonParameters` (with `bindPoint` = register). Seen in Ref/InlineSampler: point_clamp 84,
+linear_repeat 1, trilinear_clamp 86, point_repeat 0, linear_clampU_mirrorV 37,
+trilinear_mirroronce_aniso8 1790, linear_clamp_compare 341. Bits numbered from the LSB.
+
+```cpp
+struct InlineSamplerState { // size: 4
+    u32 filter     : 2;  // bits 0..1    0 point, 1 linear, 2 trilinear
+    u32 wrap_u     : 2;  // bits 2..3    0 repeat, 1 clamp, 2 mirror, 3 mirroronce
+    u32 wrap_v     : 2;  // bits 4..5    as wrap_u
+    u32 wrap_w     : 2;  // bits 6..7    as wrap_u
+    u32 compare    : 1;  // bit 8        comparison sampler
+    u32 aniso_log2 : 4;  // bits 9..12   log2(anisoN), 0 without; [uncertain] field width, only aniso8 seen
+    u32 unused     : 19; // bits 13..31  zero in every fixture
 };
 ```
 
@@ -422,7 +447,8 @@ Order, reproduced byte for byte for the three reference shaders (`blob_matches_u
 group's params are the variant's used scalar/vector variables, then its matrices, each list in
 offset order with the common ones removed by **swap-remove** (walk the list; a common element is
 replaced by the current last one, which is checked next). Bindings are the textures, then the
-cbuffer bindings, each in register order with the same swap-remove. Standard's
+cbuffer bindings, then the inline samplers (Ref/InlineSampler, where only samplers are left),
+each in register order with the same swap-remove. Standard's
 `UnityLighting [unity_SHAb, unity_SHAr, unity_SHAg]` and Ref/Inputs' single-pass-stereo
 `[UnityStereoEyeIndex, UnityStereoGlobals]` show the effect.
 
@@ -642,8 +668,9 @@ Entry 7, the fragment program without keywords (264 bytes at 0xaf4), up to the D
 | `DxbcStat` | `crates/shader-compiler/src/dxbc.rs:87`, indices `:141` |
 | `DxbcRdef*` | `crates/shader-compiler/src/dxbc.rs:287` |
 | Stats, resource counts, bind channels | `crates/shader-compiler/src/entries.rs:56`, `:83` |
-| Parameters, common split, swap-remove | `crates/shader-compiler/src/entries.rs:193`, `:290`, `:329`, `:345` |
-| Entry order and dedup | `crates/shader-compiler/src/entries.rs:407` |
+| Parameters, common split, swap-remove | `crates/shader-compiler/src/entries.rs:243`, `:350`, `:402`, `:419` |
+| `InlineSamplerState` | `crates/shader-compiler/src/entries.rs:168` |
+| Entry order and dedup | `crates/shader-compiler/src/entries.rs:468` |
 | Unity's compile recipe | `crates/shader-compiler/src/unity.rs:1` |
 | `ShaderPropertyType`, `ShaderPropertyFlags` | `crates/builder/src/shader.rs:65` |
 | Parsed form: tags, requirements, state | `crates/builder/src/shader.rs:114`, `:49`, `:255` |
@@ -662,12 +689,16 @@ Entry 7, the fragment program without keywords (264 bytes at 0xaf4), up to the D
   `crates/builder/src/shader.rs`).
 - `D3D11ProgramHeader.extra`: 32 bytes, zero in every fixture program.
 - Program stats: derived from five Ref/Stats passes and Ref/Unlit/Inputs; untested with geometry/hull/domain programs.
-- Struct cbuffer variables, bool globals, buffers, UAVs and samplers without a texture: no fixture yet; `entries.rs` refuses them.
+- Struct cbuffer variables, bool globals, buffers and UAVs: no fixture yet; `entries.rs` refuses them.
+- Inline samplers: whether Unity accepts a name with only a filter or only a wrap word, and
+  what it defaults the other to (`entries.rs` refuses such names, like names with no state
+  words); the aniso field width; where non-common samplers go when textures or cbuffer bindings
+  are also left in a variant's record.
 - The off-keyword preamble's platform list comes from one dump (linear, Tier1); whether it
   varies with graphics settings, and whether `UNITY_COLORSPACE_GAMMA` leaves it in gamma
   projects, is unconfirmed.
-- `ShaderVertexComponent` 4 never seen; geometry/hull/domain program types and Buffer/UAV/
-  Sampler bindings are from third-party enums, not fixtures.
+- `ShaderVertexComponent` 4 never seen; geometry/hull/domain program types and Buffer/UAV
+  bindings are from third-party enums, not fixtures.
 - Whether `segment` is ever non-zero (large shaders split into several LZ4 segments?).
 - `m_IsPartialCB` in the parsed form was true for every common cbuffer seen.
 - `m_EditorDataHash` (Hash128 per platform) and `m_State.gpuProgramID` (rising per pass within
