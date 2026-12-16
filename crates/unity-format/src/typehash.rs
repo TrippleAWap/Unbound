@@ -96,17 +96,24 @@ impl Md4 {
     /// Appends bytes.
     pub fn update(&mut self, mut data: &[u8]) {
         self.len = self.len.wrapping_add(data.len() as u64);
-        while !data.is_empty() {
+        if self.buf_len > 0 {
             let take = (64 - self.buf_len).min(data.len());
             self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
             self.buf_len += take;
             data = &data[take..];
-            if self.buf_len == 64 {
-                let block = self.buf;
-                self.compress(&block);
-                self.buf_len = 0;
+            if self.buf_len < 64 {
+                return;
             }
+            let block = self.buf;
+            self.compress(&block);
+            self.buf_len = 0;
         }
+        let (blocks, rest) = data.as_chunks::<64>();
+        for block in blocks {
+            self.compress(block);
+        }
+        self.buf[..rest.len()].copy_from_slice(rest);
+        self.buf_len = rest.len();
     }
 
     /// The 16-byte digest.
@@ -126,73 +133,81 @@ impl Md4 {
 
     fn compress(&mut self, block: &[u8; 64]) {
         let mut x = [0u32; 16];
-        for (i, w) in x.iter_mut().enumerate() {
-            *w = u32::from_le_bytes([
-                block[i * 4],
-                block[i * 4 + 1],
-                block[i * 4 + 2],
-                block[i * 4 + 3],
-            ]);
+        for (w, b) in x.iter_mut().zip(block.as_chunks::<4>().0) {
+            *w = u32::from_le_bytes(*b);
         }
         let [mut a, mut b, mut c, mut d] = self.state;
         let f = |x: u32, y: u32, z: u32| (x & y) | (!x & z);
         let g = |x: u32, y: u32, z: u32| (x & y) | (x & z) | (y & z);
         let h = |x: u32, y: u32, z: u32| x ^ y ^ z;
-        for i in 0..16 {
-            let s = [3, 7, 11, 19][i % 4];
-            let (p, q, r, s0) = rotate4(i, a, b, c, d);
-            let v = p
-                .wrapping_add(f(q, r, s0))
+        // Round 1: words in order.
+        for i in (0..16).step_by(4) {
+            a = a.wrapping_add(f(b, c, d)).wrapping_add(x[i]).rotate_left(3);
+            d = d
+                .wrapping_add(f(a, b, c))
+                .wrapping_add(x[i + 1])
+                .rotate_left(7);
+            c = c
+                .wrapping_add(f(d, a, b))
+                .wrapping_add(x[i + 2])
+                .rotate_left(11);
+            b = b
+                .wrapping_add(f(c, d, a))
+                .wrapping_add(x[i + 3])
+                .rotate_left(19);
+        }
+        // Round 2: words by column.
+        const K2: u32 = 0x5a82_7999;
+        for i in 0..4 {
+            a = a
+                .wrapping_add(g(b, c, d))
                 .wrapping_add(x[i])
-                .rotate_left(s);
-            set4(i, &mut a, &mut b, &mut c, &mut d, v);
+                .wrapping_add(K2)
+                .rotate_left(3);
+            d = d
+                .wrapping_add(g(a, b, c))
+                .wrapping_add(x[i + 4])
+                .wrapping_add(K2)
+                .rotate_left(5);
+            c = c
+                .wrapping_add(g(d, a, b))
+                .wrapping_add(x[i + 8])
+                .wrapping_add(K2)
+                .rotate_left(9);
+            b = b
+                .wrapping_add(g(c, d, a))
+                .wrapping_add(x[i + 12])
+                .wrapping_add(K2)
+                .rotate_left(13);
         }
-        for i in 0..16 {
-            let s = [3, 5, 9, 13][i % 4];
-            let k = (i % 4) * 4 + i / 4;
-            let (p, q, r, s0) = rotate4(i, a, b, c, d);
-            let v = p
-                .wrapping_add(g(q, r, s0))
-                .wrapping_add(x[k])
-                .wrapping_add(0x5a82_7999)
-                .rotate_left(s);
-            set4(i, &mut a, &mut b, &mut c, &mut d, v);
-        }
-        const ORDER: [usize; 16] = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15];
-        for (i, &k) in ORDER.iter().enumerate() {
-            let s = [3, 9, 11, 15][i % 4];
-            let (p, q, r, s0) = rotate4(i, a, b, c, d);
-            let v = p
-                .wrapping_add(h(q, r, s0))
-                .wrapping_add(x[k])
-                .wrapping_add(0x6ed9_eba1)
-                .rotate_left(s);
-            set4(i, &mut a, &mut b, &mut c, &mut d, v);
+        // Round 3: words in bit-reversed order.
+        const K3: u32 = 0x6ed9_eba1;
+        for i in [0, 2, 1, 3] {
+            a = a
+                .wrapping_add(h(b, c, d))
+                .wrapping_add(x[i])
+                .wrapping_add(K3)
+                .rotate_left(3);
+            d = d
+                .wrapping_add(h(a, b, c))
+                .wrapping_add(x[i + 8])
+                .wrapping_add(K3)
+                .rotate_left(9);
+            c = c
+                .wrapping_add(h(d, a, b))
+                .wrapping_add(x[i + 4])
+                .wrapping_add(K3)
+                .rotate_left(11);
+            b = b
+                .wrapping_add(h(c, d, a))
+                .wrapping_add(x[i + 12])
+                .wrapping_add(K3)
+                .rotate_left(15);
         }
         self.state[0] = self.state[0].wrapping_add(a);
         self.state[1] = self.state[1].wrapping_add(b);
         self.state[2] = self.state[2].wrapping_add(c);
         self.state[3] = self.state[3].wrapping_add(d);
-    }
-}
-
-/// Operands of step `i`: the register being updated, then the other three in round order
-/// (A: a,b,c,d; D: d,a,b,c; C: c,d,a,b; B: b,c,d,a).
-fn rotate4(i: usize, a: u32, b: u32, c: u32, d: u32) -> (u32, u32, u32, u32) {
-    match i % 4 {
-        0 => (a, b, c, d),
-        1 => (d, a, b, c),
-        2 => (c, d, a, b),
-        _ => (b, c, d, a),
-    }
-}
-
-fn set4(i: usize, a: &mut u32, b: &mut u32, c: &mut u32, d: &mut u32, v: u32) {
-    match i % 4 {
-        0 => *a = v,
-        1 => *d = v,
-        2 => *c = v,
-        _ => *b = v,
     }
 }
 
@@ -227,11 +242,15 @@ mod tests {
     #[test]
     fn md4_split_updates_match_one_shot() {
         let data: Vec<u8> = (0..300u32).map(|i| i as u8).collect();
-        let mut h = Md4::new();
-        for chunk in data.chunks(7) {
-            h.update(chunk);
+        // Splits shorter and longer than a block, so whole blocks are hashed both from the
+        // buffer and straight from the input.
+        for size in [1, 7, 63, 64, 65, 129] {
+            let mut h = Md4::new();
+            for chunk in data.chunks(size) {
+                h.update(chunk);
+            }
+            assert_eq!(hex(&h.finish()), md4(&data), "chunks of {size}");
         }
-        assert_eq!(hex(&h.finish()), md4(&data));
     }
 
     #[test]
