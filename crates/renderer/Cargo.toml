@@ -17,6 +17,14 @@ import = { path = "../import" }
 [target.'cfg(windows)'.dependencies]
 shader-compiler = { path = "../shader-compiler" }
 builder = { path = "../builder" }
+# The D3D11 backend (`scene::dx11`); already in the tree through wgpu's D3D12 backend.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+] }
 
 [features]
 # GPU tests (PLAN §8): run with --features gpu-tests -- --test-threads=1.

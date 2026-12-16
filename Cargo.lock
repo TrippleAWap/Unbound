@@ -1998,6 +1998,7 @@ dependencies = [
  "shaderlab",
  "unity-format",
  "wgpu",
+ "windows",
 ]
 
 [[package]]

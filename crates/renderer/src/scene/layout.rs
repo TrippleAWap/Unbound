@@ -104,7 +104,6 @@ pub(crate) struct StageMap {
 /// A vertex input: which vertex buffer slot it reads (0 = deformed position, normal and tangent;
 /// 1..=9 = the static channels, see `CHANNELS`), at which byte offset, how many floats.
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // `semantic*` are for D3D11 input layouts.
 pub(crate) struct VertexInput {
     /// Semantic as Unity names it (`POSITION`, `NORMAL`, `TANGENT`, `COLOR`, `TEXCOORD`).
     pub semantic: &'static str,
