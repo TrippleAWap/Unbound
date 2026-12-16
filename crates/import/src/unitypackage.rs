@@ -17,14 +17,13 @@ pub struct PackageAsset {
 }
 
 /// Reads a `.unitypackage` into assets keyed by GUID (32 lowercase hex digits).
+///
+/// The tar is read as it inflates: only the entries' contents are kept, not the whole archive.
 pub fn read(gz: impl Read) -> Result<BTreeMap<String, PackageAsset>, String> {
-    let mut tar = Vec::new();
-    flate2::read::GzDecoder::new(gz)
-        .read_to_end(&mut tar)
-        .map_err(|e| format!("gzip: {e}"))?;
+    let mut tar = std::io::BufReader::new(flate2::read::GzDecoder::new(gz));
     let mut assets: BTreeMap<String, PackageAsset> = BTreeMap::new();
-    for entry in tar_entries(&tar)? {
-        let (name, data) = entry?;
+    let mut long_name = None;
+    while let Some((name, data)) = next_entry(&mut tar, &mut long_name)? {
         let name = name.trim_start_matches("./");
         let Some((guid, kind)) = name.split_once('/') else {
             continue;
@@ -32,11 +31,11 @@ pub fn read(gz: impl Read) -> Result<BTreeMap<String, PackageAsset>, String> {
         let a = assets.entry(guid.to_string()).or_default();
         match kind {
             "pathname" => {
-                let text = String::from_utf8_lossy(data);
+                let text = String::from_utf8_lossy(&data);
                 a.path = text.lines().next().unwrap_or_default().trim().to_string();
             }
-            "asset" => a.data = Some(data.to_vec()),
-            "asset.meta" => a.meta = Some(data.to_vec()),
+            "asset" => a.data = Some(data),
+            "asset.meta" => a.meta = Some(data),
             // `preview.png` thumbnails and anything else.
             _ => {}
         }
@@ -50,62 +49,78 @@ pub fn read(gz: impl Read) -> Result<BTreeMap<String, PackageAsset>, String> {
     Ok(assets)
 }
 
-type TarEntry<'a> = Result<(String, &'a [u8]), String>;
-
-/// Regular-file entries of a ustar/GNU tar, with GNU long names and pax `path` records.
-fn tar_entries(tar: &[u8]) -> Result<impl Iterator<Item = TarEntry<'_>>, String> {
-    let mut pos = 0usize;
-    let mut long_name: Option<String> = None;
-    Ok(std::iter::from_fn(move || {
-        loop {
-            let header = tar.get(pos..pos + 512)?;
-            if header.iter().all(|&b| b == 0) {
-                return None;
+/// The next regular-file entry of a ustar/GNU tar, with GNU long names and pax `path`
+/// records; `None` at the end.
+fn next_entry(
+    tar: &mut impl Read,
+    long_name: &mut Option<String>,
+) -> Result<Option<(String, Vec<u8>)>, String> {
+    let io = |e: std::io::Error| format!("tar: {e}");
+    loop {
+        let mut header = [0u8; 512];
+        match tar.read_exact(&mut header) {
+            Ok(()) => {}
+            // Archives may end without the zero blocks.
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+            Err(e) => return Err(io(e)),
+        }
+        if header.iter().all(|&b| b == 0) {
+            return Ok(None);
+        }
+        let field = |a: usize, b: usize| {
+            let f = &header[a..b];
+            let end = f.iter().position(|&c| c == 0).unwrap_or(f.len());
+            String::from_utf8_lossy(&f[..end]).into_owned()
+        };
+        let size_text = field(124, 136);
+        let size = u64::from_str_radix(size_text.trim(), 8)
+            .map_err(|_| format!("tar: bad size {size_text:?}"))?;
+        let kind = header[156];
+        let mut name = field(0, 100);
+        let prefix = field(345, 500);
+        if !prefix.is_empty() && &header[257..262] == b"ustar" {
+            name = format!("{prefix}/{name}");
+        }
+        // Exactly sized (`read_to_end` would leave up to twice the capacity), in chunks so a
+        // corrupt size can't allocate more than the archive holds.
+        let mut data = Vec::new();
+        let mut left = size;
+        while left > 0 {
+            let n = left.min(64 << 20) as usize;
+            let start = data.len();
+            data.resize(start + n, 0);
+            tar.read_exact(&mut data[start..])
+                .map_err(|e| match e.kind() {
+                    std::io::ErrorKind::UnexpectedEof => {
+                        format!("tar: entry {name:?} runs past the end")
+                    }
+                    _ => io(e),
+                })?;
+            left -= n as u64;
+        }
+        data.shrink_to_fit();
+        let pad = size.div_ceil(512) * 512 - size;
+        std::io::copy(&mut tar.take(pad), &mut std::io::sink()).map_err(io)?;
+        match kind {
+            b'L' => {
+                let end = data.iter().position(|&c| c == 0).unwrap_or(data.len());
+                *long_name = Some(String::from_utf8_lossy(&data[..end]).into_owned());
             }
-            let field = |a: usize, b: usize| {
-                let f = &header[a..b];
-                let end = f.iter().position(|&c| c == 0).unwrap_or(f.len());
-                String::from_utf8_lossy(&f[..end]).into_owned()
-            };
-            let size_text = field(124, 136);
-            let Ok(size) = usize::from_str_radix(size_text.trim(), 8) else {
-                return Some(Err(format!("tar: bad size {size_text:?} at {pos}")));
-            };
-            let kind = header[156];
-            let mut name = field(0, 100);
-            let prefix = field(345, 500);
-            if !prefix.is_empty() && &header[257..262] == b"ustar" {
-                name = format!("{prefix}/{name}");
-            }
-            let start = pos + 512;
-            let Some(data) = tar.get(start..start + size) else {
-                return Some(Err(format!("tar: entry {name:?} runs past the end")));
-            };
-            pos = start + size.div_ceil(512) * 512;
-            match kind {
-                b'L' => {
-                    let end = data.iter().position(|&c| c == 0).unwrap_or(data.len());
-                    long_name = Some(String::from_utf8_lossy(&data[..end]).into_owned());
-                }
-                b'x' => {
-                    // pax records: "<len> key=value\n".
-                    for rec in String::from_utf8_lossy(data).lines() {
-                        if let Some(p) = rec
-                            .split_once(' ')
-                            .and_then(|(_, kv)| kv.strip_prefix("path="))
-                        {
-                            long_name = Some(p.to_string());
-                        }
+            b'x' => {
+                // pax records: "<len> key=value\n".
+                for rec in String::from_utf8_lossy(&data).lines() {
+                    if let Some(p) = rec
+                        .split_once(' ')
+                        .and_then(|(_, kv)| kv.strip_prefix("path="))
+                    {
+                        *long_name = Some(p.to_string());
                     }
                 }
-                b'0' | 0 => {
-                    let name = long_name.take().unwrap_or(name);
-                    return Some(Ok((name, data)));
-                }
-                _ => long_name = None,
             }
+            b'0' | 0 => return Ok(Some((long_name.take().unwrap_or(name), data))),
+            _ => *long_name = None,
         }
-    }))
+    }
 }
 
 #[cfg(test)]
