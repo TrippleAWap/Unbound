@@ -300,22 +300,22 @@ pub struct Controller {
     pub behaviours: Vec<Behaviour>,
 }
 
-fn f32_of(n: &Node, key: &str) -> f32 {
+pub(crate) fn f32_of(n: &Node, key: &str) -> f32 {
     n.get(key)
         .and_then(Node::as_str)
         .and_then(|s| s.trim().parse().ok())
         .unwrap_or(0.0)
 }
 
-fn i64_of(n: &Node, key: &str) -> i64 {
+pub(crate) fn i64_of(n: &Node, key: &str) -> i64 {
     n.get(key).and_then(Node::as_i64).unwrap_or(0)
 }
 
-fn bool_of(n: &Node, key: &str) -> bool {
+pub(crate) fn bool_of(n: &Node, key: &str) -> bool {
     i64_of(n, key) != 0
 }
 
-fn str_of(n: &Node, key: &str) -> String {
+pub(crate) fn str_of(n: &Node, key: &str) -> String {
     n.get(key)
         .and_then(Node::as_str)
         .unwrap_or("")
@@ -324,7 +324,7 @@ fn str_of(n: &Node, key: &str) -> String {
 }
 
 /// A `{fileID, guid}` reference: (fileID, guid if external).
-fn reference(n: Option<&Node>) -> Option<(i64, Option<String>)> {
+pub(crate) fn reference(n: Option<&Node>) -> Option<(i64, Option<String>)> {
     let n = n?;
     let id = n.get("fileID")?.as_i64()?;
     if id == 0 {
@@ -830,6 +830,8 @@ pub struct Descriptor {
     pub layers: Vec<PlayableLayer>,
     /// `expressionParameters` GUID.
     pub expression_parameters: Option<String>,
+    /// `expressionsMenu` GUID (the root of the action menu).
+    pub expressions_menu: Option<String>,
 }
 
 /// Finds the VRCAvatarDescriptor in a prefab's documents (by its `baseAnimationLayers` field).
@@ -844,6 +846,7 @@ pub fn descriptor(project: &Project, prefab_guid: &str) -> Result<Option<Descrip
     let n = &d.body;
     let mut out = Descriptor {
         expression_parameters: reference(n.get("expressionParameters")).and_then(|r| r.1),
+        expressions_menu: reference(n.get("expressionsMenu")).and_then(|r| r.1),
         ..Default::default()
     };
     let custom = bool_of(n, "customizeAnimationLayers");
