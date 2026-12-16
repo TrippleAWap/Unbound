@@ -2,13 +2,14 @@
 //!
 //! usage: cargo run --release -p import --example pack -- <file.unitypackage> <prefab path> <out.vrca>
 //!        [--blueprint <id>] [--shaders <source dir> <CGIncludes dir>] [--shader-cache <dir>]
-//!        [--texture-cache <dir>]
+//!        [--texture-cache <dir>] [--object-cache <dir>]
 //!
 //! `--shaders` builds the package's shaders (Windows): their sources are written under
 //! `<source dir>`, and `<CGIncludes dir>` is Unity's built-in includes
 //! (`fixtures/large/builtin_shaders-2022.3.22f1/CGIncludes`). Compiled variants are cached in
 //! `--shader-cache` (default `target/shader-cache/variants`, shared with the renderer), and
-//! encoded textures in `--texture-cache`. Prints where the time went.
+//! encoded textures in `--texture-cache`, converted meshes in `--object-cache`. Prints where
+//! the time went.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -17,7 +18,7 @@ use builder::pack::{Loaded, PackOptions, ShaderBuild, Source, pack};
 use import::pack_source::PackageSource;
 use import::project::Project;
 
-const USAGE: &str = "usage: pack <file.unitypackage> <prefab path> <out.vrca> [--blueprint <id>] [--shaders <source dir> <CGIncludes dir>] [--shader-cache <dir>] [--texture-cache <dir>]";
+const USAGE: &str = "usage: pack <file.unitypackage> <prefab path> <out.vrca> [--blueprint <id>] [--shaders <source dir> <CGIncludes dir>] [--shader-cache <dir>] [--texture-cache <dir>] [--object-cache <dir>]";
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -28,6 +29,7 @@ fn main() {
     let mut opts = PackOptions::default();
     let mut shaders = None;
     let mut textures = None;
+    let mut objects = None;
     let mut cache = String::from("target/shader-cache/variants");
     let mut it = rest.iter();
     while let Some(a) = it.next() {
@@ -35,6 +37,7 @@ fn main() {
             "--blueprint" => opts.blueprint_id = Some(it.next().expect(USAGE).clone()),
             "--shader-cache" => cache = it.next().expect(USAGE).clone(),
             "--texture-cache" => textures = Some(it.next().expect(USAGE).clone()),
+            "--object-cache" => objects = Some(it.next().expect(USAGE).clone()),
             "--shaders" => {
                 let dir = it.next().expect(USAGE);
                 let inc = it.next().expect(USAGE);
@@ -50,6 +53,9 @@ fn main() {
     let mut source = PackageSource::new(&mut project);
     if let Some(dir) = &textures {
         source = source.with_texture_cache(dir.as_ref());
+    }
+    if let Some(dir) = &objects {
+        source = source.with_object_cache(dir.as_ref());
     }
     if let Some((dir, inc)) = &shaders {
         source = source
