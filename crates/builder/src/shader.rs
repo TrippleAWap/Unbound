@@ -8,14 +8,14 @@
 //! properties, tags, render state. Not yet: surface shaders, UsePass/GrabPass,
 //! geometry/tessellation, fallbacks other than built-in Legacy shaders.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use serde_json::{Value as Json, json};
 use shader_compiler::entries::{BlobBuilder, CompiledVariant, VariantParams};
 use shader_compiler::unity::{
-    BlockKind, Environment, Program, Stage, VariantRequest, compile_variant_cached,
-    off_platform_keywords,
+    BlockKind, Environment, Program, Stage, VariantRequest, compile_variant,
+    compile_variant_cached, compile_variant_keyed, off_platform_keywords, variant_key,
 };
 use shaderlab::{Arg, NormalPass, Pass, Property, PropertyKind, StateCommand, SubShader};
 use unity_assets::typehash::Md4;
@@ -534,10 +534,10 @@ fn hash128(bytes: &[u8]) -> [u8; 16] {
 /// What compiling a variant of a pass needs besides the variant.
 struct PassUnit<'a> {
     opts: &'a ShaderOptions,
-    source: &'a str,
+    source: String,
     kind: BlockKind,
     pass_target: u32,
-    pass_define: Option<&'a str>,
+    pass_define: Option<String>,
     has_sets: bool,
 }
 
@@ -551,10 +551,58 @@ impl PassUnit<'_> {
         v: &Variant,
         table: &KeywordTable,
     ) -> Result<Program, String> {
+        let cache = self.opts.cache_dir.as_deref();
+        self.with_request(stage, entry, sv, v, table, |req| {
+            compile_variant_cached(&self.opts.env, req, cache)
+        })
+    }
+
+    /// [`variant_key`] of variant `v`.
+    fn key(
+        &self,
+        stage: Stage,
+        entry: &str,
+        sv: &StageVariants,
+        v: &Variant,
+        table: &KeywordTable,
+    ) -> Result<[u8; 16], String> {
+        self.with_request(stage, entry, sv, v, table, |req| {
+            variant_key(&self.opts.env, req)
+        })
+    }
+
+    /// [`Self::compile`] for a variant whose [`Self::key`] is known.
+    fn compile_keyed(
+        &self,
+        stage: Stage,
+        entry: &str,
+        sv: &StageVariants,
+        v: &Variant,
+        table: &KeywordTable,
+        key: &[u8; 16],
+    ) -> Result<Program, String> {
+        self.with_request(stage, entry, sv, v, table, |req| {
+            match self.opts.cache_dir.as_deref() {
+                Some(dir) => compile_variant_keyed(&self.opts.env, req, key, dir),
+                None => compile_variant(&self.opts.env, req),
+            }
+        })
+    }
+
+    /// Runs `f` with Unity's compile request for variant `v` of a stage.
+    fn with_request<R>(
+        &self,
+        stage: Stage,
+        entry: &str,
+        sv: &StageVariants,
+        v: &Variant,
+        table: &KeywordTable,
+        f: impl FnOnce(&VariantRequest<'_>) -> R,
+    ) -> R {
         let target = variant_target(self.pass_target, &v.keywords);
         let defines: Vec<String> = self
             .pass_define
-            .map(String::from)
+            .clone()
             .into_iter()
             .chain(v.keywords.iter().cloned())
             .collect();
@@ -567,20 +615,16 @@ impl PassUnit<'_> {
             .map(|&i| table.names[i].clone())
             .chain(off_platform_keywords(&self.opts.env).map(String::from))
             .collect();
-        compile_variant_cached(
-            &self.opts.env,
-            &VariantRequest {
-                source: self.source,
-                source_dir: self.opts.source_dir.clone(),
-                kind: self.kind,
-                stage,
-                entry,
-                target,
-                keywords: &defines,
-                off_keywords: self.has_sets.then_some(&off[..]),
-            },
-            self.opts.cache_dir.as_deref(),
-        )
+        f(&VariantRequest {
+            source: &self.source,
+            source_dir: self.opts.source_dir.clone(),
+            kind: self.kind,
+            stage,
+            entry,
+            target,
+            keywords: &defines,
+            off_keywords: self.has_sets.then_some(&off[..]),
+        })
     }
 }
 
@@ -652,14 +696,14 @@ pub fn compile_pass_variant(
     });
     let unit = PassUnit {
         opts,
-        source: &source,
+        source: source.clone(),
         kind: if program.hlsl {
             BlockKind::Hlsl
         } else {
             BlockKind::Cg
         },
         pass_target: pragmas.target.unwrap_or(25),
-        pass_define: pass_define.as_deref(),
+        pass_define,
         has_sets: !pragmas.keyword_sets.is_empty() || !pragmas.builtin_sets.is_empty(),
     };
     let mut table = KeywordTable::default();
@@ -691,15 +735,33 @@ pub fn compile_pass_variant(
     })
 }
 
-/// Compiles one pass and returns its JSON.
-fn build_pass(
+/// One stage of a [`PassPlan`].
+struct StagePlan {
+    stage: Stage,
+    entry: String,
+    /// `progVertex` / `progFragment`.
+    key: &'static str,
+    variants: StageVariants,
+}
+
+/// A pass with its variants enumerated, ready to compile ([`compile_passes`]) and then
+/// assemble ([`finish_pass`]).
+struct PassPlan<'a> {
+    pass: &'a NormalPass,
+    unit: PassUnit<'a>,
+    pragmas: shaderlab::pragmas::Pragmas,
+    stages: Vec<StagePlan>,
+    mask: i64,
+}
+
+/// Enumerates a pass's variants, registering its keywords in `table` in Unity's order.
+fn plan_pass<'a>(
     shader: &shaderlab::Shader,
     sub: &SubShader,
-    pass: &NormalPass,
-    opts: &ShaderOptions,
-    blob: &mut BlobBuilder,
+    pass: &'a NormalPass,
+    opts: &'a ShaderOptions,
     table: &mut KeywordTable,
-) -> Result<Json, String> {
+) -> Result<PassPlan<'a>, String> {
     let program = pass
         .program
         .as_ref()
@@ -733,8 +795,7 @@ fn build_pass(
         .then(|| format!("UNITY_PASS_{m}"))
     });
     let has_sets = !pragmas.keyword_sets.is_empty() || !pragmas.builtin_sets.is_empty();
-    let mut names = Names::default();
-    let mut stages = BTreeMap::new();
+    let mut stages = Vec::new();
     let mut mask = 0;
     for (stage, kw_stage, entry, key, bit) in [
         (
@@ -753,20 +814,95 @@ fn build_pass(
         ),
     ] {
         let entry = entry
-            .as_deref()
+            .clone()
             .ok_or_else(|| format!("{key}: no #pragma entry point"))?;
         mask |= bit;
-        let sv = stage_variants(&pragmas, kw_stage, &opts.material_keywords, table)?;
-        let unit = PassUnit {
+        let variants = stage_variants(&pragmas, kw_stage, &opts.material_keywords, table)?;
+        stages.push(StagePlan {
+            stage,
+            entry,
+            key,
+            variants,
+        });
+    }
+    Ok(PassPlan {
+        pass,
+        unit: PassUnit {
             opts,
-            source: &source,
+            source,
             kind,
             pass_target,
-            pass_define: pass_define.as_deref(),
+            pass_define,
             has_sets,
-        };
-        let table: &KeywordTable = table;
-        let programs = par_try_map(&sv.variants, |v| unit.compile(stage, entry, &sv, v, table))?;
+        },
+        pragmas,
+        stages,
+        mask,
+    })
+}
+
+/// Compiles every variant of every planned pass in one pool, fragment stages first (they are
+/// the expensive ones: a locked Poiyomi ForwardBase fragment takes seconds, a vertex stage
+/// a tenth of that), so no stage waits for another's stragglers. Returns the programs per pass,
+/// per stage, in variant order. Variants that preprocess to the same text are compiled once.
+fn compile_passes(
+    plans: &[PassPlan<'_>],
+    table: &KeywordTable,
+) -> Result<Vec<Vec<Vec<Program>>>, String> {
+    let mut jobs: Vec<(usize, usize, usize)> = Vec::new();
+    for (p, plan) in plans.iter().enumerate() {
+        for (s, st) in plan.stages.iter().enumerate() {
+            jobs.extend((0..st.variants.variants.len()).map(|v| (p, s, v)));
+        }
+    }
+    let request = |&(p, s, v): &(usize, usize, usize)| {
+        let st = &plans[p].stages[s];
+        (&plans[p].unit, st, &st.variants.variants[v])
+    };
+    let keys = par_try_map(&jobs, |j| {
+        let (unit, st, v) = request(j);
+        unit.key(st.stage, &st.entry, &st.variants, v, table)
+    })?;
+    let mut first: HashMap<[u8; 16], usize> = HashMap::new();
+    for (i, k) in keys.iter().enumerate() {
+        first.entry(*k).or_insert(i);
+    }
+    let mut unique: Vec<usize> = first.into_values().collect();
+    unique.sort_by_key(|&i| {
+        (
+            plans[jobs[i].0].stages[jobs[i].1].stage != Stage::Fragment,
+            i,
+        )
+    });
+    let compiled = par_try_map(&unique, |&i| {
+        let (unit, st, v) = request(&jobs[i]);
+        unit.compile_keyed(st.stage, &st.entry, &st.variants, v, table, &keys[i])
+    })?;
+    let by_key: HashMap<[u8; 16], Program> =
+        unique.iter().map(|&i| keys[i]).zip(compiled).collect();
+    let mut out: Vec<Vec<Vec<Program>>> = plans
+        .iter()
+        .map(|p| p.stages.iter().map(|_| Vec::new()).collect())
+        .collect();
+    for (&(p, s, _), k) in jobs.iter().zip(&keys) {
+        out[p][s].push(by_key[k].clone());
+    }
+    Ok(out)
+}
+
+/// A pass's JSON from its plan and compiled programs; adds its entries to `blob`.
+fn finish_pass(
+    shader: &shaderlab::Shader,
+    sub: &SubShader,
+    plan: &PassPlan<'_>,
+    programs: &[Vec<Program>],
+    blob: &mut BlobBuilder,
+) -> Result<Json, String> {
+    let (pass, pragmas, pass_target) = (plan.pass, &plan.pragmas, plan.unit.pass_target);
+    let mut names = Names::default();
+    let mut stages = BTreeMap::new();
+    for (st, programs) in plan.stages.iter().zip(programs) {
+        let sv = &st.variants;
         let blob_keywords: Vec<Vec<String>> =
             sv.variants.iter().map(|v| v.blob_keywords()).collect();
         let compiled: Vec<CompiledVariant<'_>> = programs
@@ -797,7 +933,7 @@ fn build_pass(
             })
             .collect::<Result<_, String>>()?;
         stages.insert(
-            key,
+            st.key,
             json!({
                 "m_SubPrograms": [],
                 "m_PlayerSubPrograms": [[], [], [], subprograms],
@@ -814,11 +950,11 @@ fn build_pass(
     }
     let mut tags = tag_map(&sub.tags);
     tags.extend(tag_map(&pass.tags));
-    if shadow_support(&pragmas) {
+    if shadow_support(pragmas) {
         tags.insert("SHADOWSUPPORT".into(), "true".into());
     }
     let name = pass.name.clone().unwrap_or_default();
-    let hash = hash128(format!("{}\0{name}\0{source}", shader.name).as_bytes());
+    let hash = hash128(format!("{}\0{name}\0{}", shader.name, plan.unit.source).as_bytes());
     state["m_Name"] = json!(name);
     state["m_Tags"] = tags_json(&tags);
     state["m_LOD"] = json!(sub.lod);
@@ -832,12 +968,12 @@ fn build_pass(
         "m_NameIndices": names.0.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>(),
         "m_Type": 0,
         "m_State": state,
-        "m_ProgramMask": mask,
+        "m_ProgramMask": plan.mask,
         "progGeometry": empty_stage(),
         "progHull": empty_stage(),
         "progDomain": empty_stage(),
         "progRayTracing": empty_stage(),
-        "m_HasInstancingVariant": has_instancing(&pragmas),
+        "m_HasInstancingVariant": has_instancing(pragmas),
         "m_HasProceduralInstancingVariant": false,
         "m_UseName": "",
         "m_Name": "",
@@ -926,7 +1062,7 @@ pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, Str
         if sub.surface.is_some() {
             return Err("surface shaders not supported yet".into());
         }
-        let mut passes = Vec::new();
+        let mut plans = Vec::new();
         for pass in &sub.passes {
             let Pass::Normal(p) = pass else {
                 return Err("UsePass/GrabPass not supported yet".into());
@@ -945,7 +1081,12 @@ pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, Str
                 }
                 continue;
             }
-            passes.push(build_pass(&shader, sub, p, opts, &mut blob, &mut table)?);
+            plans.push(plan_pass(&shader, sub, p, opts, &mut table)?);
+        }
+        let programs = compile_passes(&plans, &table)?;
+        let mut passes = Vec::new();
+        for (plan, programs) in plans.iter().zip(&programs) {
+            passes.push(finish_pass(&shader, sub, plan, programs, &mut blob)?);
         }
         subshaders.push(json!({
             "m_Passes": passes,

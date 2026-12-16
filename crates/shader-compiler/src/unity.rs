@@ -235,20 +235,11 @@ pub fn full_source(req: &VariantRequest<'_>) -> String {
 
 /// Compiles a variant.
 pub fn compile_variant(env: &Environment, req: &VariantRequest<'_>) -> Result<Program, String> {
-    let mut search = vec![env.cg_includes.clone()];
-    if let Some(p) = &env.project_root {
-        search.push(p.clone());
-    }
-    let includes = IncludePaths {
-        root_dir: req.source_dir.clone(),
-        search,
-    };
-    let name = req.source_dir.join("shader.hlsl");
     let compiled = d3d::compile(
         &full_source(req),
-        &name.to_string_lossy(),
+        &source_name(req),
         &defines(env, req),
-        &includes,
+        &include_paths(env, req),
         req.entry,
         &profile(req.stage, req.target),
         d3d::COMPILE_BACKWARDS_COMPATIBILITY,
@@ -262,42 +253,85 @@ pub fn compile_variant(env: &Environment, req: &VariantRequest<'_>) -> Result<Pr
 }
 
 /// Bump when anything that changes compiled output or the cache record format changes.
-const CACHE_VERSION: &[u8] = b"unity-variant-cache-1";
+const CACHE_VERSION: &[u8] = b"unity-variant-cache-2";
 
-/// [`compile_variant`] through an on-disk cache in `cache_dir` (`None`: no cache). The key is
-/// everything FXC is given (full source, defines, entry, profile, flags) plus the include
-/// directories; a record also lists each include file it read with an MD4 of its contents, and
-/// is only used while those files are unchanged. [uncertain] A new file that would shadow an
-/// include (an earlier search directory) is not noticed.
+fn include_paths(env: &Environment, req: &VariantRequest<'_>) -> IncludePaths {
+    let mut search = vec![env.cg_includes.clone()];
+    if let Some(p) = &env.project_root {
+        search.push(p.clone());
+    }
+    IncludePaths {
+        root_dir: req.source_dir.clone(),
+        search,
+    }
+}
+
+fn source_name(req: &VariantRequest<'_>) -> String {
+    req.source_dir
+        .join("shader.hlsl")
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// A variant's identity: MD4 of what FXC compiles (the preprocessed source, whose `#line`
+/// directives name every file), the entry point, profile and flags. Variants with the same key
+/// compile to the same program, so a stage compiles each key once and the cache is keyed by
+/// it. Preprocessing takes milliseconds where compiling takes seconds.
+pub fn variant_key(env: &Environment, req: &VariantRequest<'_>) -> Result<[u8; 16], String> {
+    let text = d3d::preprocess(
+        &full_source(req),
+        &source_name(req),
+        &defines(env, req),
+        &include_paths(env, req),
+    )?;
+    Ok(md4(&[
+        CACHE_VERSION,
+        &text,
+        req.entry.as_bytes(),
+        profile(req.stage, req.target).as_bytes(),
+        &d3d::COMPILE_BACKWARDS_COMPATIBILITY.to_le_bytes(),
+    ]))
+}
+
+/// [`compile_variant`] through an on-disk cache in `cache_dir` (`None`: no cache), keyed by
+/// [`variant_key`].
 pub fn compile_variant_cached(
     env: &Environment,
     req: &VariantRequest<'_>,
     cache_dir: Option<&std::path::Path>,
 ) -> Result<Program, String> {
-    let Some(dir) = cache_dir else {
-        return compile_variant(env, req);
-    };
-    let path = dir.join(format!("{}.bin", hex(&variant_key(env, req))));
+    match cache_dir {
+        Some(dir) => compile_variant_keyed(env, req, &variant_key(env, req)?, dir),
+        None => compile_variant(env, req),
+    }
+}
+
+/// [`compile_variant`] through the cache in `dir`, for a `key` from [`variant_key`].
+pub fn compile_variant_keyed(
+    env: &Environment,
+    req: &VariantRequest<'_>,
+    key: &[u8; 16],
+    dir: &std::path::Path,
+) -> Result<Program, String> {
+    let path = dir.join(format!("{}.bin", hex(key)));
     if let Ok(bytes) = std::fs::read(&path)
         && let Some(p) = decode_record(&bytes, req.stage)
     {
         return Ok(p);
     }
     let p = compile_variant(env, req)?;
-    if let Some(record) = encode_record(&p) {
-        // A failed cache write only costs a recompile next time. Written under a unique name
-        // and renamed, so concurrent builds never read a partial record.
-        let tmp = path.with_extension(format!(
-            "{}-{:?}.tmp",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        if std::fs::create_dir_all(dir).is_ok()
-            && std::fs::write(&tmp, record).is_ok()
-            && std::fs::rename(&tmp, &path).is_err()
-        {
-            let _ = std::fs::remove_file(&tmp);
-        }
+    // A failed cache write only costs a recompile next time. Written under a unique name and
+    // renamed, so concurrent builds never read a partial record.
+    let tmp = path.with_extension(format!(
+        "{}-{:?}.tmp",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    if std::fs::create_dir_all(dir).is_ok()
+        && std::fs::write(&tmp, encode_record(&p)).is_ok()
+        && std::fs::rename(&tmp, &path).is_err()
+    {
+        let _ = std::fs::remove_file(&tmp);
     }
     Ok(p)
 }
@@ -315,33 +349,6 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn variant_key(env: &Environment, req: &VariantRequest<'_>) -> [u8; 16] {
-    let source = full_source(req);
-    let defines: String = defines(env, req)
-        .iter()
-        .map(|(k, v)| format!("{k}={v}\n"))
-        .collect();
-    let profile = profile(req.stage, req.target);
-    let flags = d3d::COMPILE_BACKWARDS_COMPATIBILITY.to_le_bytes();
-    let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
-    let dirs = [
-        path(&req.source_dir),
-        path(&env.cg_includes),
-        env.project_root.as_deref().map(path).unwrap_or_default(),
-    ];
-    md4(&[
-        CACHE_VERSION,
-        source.as_bytes(),
-        defines.as_bytes(),
-        req.entry.as_bytes(),
-        profile.as_bytes(),
-        &flags,
-        dirs[0].as_bytes(),
-        dirs[1].as_bytes(),
-        dirs[2].as_bytes(),
-    ])
-}
-
 fn put(out: &mut Vec<u8>, b: &[u8]) {
     out.extend_from_slice(&(b.len() as u32).to_le_bytes());
     out.extend_from_slice(b);
@@ -354,20 +361,17 @@ fn take<'a>(b: &mut &'a [u8]) -> Option<&'a [u8]> {
     Some(v)
 }
 
-/// Record: version, warnings, include count, (path, MD4 of contents) per include, unstripped
-/// DXBC. `None` if an include can't be read now.
-fn encode_record(p: &Program) -> Option<Vec<u8>> {
+/// Record: version, warnings, include count, include paths, unstripped DXBC.
+fn encode_record(p: &Program) -> Vec<u8> {
     let mut out = Vec::new();
     put(&mut out, CACHE_VERSION);
     put(&mut out, p.warnings.as_bytes());
     put(&mut out, &(p.includes.len() as u32).to_le_bytes());
     for inc in &p.includes {
-        let contents = std::fs::read(inc).ok()?;
-        put(&mut out, inc.to_str()?.as_bytes());
-        put(&mut out, &md4(&[&contents]));
+        put(&mut out, inc.to_string_lossy().as_bytes());
     }
     put(&mut out, &p.unstripped);
-    Some(out)
+    out
 }
 
 fn decode_record(mut b: &[u8], stage: Stage) -> Option<Program> {
@@ -377,15 +381,9 @@ fn decode_record(mut b: &[u8], stage: Stage) -> Option<Program> {
     }
     let warnings = String::from_utf8(take(b)?.to_vec()).ok()?;
     let n = u32::from_le_bytes(take(b)?.try_into().ok()?);
-    let mut includes = Vec::new();
-    for _ in 0..n {
-        let inc = PathBuf::from(std::str::from_utf8(take(b)?).ok()?);
-        let hash = take(b)?;
-        if md4(&[&std::fs::read(&inc).ok()?]) != hash {
-            return None;
-        }
-        includes.push(inc);
-    }
+    let includes = (0..n)
+        .map(|_| Some(PathBuf::from(std::str::from_utf8(take(b)?).ok()?)))
+        .collect::<Option<Vec<_>>>()?;
     Program::from_unstripped(take(b)?.to_vec(), stage, includes, warnings).ok()
 }
 
@@ -394,7 +392,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cache_reuses_variants_until_an_include_changes() {
+    fn cache_is_keyed_by_the_preprocessed_source() {
         let dir =
             std::env::temp_dir().join(format!("unbound-variant-cache-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -429,7 +427,7 @@ mod tests {
         assert_eq!(hit.dxbc, first.dxbc);
         assert_eq!(hit.includes, first.includes);
 
-        // Same key, but the include changed: compiled again (and the record replaced).
+        // The include changed, so the preprocessed source and the key: compiled again.
         std::fs::write(
             src_dir.join("c.hlsl"),
             "float4 C() { return float4(0, 1, 0, 1); }",
@@ -437,7 +435,7 @@ mod tests {
         .unwrap();
         let changed = compile_variant_cached(&env, &req, Some(&cache)).unwrap();
         assert_ne!(changed.unstripped, first.unstripped);
-        assert_eq!(records(), 1);
+        assert_eq!(records(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

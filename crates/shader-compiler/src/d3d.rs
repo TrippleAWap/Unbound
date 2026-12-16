@@ -69,6 +69,16 @@ type D3DCompileFn = unsafe extern "system" fn(
     errors: *mut *mut Blob,
 ) -> Hresult;
 
+type D3DPreprocessFn = unsafe extern "system" fn(
+    src: *const c_void,
+    len: usize,
+    source_name: *const c_char,
+    defines: *const Macro,
+    include: *mut Include,
+    code: *mut *mut Blob,
+    errors: *mut *mut Blob,
+) -> Hresult;
+
 type D3DStripShaderFn = unsafe extern "system" fn(
     data: *const c_void,
     len: usize,
@@ -86,6 +96,7 @@ unsafe extern "system" {
 
 struct Api {
     compile: D3DCompileFn,
+    preprocess: D3DPreprocessFn,
     strip: D3DStripShaderFn,
 }
 
@@ -107,11 +118,15 @@ fn api() -> Result<&'static Api, String> {
             }
             let c = GetProcAddress(m, c"D3DCompile".as_ptr());
             let s = GetProcAddress(m, c"D3DStripShader".as_ptr());
-            if c.is_null() || s.is_null() {
-                return Err("d3dcompiler_47.dll lacks D3DCompile/D3DStripShader".into());
+            let p = GetProcAddress(m, c"D3DPreprocess".as_ptr());
+            if c.is_null() || s.is_null() || p.is_null() {
+                return Err(
+                    "d3dcompiler_47.dll lacks D3DCompile/D3DPreprocess/D3DStripShader".into(),
+                );
             }
             Ok(Api {
                 compile: std::mem::transmute::<*mut c_void, D3DCompileFn>(c),
+                preprocess: std::mem::transmute::<*mut c_void, D3DPreprocessFn>(p),
                 strip: std::mem::transmute::<*mut c_void, D3DStripShaderFn>(s),
             })
         }
@@ -292,6 +307,64 @@ pub fn compile(
         warnings: messages,
         includes: inc.used.into_inner(),
     })
+}
+
+/// `D3DPreprocess`: the source after includes and macros, as FXC would compile it (same
+/// include resolution as [`compile`]).
+pub fn preprocess(
+    source: &str,
+    source_name: &str,
+    defines: &[(String, String)],
+    includes: &IncludePaths,
+) -> Result<Vec<u8>, String> {
+    let api = api()?;
+    let cstr = |s: &str| CString::new(s).map_err(|_| format!("NUL in {s:?}"));
+    let def_strings: Vec<(CString, CString)> = defines
+        .iter()
+        .map(|(k, v)| Ok((cstr(k)?, cstr(v)?)))
+        .collect::<Result<_, String>>()?;
+    let mut macros: Vec<Macro> = def_strings
+        .iter()
+        .map(|(k, v)| Macro {
+            name: k.as_ptr(),
+            definition: v.as_ptr(),
+        })
+        .collect();
+    macros.push(Macro {
+        name: std::ptr::null(),
+        definition: std::ptr::null(),
+    });
+    let name = cstr(source_name)?;
+    let mut inc = Include {
+        vtbl: &INCLUDE_VTBL,
+        paths: includes,
+        open: RefCell::new(HashMap::new()),
+        used: RefCell::new(Vec::new()),
+    };
+    let mut code: *mut Blob = std::ptr::null_mut();
+    let mut errors: *mut Blob = std::ptr::null_mut();
+    // SAFETY: all pointers are valid for the duration of the call; `inc` outlives it.
+    let hr = unsafe {
+        (api.preprocess)(
+            source.as_ptr().cast(),
+            source.len(),
+            name.as_ptr(),
+            macros.as_ptr(),
+            &mut inc,
+            &mut code,
+            &mut errors,
+        )
+    };
+    // SAFETY: blobs come from the call above.
+    let code = unsafe { take_blob(code) };
+    let messages = String::from_utf8_lossy(&unsafe { take_blob(errors) }).into_owned();
+    if hr < 0 {
+        return Err(format!(
+            "D3DPreprocess failed ({:#x}): {messages}",
+            hr as u32
+        ));
+    }
+    Ok(code)
 }
 
 /// `D3DStripShader`.
