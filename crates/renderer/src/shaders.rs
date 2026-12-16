@@ -151,6 +151,8 @@ impl ShaderCompiler {
             env: self.env.clone(),
             source_dir: src.dir.clone(),
             material_keywords: vec![material_keywords.to_vec()],
+            // Shared with the bundle builder's per-variant cache.
+            cache_dir: Some(self.cache_dir.join("variants")),
         };
         let v = compile_pass_variant(&src.shader, sub, pass, &opts, &enabled)?;
         if std::fs::create_dir_all(&self.cache_dir).is_ok() {

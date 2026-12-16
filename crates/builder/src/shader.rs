@@ -14,7 +14,8 @@ use std::path::PathBuf;
 use serde_json::{Value as Json, json};
 use shader_compiler::entries::{BlobBuilder, CompiledVariant, VariantParams};
 use shader_compiler::unity::{
-    BlockKind, Environment, Program, Stage, VariantRequest, compile_variant, off_platform_keywords,
+    BlockKind, Environment, Program, Stage, VariantRequest, compile_variant_cached,
+    off_platform_keywords,
 };
 use shaderlab::{Arg, NormalPass, Pass, Property, PropertyKind, StateCommand, SubShader};
 use unity_assets::typehash::Md4;
@@ -34,6 +35,62 @@ pub struct ShaderOptions {
     /// Keywords enabled by each material using the shader: `shader_feature` variants are
     /// built only for these combinations (plus the all-default one).
     pub material_keywords: Vec<Vec<String>>,
+    /// Per-variant compile cache ([`shader_compiler::unity::compile_variant_cached`]); `None`
+    /// compiles everything.
+    pub cache_dir: Option<PathBuf>,
+}
+
+/// Threads compiling variants: `UNBOUND_SHADER_JOBS`, else all but two hardware threads (FXC
+/// is single-threaded per call; workers run at below-normal priority).
+pub fn compile_jobs() -> usize {
+    std::env::var("UNBOUND_SHADER_JOBS")
+        .ok()
+        .and_then(|j| j.parse().ok())
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(2))
+        })
+        .max(1)
+}
+
+/// `f` over `items` on up to [`compile_jobs`] threads, in order; stops at the first error.
+fn par_try_map<T: Sync, R: Send>(
+    items: &[T],
+    f: impl Fn(&T) -> Result<R, String> + Sync,
+) -> Result<Vec<R>, String> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let jobs = compile_jobs().min(items.len());
+    if jobs <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let mut done: Vec<(usize, Result<R, String>)> = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..jobs)
+            .map(|_| {
+                s.spawn(|| {
+                    shader_compiler::d3d::lower_thread_priority();
+                    let mut out = Vec::new();
+                    while !failed.load(Ordering::Relaxed) {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(item) = items.get(i) else { break };
+                        let r = f(item);
+                        failed.fetch_or(r.is_err(), Ordering::Relaxed);
+                        out.push((i, r));
+                    }
+                    out
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().expect("compile worker panicked"))
+            .collect()
+    });
+    done.sort_by_key(|(i, _)| *i);
+    if let Some(e) = done.iter().find_map(|(_, r)| r.as_ref().err()) {
+        return Err(e.clone());
+    }
+    Ok(done.into_iter().filter_map(|(_, r)| r.ok()).collect())
 }
 
 /// A built shader: TypeTree JSON for class 48 plus the uncompressed d3d11 blob.
@@ -510,7 +567,7 @@ impl PassUnit<'_> {
             .map(|&i| table.names[i].clone())
             .chain(off_platform_keywords(&self.opts.env).map(String::from))
             .collect();
-        compile_variant(
+        compile_variant_cached(
             &self.opts.env,
             &VariantRequest {
                 source: self.source,
@@ -522,6 +579,7 @@ impl PassUnit<'_> {
                 keywords: &defines,
                 off_keywords: self.has_sets.then_some(&off[..]),
             },
+            self.opts.cache_dir.as_deref(),
         )
     }
 }
@@ -707,11 +765,8 @@ fn build_pass(
             pass_define: pass_define.as_deref(),
             has_sets,
         };
-        let programs = sv
-            .variants
-            .iter()
-            .map(|v| unit.compile(stage, entry, &sv, v, table))
-            .collect::<Result<Vec<_>, _>>()?;
+        let table: &KeywordTable = table;
+        let programs = par_try_map(&sv.variants, |v| unit.compile(stage, entry, &sv, v, table))?;
         let blob_keywords: Vec<Vec<String>> =
             sv.variants.iter().map(|v| v.blob_keywords()).collect();
         let compiled: Vec<CompiledVariant<'_>> = programs

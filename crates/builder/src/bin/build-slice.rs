@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use builder::slice::{SliceMaterial, SliceOptions, build_slice};
 use builder::typetrees::TypeTrees;
 
-const USAGE: &str = "usage: build-slice <out.vrca> [--name NAME] [--blueprint-id avtr_…] [--no-test-marker] [--no-pipeline] [--no-descriptor] [--no-animator] [--material none|builtin-extra|inline-standard|inline-no-shader] [--shader FILE --cg-includes DIR [--color NAME=r,g,b,a]... [--keyword KEYWORD]...]";
+const USAGE: &str = "usage: build-slice <out.vrca> [--name NAME] [--blueprint-id avtr_…] [--no-test-marker] [--no-pipeline] [--no-descriptor] [--no-animator] [--material none|builtin-extra|inline-standard|inline-no-shader] [--shader FILE --cg-includes DIR [--shader-cache DIR] [--color NAME=r,g,b,a]... [--keyword KEYWORD]...]";
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -24,6 +24,7 @@ fn main() {
     let mut opts = SliceOptions::default();
     let mut shader_file = None;
     let mut cg_includes = None;
+    let mut shader_cache = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--name" => opts.name = args.next().expect("--name value"),
@@ -42,6 +43,9 @@ fn main() {
                 }
             }
             "--shader" => shader_file = Some(PathBuf::from(args.next().expect("--shader value"))),
+            "--shader-cache" => {
+                shader_cache = Some(PathBuf::from(args.next().expect("--shader-cache value")));
+            }
             "--cg-includes" => {
                 cg_includes = Some(PathBuf::from(args.next().expect("--cg-includes value")));
             }
@@ -61,7 +65,7 @@ fn main() {
     }
     if let Some(file) = shader_file {
         let includes = cg_includes.expect("--shader needs --cg-includes");
-        let (shader, dependencies) = compile_shader(&file, includes, &opts.keywords);
+        let (shader, dependencies) = compile_shader(&file, includes, shader_cache, &opts.keywords);
         opts.shader = Some(shader);
         opts.shader_dependencies = dependencies;
         opts.material = SliceMaterial::InlineShader;
@@ -76,6 +80,7 @@ fn main() {
 fn compile_shader(
     file: &Path,
     cg_includes: PathBuf,
+    cache_dir: Option<PathBuf>,
     keywords: &[String],
 ) -> (serde_json::Value, Vec<i64>) {
     use builder::shader::{ShaderOptions, build_shader};
@@ -88,12 +93,18 @@ fn compile_shader(
         },
         source_dir: file.parent().unwrap_or(Path::new(".")).to_path_buf(),
         material_keywords: vec![keywords.to_vec()],
+        cache_dir,
     };
     let built = build_shader(&text, &opts).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
     (built.json, built.builtin_dependencies)
 }
 
 #[cfg(not(windows))]
-fn compile_shader(_: &Path, _: PathBuf, _: &[String]) -> (serde_json::Value, Vec<i64>) {
+fn compile_shader(
+    _: &Path,
+    _: PathBuf,
+    _: Option<PathBuf>,
+    _: &[String],
+) -> (serde_json::Value, Vec<i64>) {
     panic!("--shader needs Windows (d3dcompiler_47.dll)")
 }

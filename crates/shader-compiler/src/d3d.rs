@@ -80,6 +80,8 @@ type D3DStripShaderFn = unsafe extern "system" fn(
 unsafe extern "system" {
     fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+    fn GetCurrentThread() -> *mut c_void;
+    fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32;
 }
 
 struct Api {
@@ -303,6 +305,16 @@ pub fn strip(dxbc: &[u8], flags: u32) -> Result<Vec<u8>, String> {
         return Err(format!("D3DStripShader failed ({:#x})", hr as u32));
     }
     Ok(out)
+}
+
+/// Lowers the calling thread to below-normal priority, so compile workers leave the desktop
+/// responsive. Best effort.
+pub fn lower_thread_priority() {
+    const THREAD_PRIORITY_BELOW_NORMAL: i32 = -1;
+    // SAFETY: GetCurrentThread returns a pseudo-handle that needs no closing.
+    unsafe {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
 }
 
 #[cfg(test)]

@@ -2178,6 +2178,9 @@ dependencies = [
 [[package]]
 name = "shader-compiler"
 version = "0.0.1"
+dependencies = [
+ "unity-format",
+]
 
 [[package]]
 name = "shaderlab"

@@ -87,6 +87,8 @@ fn options(material_keywords: &[&str]) -> ShaderOptions {
         },
         source_dir: root().join("tools/unity-ref/template/Assets/RefShaders"),
         material_keywords: vec![material_keywords.iter().map(|s| s.to_string()).collect()],
+        // Always compiled: these tests check the compile path itself.
+        cache_dir: None,
     }
 }
 

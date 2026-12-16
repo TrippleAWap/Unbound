@@ -28,6 +28,8 @@ struct ShaderDirs {
     project_root: PathBuf,
     /// Unity's built-in `CGIncludes`.
     cg_includes: PathBuf,
+    /// Per-variant compile cache.
+    cache_dir: Option<PathBuf>,
 }
 
 impl<'p> PackageSource<'p> {
@@ -41,12 +43,19 @@ impl<'p> PackageSource<'p> {
     }
 
     /// Builds the package's shaders (Windows only): writes their sources under `project_root`
-    /// so includes resolve, and compiles with Unity's built-in `cg_includes`.
-    pub fn with_shaders(mut self, project_root: &Path, cg_includes: &Path) -> Result<Self, String> {
+    /// so includes resolve, and compiles with Unity's built-in `cg_includes`, reusing compiled
+    /// variants from `cache_dir`.
+    pub fn with_shaders(
+        mut self,
+        project_root: &Path,
+        cg_includes: &Path,
+        cache_dir: Option<&Path>,
+    ) -> Result<Self, String> {
         self.project.write_shader_sources(project_root)?;
         self.shaders = Some(ShaderDirs {
             project_root: project_root.to_path_buf(),
             cg_includes: cg_includes.to_path_buf(),
+            cache_dir: cache_dir.map(Path::to_path_buf),
         });
         Ok(self)
     }
@@ -295,6 +304,7 @@ fn build_shader_file(
         },
         source_dir: file.parent().unwrap_or(Path::new(".")).to_path_buf(),
         material_keywords: material_keywords.to_vec(),
+        cache_dir: dirs.cache_dir.clone(),
     };
     let built = builder::shader::build_shader(&text, &opts)?;
     Ok(ShaderBuild {
