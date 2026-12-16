@@ -14,8 +14,9 @@ use std::path::PathBuf;
 use serde_json::{Value as Json, json};
 use shader_compiler::entries::{BlobBuilder, CompiledVariant, VariantParams};
 use shader_compiler::unity::{
-    BlockKind, Environment, Program, Stage, VariantRequest, compile_variant,
+    BlockKind, Environment, FileHashes, Program, Stage, VariantRequest, compile_variant,
     compile_variant_cached, compile_variant_keyed, off_platform_keywords, variant_key,
+    variant_key_cached,
 };
 use shaderlab::{Arg, NormalPass, Pass, Property, PropertyKind, StateCommand, SubShader};
 use unity_assets::typehash::Md4;
@@ -557,7 +558,7 @@ impl PassUnit<'_> {
         })
     }
 
-    /// [`variant_key`] of variant `v`.
+    /// [`variant_key`] of variant `v` (from the cache when it has seen the same inputs).
     fn key(
         &self,
         stage: Stage,
@@ -565,9 +566,13 @@ impl PassUnit<'_> {
         sv: &StageVariants,
         v: &Variant,
         table: &KeywordTable,
+        files: &FileHashes,
     ) -> Result<[u8; 16], String> {
         self.with_request(stage, entry, sv, v, table, |req| {
-            variant_key(&self.opts.env, req)
+            match self.opts.cache_dir.as_deref() {
+                Some(dir) => variant_key_cached(&self.opts.env, req, dir, files),
+                None => variant_key(&self.opts.env, req),
+            }
         })
     }
 
@@ -859,9 +864,10 @@ fn compile_passes(
         let st = &plans[p].stages[s];
         (&plans[p].unit, st, &st.variants.variants[v])
     };
+    let files = FileHashes::default();
     let keys = par_try_map(&jobs, |j| {
         let (unit, st, v) = request(j);
-        unit.key(st.stage, &st.entry, &st.variants, v, table)
+        unit.key(st.stage, &st.entry, &st.variants, v, table, &files)
     })?;
     let mut first: HashMap<[u8; 16], usize> = HashMap::new();
     for (i, k) in keys.iter().enumerate() {

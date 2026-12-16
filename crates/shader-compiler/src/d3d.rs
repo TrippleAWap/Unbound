@@ -165,7 +165,19 @@ struct Include {
     /// Open files by data pointer: (directory, contents).
     open: RefCell<OpenFiles>,
     /// Files that were opened, in order (for dependency tracking).
-    used: RefCell<Vec<PathBuf>>,
+    used: RefCell<Vec<IncludeUse>>,
+}
+
+/// An `#include` the compiler resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncludeUse {
+    /// The name as written in the directive.
+    pub name: String,
+    /// Directory searched first: the including file's ([`IncludePaths::root_dir`] for the
+    /// main source).
+    pub parent_dir: PathBuf,
+    /// The file opened.
+    pub path: PathBuf,
 }
 
 /// Open include files by data pointer: (directory, contents).
@@ -195,7 +207,7 @@ unsafe extern "system" fn include_open(
             None => paths.root_dir.clone(),
         }
     };
-    let candidates = std::iter::once(parent_dir).chain(paths.search.iter().cloned());
+    let candidates = std::iter::once(parent_dir.clone()).chain(paths.search.iter().cloned());
     for dir in candidates {
         let p = dir.join(name);
         if let Ok(mut contents) = std::fs::read(&p) {
@@ -208,7 +220,11 @@ unsafe extern "system" fn include_open(
             let len = contents.len() as u32;
             let file_dir = p.parent().map(Path::to_path_buf).unwrap_or_default();
             inc.open.borrow_mut().insert(ptr, (file_dir, contents));
-            inc.used.borrow_mut().push(p);
+            inc.used.borrow_mut().push(IncludeUse {
+                name: name.to_owned(),
+                parent_dir,
+                path: p,
+            });
             unsafe {
                 *data = ptr as *const c_void;
                 *bytes = len;
@@ -305,7 +321,7 @@ pub fn compile(
     Ok(Compiled {
         dxbc: code,
         warnings: messages,
-        includes: inc.used.into_inner(),
+        includes: inc.used.into_inner().into_iter().map(|u| u.path).collect(),
     })
 }
 
@@ -317,6 +333,16 @@ pub fn preprocess(
     defines: &[(String, String)],
     includes: &IncludePaths,
 ) -> Result<Vec<u8>, String> {
+    preprocess_tracked(source, source_name, defines, includes).map(|(code, _)| code)
+}
+
+/// [`preprocess`], also returning the includes it resolved, in order.
+pub fn preprocess_tracked(
+    source: &str,
+    source_name: &str,
+    defines: &[(String, String)],
+    includes: &IncludePaths,
+) -> Result<(Vec<u8>, Vec<IncludeUse>), String> {
     let api = api()?;
     let cstr = |s: &str| CString::new(s).map_err(|_| format!("NUL in {s:?}"));
     let def_strings: Vec<(CString, CString)> = defines
@@ -364,7 +390,7 @@ pub fn preprocess(
             hr as u32
         ));
     }
-    Ok(code)
+    Ok((code, inc.used.into_inner()))
 }
 
 /// `D3DStripShader`.

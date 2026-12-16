@@ -7,9 +7,11 @@
 //! `D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY`, and stores the DXBC stripped of reflection,
 //! debug and private data. This reproduces Unity's stored bytecode byte for byte.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-use crate::d3d::{self, IncludePaths};
+use crate::d3d::{self, IncludePaths, IncludeUse};
 use crate::dxbc::{Dxbc, Reflection, SignatureElement};
 
 /// `UNITY_VERSION` for 2022.3.
@@ -284,13 +286,162 @@ pub fn variant_key(env: &Environment, req: &VariantRequest<'_>) -> Result<[u8; 1
         &defines(env, req),
         &include_paths(env, req),
     )?;
-    Ok(md4(&[
+    Ok(key_of(&text, req))
+}
+
+/// [`variant_key`] of preprocessed `text`.
+fn key_of(text: &[u8], req: &VariantRequest<'_>) -> [u8; 16] {
+    md4(&[
         CACHE_VERSION,
-        &text,
+        text,
         req.entry.as_bytes(),
         profile(req.stage, req.target).as_bytes(),
         &d3d::COMPILE_BACKWARDS_COMPATIBILITY.to_le_bytes(),
-    ]))
+    ])
+}
+
+/// Content hashes of files, each read once. Share one across the variants of a build, which
+/// doesn't expect the files it includes to change under it.
+#[derive(Debug, Default)]
+pub struct FileHashes(Mutex<HashMap<PathBuf, Option<[u8; 16]>>>);
+
+impl FileHashes {
+    /// MD4 of the file at `path`; `None` when it can't be read.
+    pub fn get(&self, path: &Path) -> Option<[u8; 16]> {
+        if let Some(h) = self.0.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
+            return *h;
+        }
+        let h = std::fs::read(path).ok().map(|b| md4(&[&b]));
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(path.to_path_buf(), h);
+        h
+    }
+}
+
+const INPUTS_VERSION: &[u8] = b"unity-variant-inputs-1";
+
+/// Hash of everything [`variant_key`] preprocesses except the include files' contents.
+fn inputs_key(env: &Environment, req: &VariantRequest<'_>) -> [u8; 16] {
+    let inc = include_paths(env, req);
+    let mut parts: Vec<Vec<u8>> = vec![
+        INPUTS_VERSION.to_vec(),
+        full_source(req).into_bytes(),
+        source_name(req).into_bytes(),
+        inc.root_dir.to_string_lossy().as_bytes().to_vec(),
+        req.entry.as_bytes().to_vec(),
+        profile(req.stage, req.target).into_bytes(),
+    ];
+    for (k, v) in defines(env, req) {
+        parts.push(k.into_bytes());
+        parts.push(v.into_bytes());
+    }
+    for d in &inc.search {
+        parts.push(d.to_string_lossy().as_bytes().to_vec());
+    }
+    let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+    md4(&refs)
+}
+
+/// [`variant_key`] without preprocessing when the cache in `dir` has seen the same inputs:
+/// a record there, named by the inputs' hash, holds the key and the includes that
+/// preprocessing resolved with their contents' hashes. The record is used only if every
+/// include still resolves to the same file (no new file earlier in the search order) with
+/// the same contents. Preprocessing a locked Poiyomi pass takes tens of milliseconds, and a
+/// build checks thousands of variants.
+pub fn variant_key_cached(
+    env: &Environment,
+    req: &VariantRequest<'_>,
+    dir: &Path,
+    files: &FileHashes,
+) -> Result<[u8; 16], String> {
+    let inc = include_paths(env, req);
+    let record = dir
+        .join("inputs")
+        .join(format!("{}.key", hex(&inputs_key(env, req))));
+    if let Ok(bytes) = std::fs::read(&record)
+        && let Some((key, uses)) = decode_inputs(&bytes)
+        && uses.iter().all(|(u, hash)| {
+            let found = std::iter::once(&u.parent_dir)
+                .chain(&inc.search)
+                .map(|d| d.join(&u.name))
+                .find_map(|p| Some((files.get(&p)?, p)));
+            found.is_some_and(|(h, p)| h == *hash && p == u.path)
+        })
+    {
+        return Ok(key);
+    }
+    let (text, uses) = d3d::preprocess_tracked(
+        &full_source(req),
+        &source_name(req),
+        &defines(env, req),
+        &inc,
+    )?;
+    let key = key_of(&text, req);
+    let hashed: Option<Vec<HashedInclude>> = uses
+        .into_iter()
+        .map(|u| files.get(&u.path).map(|h| (u, h)))
+        .collect();
+    if let Some(hashed) = hashed {
+        write_atomic(&record, &encode_inputs(&key, &hashed));
+    }
+    Ok(key)
+}
+
+fn encode_inputs(key: &[u8; 16], uses: &[HashedInclude]) -> Vec<u8> {
+    let mut out = Vec::new();
+    put(&mut out, INPUTS_VERSION);
+    put(&mut out, key);
+    put(&mut out, &(uses.len() as u32).to_le_bytes());
+    for (u, h) in uses {
+        put(&mut out, u.name.as_bytes());
+        put(&mut out, u.parent_dir.to_string_lossy().as_bytes());
+        put(&mut out, u.path.to_string_lossy().as_bytes());
+        put(&mut out, h);
+    }
+    out
+}
+
+/// An include and the MD4 of its contents.
+type HashedInclude = (IncludeUse, [u8; 16]);
+
+fn decode_inputs(mut b: &[u8]) -> Option<([u8; 16], Vec<HashedInclude>)> {
+    let b = &mut b;
+    if take(b)? != INPUTS_VERSION {
+        return None;
+    }
+    let key = take(b)?.try_into().ok()?;
+    let n = u32::from_le_bytes(take(b)?.try_into().ok()?);
+    let text = |b: &mut &[u8]| Some(std::str::from_utf8(take(b)?).ok()?.to_owned());
+    let uses = (0..n)
+        .map(|_| {
+            let u = IncludeUse {
+                name: text(b)?,
+                parent_dir: text(b)?.into(),
+                path: text(b)?.into(),
+            };
+            Some((u, take(b)?.try_into().ok()?))
+        })
+        .collect::<Option<_>>()?;
+    b.is_empty().then_some((key, uses))
+}
+
+/// Writes `bytes` to `path` under a unique name and renames it, so concurrent builds never
+/// read a partial file. A failed write only costs work next time.
+fn write_atomic(path: &Path, bytes: &[u8]) {
+    let tmp = path.with_extension(format!(
+        "{}-{:?}.tmp",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    if let Some(parent) = path.parent()
+        && std::fs::create_dir_all(parent).is_ok()
+        && std::fs::write(&tmp, bytes).is_ok()
+        && std::fs::rename(&tmp, path).is_err()
+    {
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
 
 /// [`compile_variant`] through an on-disk cache in `cache_dir` (`None`: no cache), keyed by
@@ -301,7 +452,10 @@ pub fn compile_variant_cached(
     cache_dir: Option<&std::path::Path>,
 ) -> Result<Program, String> {
     match cache_dir {
-        Some(dir) => compile_variant_keyed(env, req, &variant_key(env, req)?, dir),
+        Some(dir) => {
+            let key = variant_key_cached(env, req, dir, &FileHashes::default())?;
+            compile_variant_keyed(env, req, &key, dir)
+        }
         None => compile_variant(env, req),
     }
 }
@@ -320,19 +474,7 @@ pub fn compile_variant_keyed(
         return Ok(p);
     }
     let p = compile_variant(env, req)?;
-    // A failed cache write only costs a recompile next time. Written under a unique name and
-    // renamed, so concurrent builds never read a partial record.
-    let tmp = path.with_extension(format!(
-        "{}-{:?}.tmp",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    if std::fs::create_dir_all(dir).is_ok()
-        && std::fs::write(&tmp, encode_record(&p)).is_ok()
-        && std::fs::rename(&tmp, &path).is_err()
-    {
-        let _ = std::fs::remove_file(&tmp);
-    }
+    write_atomic(&path, &encode_record(&p));
     Ok(p)
 }
 
@@ -419,7 +561,15 @@ mod tests {
             keywords: &[],
             off_keywords: None,
         };
-        let records = || std::fs::read_dir(&cache).map_or(0, |d| d.count());
+        let records = || {
+            std::fs::read_dir(&cache).map_or(0, |d| {
+                d.filter(|e| {
+                    e.as_ref()
+                        .is_ok_and(|e| e.path().extension() == Some("bin".as_ref()))
+                })
+                .count()
+            })
+        };
         let first = compile_variant_cached(&env, &req, Some(&cache)).unwrap();
         assert_eq!(records(), 1);
         let hit = compile_variant_cached(&env, &req, Some(&cache)).unwrap();
@@ -436,6 +586,52 @@ mod tests {
         let changed = compile_variant_cached(&env, &req, Some(&cache)).unwrap();
         assert_ne!(changed.unstripped, first.unstripped);
         assert_eq!(records(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inputs_record_is_not_used_when_an_include_resolves_elsewhere() {
+        let dir = std::env::temp_dir().join(format!("unbound-inputs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src_dir = dir.join("src");
+        let inc_dir = dir.join("inc");
+        let cache = dir.join("cache");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&inc_dir).unwrap();
+        std::fs::write(inc_dir.join("c.hlsl"), "float4 C() { return 1; }").unwrap();
+        let env = Environment {
+            cg_includes: inc_dir.clone(),
+            project_root: None,
+            linear: true,
+        };
+        let req = VariantRequest {
+            source: "#include \"c.hlsl\"\nfloat4 frag() : SV_Target { return C(); }",
+            source_dir: src_dir.clone(),
+            kind: BlockKind::Hlsl,
+            stage: Stage::Fragment,
+            entry: "frag",
+            target: 50,
+            keywords: &[],
+            off_keywords: None,
+        };
+        let key = |files: &FileHashes| variant_key_cached(&env, &req, &cache, files).unwrap();
+        let first = key(&FileHashes::default());
+        assert_eq!(first, variant_key(&env, &req).unwrap());
+        // Answered from the record: same key.
+        assert_eq!(key(&FileHashes::default()), first);
+
+        // A file of the same name next to the source now comes first in the search.
+        std::fs::write(src_dir.join("c.hlsl"), "float4 C() { return 0; }").unwrap();
+        let shadowed = key(&FileHashes::default());
+        assert_ne!(shadowed, first);
+        assert_eq!(shadowed, variant_key(&env, &req).unwrap());
+
+        // Its contents change.
+        std::fs::write(src_dir.join("c.hlsl"), "float4 C() { return 2; }").unwrap();
+        assert_eq!(
+            key(&FileHashes::default()),
+            variant_key(&env, &req).unwrap()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
