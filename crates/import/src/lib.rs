@@ -4,6 +4,7 @@
 
 pub mod avatar;
 pub mod bc;
+pub mod bc7;
 pub mod clip;
 pub mod controller;
 pub mod humanoid;
