@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -46,7 +47,8 @@ pub struct Loaded {
     pub prefab: String,
     /// Every avatar prefab (with a VRCAvatarDescriptor) in the package.
     pub prefabs: Vec<String>,
-    pub project: Project,
+    /// The package as read; a bundle build works on its own copy.
+    pub project: Arc<Project>,
     pub avatar: Avatar,
     pub scene: Scene,
     pub descriptor: Option<Descriptor>,
@@ -241,7 +243,7 @@ fn load(
         name,
         prefab,
         prefabs,
-        project,
+        project: Arc::new(project),
         avatar,
         scene,
         descriptor,

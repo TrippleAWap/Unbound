@@ -269,7 +269,7 @@ impl Editor {
         // same shaders twice.
         self.prebuild = None;
         let job = crate::bundle::Job {
-            package: pr.path.clone(),
+            project: pr.project.clone(),
             prefab: pr.prefab.clone(),
             shaders: pr.shader_dirs.clone(),
             texture_cache: pr.texture_cache.clone(),

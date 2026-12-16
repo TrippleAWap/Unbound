@@ -1,9 +1,11 @@
-//! Builds the opened avatar's bundle (`.vrca`) on a background thread at low priority: reads
-//! the package again (the UI keeps its own copy) and packs the prefab with
+//! Builds the opened avatar's bundle (`.vrca`) on a background thread at low priority: copies
+//! the package the UI read (packing converts objects, which changes the copy's file-index
+//! table) and packs the prefab with
 //! [`builder::pack`], building shaders through the same variant cache as the preview and
 //! [`crate::prebuild`].
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
@@ -35,7 +37,8 @@ pub struct BundleBuild {
 
 /// What to build: the package, its avatar prefab, and where.
 pub struct Job {
-    pub package: PathBuf,
+    /// The opened package.
+    pub project: Arc<Project>,
     pub prefab: String,
     pub shaders: ShaderDirs,
     pub texture_cache: PathBuf,
@@ -67,8 +70,8 @@ pub fn spawn(job: Job, ctx: egui::Context) -> BundleBuild {
 
 fn build(job: &Job, status: &dyn Fn(&str)) -> Result<Built, String> {
     let t0 = Instant::now();
-    status("Reading package");
-    let mut project = Project::open_unitypackage(&job.package)?;
+    status("Copying the package");
+    let mut project = Project::clone(&job.project);
     let trees = project.trees().clone();
     status("Building textures, shaders and objects");
     let mut source = PackageSource::new(&mut project)
