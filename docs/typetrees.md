@@ -5,10 +5,25 @@
 - **Built-in classes** are copied from AssetRipper TypeTreeDumps `InfoJson/<unity>.json`
   (`ReleaseRootNode`). Checked: they match real Unity 2022.3.22f1 bundles node-for-node,
   including meta flags.
-- **Scripts** (MonoBehaviours) are generated from the SDK DLLs with Unity's managed
-  serialization rules. The VRCAvatarDescriptor, PipelineManager and VRCTestMarker trees match
-  Unity's node for node (types, names, sizes, flags, meta), checked against the Unity-built
-  reference below.
+- **Scripts** (MonoBehaviours) are generated from the SDK DLLs (SDK 3.10.7) with Unity's managed
+  serialization rules: the avatar descriptor, PipelineManager, VRCTestMarker, expression menus
+  and parameters, PhysBones and colliders, contacts, constraints, stations, spatial audio, head
+  chop, impostor settings, raycasts and the animator state behaviours. Checked against Unity:
+  the trees and hashes of all 13 scripts in a Unity build of a real avatar (descriptor,
+  PipelineManager, menus, parameters, PhysBone, collider, contact sender/receiver, parent,
+  rotation and scale constraints, station, spatial audio) match node for node
+  (`cargo run -p builder --example tree_check -- <unity bundle>`). The others are unchecked.
+- **Script defaults**: each script carries `defaults`, `[node index, value]` pairs read from its
+  constructor IL (C# field initializers, including constructor chains and static factories
+  such as `new PermissionFilter(true)` or `ColliderConfig.Create()`). Unity constructs a
+  script before reading its YAML, so a field missing from an older prefab keeps this value,
+  not zero (e.g. a contact's `size` is `(1, 1, 1)`). Values are numbers, strings, a list of
+  floats for Unity value types, or an object of fields for a serializable class; structs get
+  no constructor values of their own (Unity zero-fills them). The generator reports any
+  initializer it can't evaluate. Serialization callbacks that change saved data (the
+  PhysBone collider's global-collision upgrade) are reimplemented in
+  `crates/import/src/sdk_hooks.rs`. With both, all PhysBones, colliders and contacts of the
+  test avatar match Unity's build field for field.
 
 Conventions observed in real 2022.3.22f1 bundles (VRChat-built content in the client cache):
 
@@ -27,8 +42,9 @@ Conventions observed in real 2022.3.22f1 bundles (VRChat-built content in the cl
 | `Vector3`, `Quaternion` | native `Vector3f`/`Quaternionf`, `0x200000` (flow style) on it and its floats |
 | `0x8000` | some descendant aligns (`0x4000`) |
 
-Not yet checked against Unity (no SDK script uses them): `Color`, `Rect`, `Bounds`, `LayerMask`,
-`Matrix4x4`, `AnimationCurve`, `Gradient`, lists of those, `byte`/`sbyte`/`short`/`char` lists.
+Checked through PhysBone: `AnimationCurve`. Not yet checked against Unity (no checked script
+uses them): `Color`, `Rect`, `Bounds`, `LayerMask`, `Matrix4x4`, `Gradient`, lists of those,
+`byte`/`sbyte`/`short`/`char` lists.
 
 Other facts:
 - `MonoScript.m_PropertiesHash` equals the MonoBehaviour type's `old_type_hash`.
@@ -44,10 +60,14 @@ Other facts:
 Regenerate:
 
 ```powershell
+# <base> = com.vrchat.base/Runtime/VRCSDK/Plugins, <avatars> = com.vrchat.avatars/Runtime/VRCSDK/Plugins
 dotnet run -c Release --project tools/typetree-gen -- --dump <InfoJson> --out crates/builder/data/typetrees-2022.3.22f1.json `
-  --classes 1,4,21,23,28,33,43,48,74,82,90,91,95,108,114,115,137,142,198,199,206,319,1001,1101,1102,1107,1109,1660057539 --dll <VRCSDK3A.dll> --dll <VRCSDKBase.dll> --dll <VRCCore-Editor.dll> `
-  --dll <VRC.Dynamics.dll> --script VRC.SDK3.Avatars.Components.VRCAvatarDescriptor --script VRC.Core.PipelineManager `
-  --script VRC.SDK3.VRCTestMarker
+  --classes 1,4,21,23,28,33,43,48,74,82,90,91,95,108,114,115,137,142,198,199,206,319,1001,1101,1102,1107,1109,1660057539 `
+  --dll <avatars>/VRCSDK3A.dll --dll <base>/VRCSDKBase.dll --dll <base>/VRCCore-Editor.dll --dll <base>/VRC.Dynamics.dll `
+  --dll <base>/VRC.SDK3.Dynamics.PhysBone.dll --dll <base>/VRC.SDK3.Dynamics.Contact.dll --dll <base>/VRC.SDK3.Dynamics.Constraint.dll `
+  --script VRC.Core.PipelineManager --script VRC.SDK3.VRCTestMarker `
+  --script <every public class in the namespaces VRC.SDK3.Avatars.Components, VRC.SDK3.Avatars.ScriptableObjects,
+            VRC.SDK3.Dynamics.PhysBone.Components, VRC.SDK3.Dynamics.Contact.Components, VRC.SDK3.Dynamics.Constraint.Components>
 ```
 
 ## Checked against a Unity-built reference (2026-12-13)
