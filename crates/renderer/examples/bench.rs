@@ -73,7 +73,23 @@ fn main() {
         "build scene (shaders, textures, pipelines): {:.1} s",
         t0.elapsed().as_secs_f32()
     );
+    let m = scene.memory;
+    let mb = |b: u64| b as f64 / (1024.0 * 1024.0);
+    println!(
+        "GPU memory: textures {:.0} MB ({} uncompressed, {:.0} MB), meshes {:.0} MB",
+        mb(m.textures),
+        m.uncompressed_textures,
+        mb(m.uncompressed_bytes),
+        mb(m.meshes)
+    );
     scene.update(&gpu, &av, &AnimState::rest(&av));
+    // BENCH_PROFILE: GPU timestamps per pass (excludes time queued behind other apps).
+    if std::env::var_os("BENCH_PROFILE").is_some() {
+        scene.profile = renderer::profile::GpuProfile::new(&gpu);
+        if scene.profile.is_none() {
+            println!("profile: adapter has no timestamps between passes");
+        }
+    }
     let (lo, hi) = scene.bounds();
     let c: [f32; 3] = std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0);
     let dist = (hi[1] - lo[1]) * 0.62 / 15f32.to_radians().tan();
@@ -88,6 +104,7 @@ fn main() {
             ..Lighting::default()
         };
         let (mut cpu, mut gpu_wait) = (Vec::new(), Vec::new());
+        let mut spans: Vec<(&'static str, f64)> = Vec::new();
         for f in 0..frames {
             let yaw = 180.0 + f as f32 * 3.0;
             let (s, co) = yaw.to_radians().sin_cos();
@@ -110,6 +127,16 @@ fn main() {
                 .poll(wgpu::PollType::wait_indefinitely())
                 .unwrap();
             let t2 = t.elapsed() - t1;
+            if f > 1
+                && let Some(p) = &scene.profile
+            {
+                for (k, (label, ms)) in p.read(&gpu).into_iter().enumerate() {
+                    match spans.get_mut(k) {
+                        Some(s) => s.1 += ms,
+                        None => spans.push((label, ms)),
+                    }
+                }
+            }
             if f == 0
                 && let Ok(dir) = std::env::var("BENCH_SAVE")
             {
@@ -132,6 +159,14 @@ fn main() {
             avg(&gpu_wait),
             cpu.len()
         );
+        if !spans.is_empty() {
+            let n = cpu.len() as f64;
+            let total: f64 = spans.iter().map(|s| s.1).sum::<f64>() / n;
+            println!("  GPU execution {total:.1} ms:");
+            for (label, ms) in &spans {
+                println!("    {label:<26} {:>7.2} ms", ms / n);
+            }
+        }
     }
 }
 

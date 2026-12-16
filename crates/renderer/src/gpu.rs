@@ -269,11 +269,13 @@ impl Gpu {
             label: Some("renderer"),
             // BC formats: Unity's compressed texel data (every D3D12 adapter has them).
             // Adapter format features: MSAA sample counts beyond WebGPU's 1 and 4 (Unity's
-            // quality levels use 2 and 8).
+            // quality levels use 2 and 8). Timestamps: GPU pass timings (`crate::profile`).
             required_features: wgpu::Features::PASSTHROUGH_SHADERS
                 | (adapter.features()
                     & (wgpu::Features::TEXTURE_COMPRESSION_BC
-                        | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)),
+                        | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
+                        | wgpu::Features::TIMESTAMP_QUERY
+                        | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)),
             required_limits: adapter.limits(),
             ..Default::default()
         }))

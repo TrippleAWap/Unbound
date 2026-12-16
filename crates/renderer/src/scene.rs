@@ -188,6 +188,10 @@ impl Default for SceneOptions {
 
 struct GpuTexture {
     _texture: wgpu::Texture,
+    /// GPU bytes of every mip and layer.
+    bytes: u64,
+    /// Stored as RGBA8 rather than block-compressed.
+    uncompressed: bool,
     view: wgpu::TextureView,
     size: (u32, u32),
     sampler: SamplerKey,
@@ -230,6 +234,8 @@ struct RendererGpu {
     bounds: ([f32; 3], [f32; 3]),
     visible: bool,
     props: HashMap<String, [Option<f32>; 4]>,
+    /// GPU bytes of its vertex and index buffers.
+    bytes: u64,
     /// Bumped whenever `props` changes (invalidates cached constant buffer contents).
     props_gen: u64,
     /// Per material slot: the submesh it draws and its current material (`None` = skipped).
@@ -293,6 +299,10 @@ pub struct Scene {
     /// Per draw ([light map casters, camera depth casters, draws]): constant buffer bytes of
     /// the material's values, so a frame only rewrites the per-frame/object/light variables.
     fill_cache: [Vec<Option<StaticFill>>; 3],
+    /// GPU timestamps between passes, when set (see [`crate::profile`]).
+    pub profile: Option<crate::profile::GpuProfile>,
+    /// GPU memory the avatar's textures and meshes take.
+    pub memory: GpuMemory,
     /// Draft rendering, made on first use.
     draft: Option<draft::Draft>,
     camera: CameraTarget,
@@ -303,6 +313,18 @@ pub struct Scene {
 }
 
 type CompileKey = (String, usize, Vec<String>);
+
+/// GPU memory taken by an avatar's assets.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct GpuMemory {
+    /// Texture bytes (every mip), as VRChat's "Texture Memory" stat counts them.
+    pub textures: u64,
+    /// Textures stored as RGBA8 (not block-compressed) and their bytes.
+    pub uncompressed_textures: usize,
+    pub uncompressed_bytes: u64,
+    /// Vertex and index buffers.
+    pub meshes: u64,
+}
 
 /// A draw's constant buffers filled with only the material's (static) values.
 struct StaticFill {
@@ -490,6 +512,14 @@ impl Scene {
             };
             textures.insert(guid.to_string(), t);
         }
+        let mut memory = GpuMemory::default();
+        for t in textures.values().flatten() {
+            memory.textures += t.bytes;
+            if t.uncompressed {
+                memory.uncompressed_textures += 1;
+                memory.uncompressed_bytes += t.bytes;
+            }
+        }
         let mut defaults = Defaults::default();
         let light_tex = LightTextures::new(gpu);
 
@@ -656,6 +686,8 @@ impl Scene {
             blit: None,
             staging: None,
             fill_cache: Default::default(),
+            profile: None,
+            memory,
             draft: None,
             camera: opts.camera,
             warnings,
@@ -677,6 +709,7 @@ impl Scene {
                     (rg.submeshes[submesh].1 != 0).then(|| (submesh, scene.material_of(mat)))
                 });
             }
+            scene.memory.meshes += rg.bytes;
             scene.renderers.push(rg);
             for slot in 0..r.materials.len() {
                 scene.ensure_draws(gpu, gi, slot);
@@ -1123,7 +1156,13 @@ impl Scene {
         self.fill_cache = cache;
 
         let mut enc = gpu.device.create_command_encoder(&Default::default());
+        if let Some(p) = &mut self.profile {
+            p.begin(&mut enc);
+        }
         self.upload(gpu, &mut enc, fills);
+        if let Some(p) = &mut self.profile {
+            p.mark(&mut enc, "constant buffers");
+        }
         let draw = |pass: &mut wgpu::RenderPass, d: &DrawItem, p: &PassGpu| {
             let r = &self.renderers[d.renderer];
             let (first, count, base) = r.submeshes[d.submesh];
@@ -1164,6 +1203,9 @@ impl Scene {
             let copy = self.depth_copy.get_or_insert_with(|| DepthCopy::new(gpu));
             copy.run(gpu, &mut enc, &t.depth1, &t.camera_depth);
         }
+        if let Some(p) = &mut self.profile {
+            p.mark(&mut enc, "depth prepass");
+        }
         if let (Some(sv), Some(s)) = (&shadow_view, light.shadows) {
             if self
                 .shadow
@@ -1175,6 +1217,9 @@ impl Scene {
             let g = self.shadow.as_ref().expect("made above");
             let map_view = g.map.create_view(&Default::default());
             depth_pass(&mut enc, &map_view, 0);
+            if let Some(p) = &mut self.profile {
+                p.mark(&mut enc, "shadow map");
+            }
             let own = collector_values(sv, &s);
             let look = |name: &str| own.get(name).or_else(|| frame.get(name)).cloned();
             let rays = collector_rays(camera, w as f32 / h as f32);
@@ -1196,6 +1241,9 @@ impl Scene {
         } else {
             // No shadows: fully lit.
             clear_white(&mut enc, &shadow_target);
+        }
+        if let Some(p) = &mut self.profile {
+            p.mark(&mut enc, "screen shadows");
         }
 
         let color_view = t.color.create_view(&Default::default());
@@ -1288,6 +1336,9 @@ impl Scene {
                 grab_done = k;
             }
         }
+        if let Some(p) = &mut self.profile {
+            p.mark(&mut enc, "forward passes and grabs");
+        }
         // HDR: the intermediate is blitted into the 8-bit sRGB output (a plain copy: the
         // hardware sRGB-encodes the written value).
         let out_tex = match &t.output {
@@ -1300,6 +1351,10 @@ impl Scene {
             }
             None => &t.resolve,
         };
+        if let Some(p) = &mut self.profile {
+            p.mark(&mut enc, "output");
+            p.finish(&mut enc);
+        }
         gpu.queue.submit([enc.finish()]);
         out_tex
     }
@@ -2031,6 +2086,8 @@ fn upload_texture(gpu: &Gpu, t: &crate::assets::TextureData, aniso: Anisotropic)
     );
     let s = &t.settings;
     GpuTexture {
+        bytes: data.len() as u64,
+        uncompressed: t.encoded.is_none(),
         view: texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(if cube {
                 wgpu::TextureViewDimension::Cube
@@ -2121,6 +2178,8 @@ fn upload_rgba(gpu: &Gpu, (w, h): (u32, u32), data: &[u8], sampler: SamplerKey) 
         data,
     );
     GpuTexture {
+        bytes: data.len() as u64,
+        uncompressed: true,
         view: texture.create_view(&Default::default()),
         _texture: texture,
         size: (w, h),
@@ -2823,7 +2882,9 @@ fn upload_mesh(
             contents: if idx.is_empty() { &[0; 4] } else { &idx },
             usage: wgpu::BufferUsages::INDEX,
         });
+    let bytes = (n as u64 * DYN_STRIDE).max(4) + st.len() as u64 + idx.len() as u64;
     RendererGpu {
+        bytes,
         avatar_index,
         mesh_guid: mesh_guid.to_string(),
         dynamic,

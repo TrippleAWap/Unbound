@@ -478,6 +478,9 @@ impl Scene {
         let color_view = color.create_view(&Default::default());
         let bg = self.background;
         let mut enc = gpu.device.create_command_encoder(&Default::default());
+        if let Some(p) = &mut self.profile {
+            p.begin(&mut enc);
+        }
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("draft"),
@@ -523,6 +526,10 @@ impl Scene {
                 pass.set_index_buffer(r.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(first..first + count, base, 0..1);
             }
+        }
+        if let Some(p) = &mut self.profile {
+            p.mark(&mut enc, "draft");
+            p.finish(&mut enc);
         }
         gpu.queue.submit([enc.finish()]);
         self.draft = Some(draft);

@@ -14,6 +14,7 @@ pub mod assets;
 mod bc;
 pub mod math;
 pub mod pose;
+pub mod profile;
 #[cfg(windows)]
 pub mod scene;
 #[cfg(windows)]
