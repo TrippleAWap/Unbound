@@ -489,7 +489,7 @@ impl Editor {
                 ui.painter().vline(full.left() + 0.5, full.y_range(), Stroke::new(1.0, p.line));
                 ui.label(RichText::new("Upload to VRChat").family(semibold()).size(14.0).color(p.fg));
                 ui.add_space(8.0);
-                ui.label(RichText::new("Uploading comes with PLAN Phase 7. You can save the avatar bundle (.vrca) now; animators, expressions and PhysBones are not in it yet.").size(12.0).color(p.mute));
+                ui.label(RichText::new("Uploading comes with PLAN Phase 7. You can save the avatar bundle (.vrca) now; its animator controllers and humanoid rig are not in it yet, so VRChat can't use it.").size(12.0).color(p.mute));
                 ui.add_space(12.0);
                 if let Some(b) = &self.bundle {
                     ui.horizontal(|ui| {
