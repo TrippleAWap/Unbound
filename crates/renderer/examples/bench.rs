@@ -1,6 +1,7 @@
 //! Times interactive rendering (the editor viewport's path): CPU time to record and submit a
 //! frame with `render_texture`, then the wait for the GPU to finish it. `UNBOUND_BACKEND`
-//! (`auto`, `dx11`, `dx12`) picks the backend.
+//! (`auto`, `dx11`, `dx12`) picks the backend. `BENCH_SAVE=<dir>` saves each mode's first
+//! frame, read back both blocking and polled (`polled/`).
 //!
 //! usage: cargo run --release -p renderer --example bench -- <package> <prefab path>
 //!        <builtin_shaders dir> [width height] [frames]
@@ -11,7 +12,7 @@ use std::time::Instant;
 use import::project::Project;
 use renderer::animate::AnimState;
 use renderer::assets::ShaderFiles;
-use renderer::scene::{Scene, SceneOptions};
+use renderer::scene::{FrameRead, Scene, SceneOptions};
 use renderer::shaders::ShaderCompiler;
 use renderer::uniforms::{Camera, Lighting, Shadows, euler_deg};
 use shader_compiler::unity::Environment;
@@ -142,6 +143,18 @@ fn main() {
                     scene.render(&camera, &light, 0.0, (w, h))
                 };
                 save(&px, (w, h), &Path::new(&dir).join(format!("{label}.png")));
+                // The same frame through the polled readback the editor uses.
+                scene.begin_render(&camera, &light, 0.0, (w, h), draft);
+                let px = loop {
+                    match scene.poll_render() {
+                        FrameRead::Ready(px) => break px,
+                        FrameRead::Pending => std::thread::yield_now(),
+                        FrameRead::Idle => panic!("no frame started"),
+                    }
+                };
+                let dir = Path::new(&dir).join("polled");
+                std::fs::create_dir_all(&dir).unwrap();
+                save(&px, (w, h), &dir.join(format!("{label}.png")));
             }
             if f > 1 {
                 cpu.push(t1.as_secs_f64() * 1e3);

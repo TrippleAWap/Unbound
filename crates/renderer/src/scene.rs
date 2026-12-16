@@ -295,6 +295,16 @@ pub(crate) struct ShadowFrame {
     pub quad: [Vec<u8>; 3],
 }
 
+/// Where a frame started with [`Scene::begin_render`] is.
+pub enum FrameRead {
+    /// Still on the GPU.
+    Pending,
+    /// Tightly packed sRGB RGBA8, top row first.
+    Ready(Vec<u8>),
+    /// No frame was started (or it was already read).
+    Idle,
+}
+
 /// Everything a backend needs to draw one frame.
 pub(crate) struct Frame {
     pub size: (u32, u32),
@@ -378,6 +388,8 @@ pub struct Scene {
     pub background: [f64; 4],
     /// GPU memory the avatar's textures and meshes take.
     pub memory: GpuMemory,
+    /// A [`Scene::begin_render`] frame not yet read on the wgpu backend (whether a draft).
+    pending_read: Option<bool>,
 }
 
 type CompileKey = (String, usize, Vec<String>);
@@ -787,6 +799,7 @@ impl Scene {
             },
             backend,
             memory,
+            pending_read: None,
             warnings,
             background: [0.19, 0.30, 0.47, 0.0],
         };
@@ -979,6 +992,40 @@ impl Scene {
             b.draw_draft(&self.core, &f);
             b.read_output(true)
         })
+    }
+
+    /// Draws a frame (a draft one if `draft`, see [`Scene::render_draft_texture`]) and starts
+    /// reading it back without waiting for it: poll [`Scene::poll_render`] on later UI frames.
+    /// One frame at a time.
+    pub fn begin_render(
+        &mut self,
+        camera: &Camera,
+        light: &Lighting,
+        time: f32,
+        size: (u32, u32),
+        draft: bool,
+    ) {
+        if draft {
+            let f = self.core.draft_frame(camera, light, size, self.background);
+            backend!(&mut self.backend, b => b.draw_draft(&self.core, &f));
+        } else {
+            self.draw(camera, light, time, size);
+        }
+        match &mut self.backend {
+            Backend::Dx11(b) => b.begin_read(draft),
+            Backend::Dx12(_) => self.pending_read = Some(draft),
+        }
+    }
+
+    /// The frame [`Scene::begin_render`] started, once the GPU has finished it.
+    pub fn poll_render(&mut self) -> FrameRead {
+        match &mut self.backend {
+            Backend::Dx11(b) => b.poll_output(),
+            Backend::Dx12(b) => match self.pending_read.take() {
+                Some(draft) => FrameRead::Ready(b.read_output(draft)),
+                None => FrameRead::Idle,
+            },
+        }
     }
 
     /// Draws a frame and submits it, leaving it on the GPU: the returned 8-bit sRGB

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use egui::{Rect, Sense, TextureId, TextureOptions, pos2};
 use renderer::backend::BackendKind;
 use renderer::gpu::Gpu;
-use renderer::scene::Scene;
+use renderer::scene::{FrameRead, Scene};
 use renderer::uniforms::{Camera, Lighting, Shadows, euler_deg};
 
 use crate::painter::Painter;
@@ -101,6 +101,8 @@ pub struct Viewport {
     flipped: bool,
     /// Frames read back from another backend's device, uploaded here for egui.
     uploaded: Option<((u32, u32), wgpu::Texture)>,
+    /// A frame being read back from another backend's device: its size and start time.
+    reading: Option<((u32, u32), Instant)>,
 }
 
 /// How long the camera must be still before the full-quality frame.
@@ -124,6 +126,7 @@ impl Default for Viewport {
             last_input: None,
             flipped: true,
             uploaded: None,
+            reading: None,
         }
     }
 }
@@ -233,20 +236,34 @@ impl Viewport {
                     ctx.request_repaint();
                 });
             } else {
-                // Another device (D3D11): the frame comes back as pixels, top row first.
-                let px = if quick {
-                    scene.render_draft(&camera, &self.lighting, size)
-                } else {
-                    scene.render(&camera, &self.lighting, 0.0, size)
-                };
-                self.upload(painter, gpu, &px, size);
-                self.flipped = false;
-                self.gpu_us
-                    .store(now.elapsed().as_micros() as u32, Ordering::Relaxed);
+                // Another device (D3D11): the frame comes back as pixels, read on a later UI
+                // frame once the GPU has made it (below), so the UI never waits on the GPU.
+                scene.begin_render(&camera, &self.lighting, 0.0, size, quick);
+                self.busy.store(true, Ordering::Release);
+                self.reading = Some((size, now));
             }
         } else if stale {
             // Waiting for the GPU: look again shortly (the callback only fires on a poll).
             ui.ctx().request_repaint_after(Duration::from_millis(4));
+        }
+        if let Some((size, started)) = self.reading {
+            match scene.poll_render() {
+                FrameRead::Ready(px) => {
+                    self.upload(painter, gpu, &px, size);
+                    self.flipped = false;
+                    self.gpu_us
+                        .store(started.elapsed().as_micros() as u32, Ordering::Relaxed);
+                    self.reading = None;
+                    self.busy.store(false, Ordering::Release);
+                    // A newer frame may be due already.
+                    ui.ctx().request_repaint();
+                }
+                FrameRead::Pending => ui.ctx().request_repaint_after(Duration::from_millis(2)),
+                FrameRead::Idle => {
+                    self.reading = None;
+                    self.busy.store(false, Ordering::Release);
+                }
+            }
         }
         if quick {
             // Comes back for the full frame once the camera settles.

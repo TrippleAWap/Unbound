@@ -291,6 +291,16 @@ pub(crate) struct Dx11 {
     draft: Option<DraftDx>,
     event: ID3D11Query,
     profile: Option<Profile>,
+    /// Output copies for the CPU: [blocking reads, reads polled across frames].
+    readbacks: [Option<Readback>; 2],
+}
+
+/// A staging copy of the output and the query that says when it has landed.
+struct Readback {
+    staging: ID3D11Texture2D,
+    size: (u32, u32),
+    done: ID3D11Query,
+    pending: bool,
 }
 
 impl Dx11 {
@@ -330,6 +340,7 @@ impl Dx11 {
             draft: None,
             event,
             profile: None,
+            readbacks: [None, None],
             dev,
         })
     }
@@ -1158,6 +1169,28 @@ impl Dx11 {
 
     /// Reads the last frame's (or draft's) output back, top row first.
     pub fn read_output(&mut self, draft: bool) -> Vec<u8> {
+        self.copy_output(0, draft);
+        self.map_output(0, true).expect("copied")
+    }
+
+    /// Starts copying the last frame's (or draft's) output for [`Dx11::poll_output`].
+    pub fn begin_read(&mut self, draft: bool) {
+        self.copy_output(1, draft);
+    }
+
+    /// The output copied by [`Dx11::begin_read`], once the GPU has made it.
+    pub fn poll_output(&mut self) -> super::FrameRead {
+        match &self.readbacks[1] {
+            Some(r) if r.pending => match self.map_output(1, false) {
+                Some(px) => super::FrameRead::Ready(px),
+                None => super::FrameRead::Pending,
+            },
+            _ => super::FrameRead::Idle,
+        }
+    }
+
+    /// Copies the output into readback `k`'s staging texture (made or resized as needed).
+    fn copy_output(&mut self, k: usize, draft: bool) {
         let dev = self.dev.clone();
         let ctx = dev.ctx.lock().unwrap();
         let tex = if draft {
@@ -1174,23 +1207,49 @@ impl Dx11 {
             let t = self.targets.as_ref().expect("drawn");
             &t.output.as_ref().unwrap_or(&t.resolve).texture
         };
-        // SAFETY: a staging copy of `tex`, mapped for reading after the copy completes.
+        // SAFETY: D3D11 calls on objects of this device, under the context lock; the staging
+        // texture matches `tex`'s size and format.
         unsafe {
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             tex.GetDesc(&mut desc);
-            let (w, h) = (desc.Width, desc.Height);
-            desc.Usage = D3D11_USAGE_STAGING;
-            desc.BindFlags = 0;
-            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-            desc.MiscFlags = 0;
-            let mut staging = None;
-            dev.device
-                .CreateTexture2D(&desc, None, Some(&mut staging))
-                .expect("staging texture");
-            let staging = staging.expect("made");
-            ctx.CopyResource(&staging, tex);
+            let size = (desc.Width, desc.Height);
+            if self.readbacks[k].as_ref().is_none_or(|r| r.size != size) {
+                desc.Usage = D3D11_USAGE_STAGING;
+                desc.BindFlags = 0;
+                desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+                desc.MiscFlags = 0;
+                let mut staging = None;
+                dev.device
+                    .CreateTexture2D(&desc, None, Some(&mut staging))
+                    .expect("staging texture");
+                self.readbacks[k] = Some(Readback {
+                    staging: staging.expect("made"),
+                    size,
+                    done: query(&dev.device, D3D11_QUERY_EVENT).expect("event query"),
+                    pending: false,
+                });
+            }
+            let r = self.readbacks[k].as_mut().expect("made above");
+            ctx.CopyResource(&r.staging, tex);
+            ctx.End(&r.done);
+            ctx.Flush();
+            r.pending = true;
+        }
+    }
+
+    /// Reads readback `k` back, top row first; `None` if not `wait` and the GPU isn't done.
+    fn map_output(&mut self, k: usize, wait: bool) -> Option<Vec<u8>> {
+        let ctx = self.dev.ctx.lock().unwrap();
+        let r = self.readbacks[k].as_mut()?;
+        // SAFETY: the staging texture belongs to this device; the mapped rows are read
+        // within the map.
+        unsafe {
+            if !wait && get_data(&ctx, &r.done, std::ptr::null_mut(), 0) != S_OK {
+                return None;
+            }
+            let (w, h) = r.size;
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-            ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut map))
+            ctx.Map(&r.staging, 0, D3D11_MAP_READ, 0, Some(&mut map))
                 .expect("map");
             let row = map.RowPitch as usize;
             let data = std::slice::from_raw_parts(map.pData as *const u8, row * h as usize);
@@ -1199,8 +1258,9 @@ impl Dx11 {
             for y in (0..h as usize).rev() {
                 out.extend_from_slice(&data[y * row..y * row + (w * 4) as usize]);
             }
-            ctx.Unmap(&staging, 0);
-            out
+            ctx.Unmap(&r.staging, 0);
+            r.pending = false;
+            Some(out)
         }
     }
 
