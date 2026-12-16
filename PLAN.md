@@ -170,6 +170,15 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   pose), the runtime's quaternion normalization (≤ 2 ULP), the shadow map's own matrices and
   bias (stable fit, near-plane offset not traced), discrete (int/bool) float bindings
   compiling as Unity's integer curves. Editor and MCP server not started.
+- **Render backends (2026-12-15):** like openvrc, the preview has selectable backends over one
+  API-free core (`renderer::scene` prepares passes, layouts and frames; `scene/dx11.rs` and
+  `scene/dx12.rs` record them). D3D11 (native, `windows` crate) binds the compiled DXBC at
+  its own registers, as VRChat's D3D11 player does; D3D12 is wgpu with DXBC passthrough and
+  register patching. `BackendKind::Auto` tries D3D11 then D3D12; `UNBOUND_BACKEND=dx11|dx12`
+  selects one for examples and tests, the editor has a Settings row. D3D11 output is
+  byte-identical to D3D12 with and without shadows (draft view: 98 bytes differ, HLSL vs
+  WGSL). On the dev GTX 1650 at 1100x660 a shadowed frame takes 6.4 ms GPU wait on D3D11
+  vs 217 ms on D3D12; scene build 2.3 s vs 3.5 s. Vulkan next (vkd3d-shader DXBC → SPIR-V).
 
 ### Phase 5: Avatar
 - Humanoid `Avatar` (AvatarConstant), validated vs ≥ 10 rigs.

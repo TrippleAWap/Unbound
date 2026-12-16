@@ -9,7 +9,7 @@ Building (the user said "build"). **PLAN.md is the source of truth**: read it be
 ## Hard rules (PLAN §1)
 
 - **No Unity in the product**: not hidden, batchmode, or sidecar. Unity is allowed only in `tools/unity-ref/` to generate test fixtures, and never from `cargo test`.
-- Native Rust + wgpu only (no web/Electron UI). PC (VRChat DX11) first; keep the target platform a parameter so Quest/Android can follow.
+- Native Rust only (wgpu UI; renderer backends D3D11/D3D12, Vulkan next; no web/Electron UI). PC (VRChat DX11) first; keep the target platform a parameter so Quest/Android can follow.
 - Render the creator's actual shader code (ShaderLab/HLSL compiled per variant); don't hand-port shaders.
 - Don't redistribute third-party shaders, avatars, or VRChat SDK binaries. Read the user's local copies.
 - **Keep the dev PC responsive** (8 threads / 32 GB): don't raise `jobs` in `.cargo/config.toml`, keep GPU tests behind `--features gpu-tests`, run Unity fixture jobs one at a time at low priority with timeouts.
@@ -46,13 +46,13 @@ Cargo workspace: `crates/*` (libraries) and `apps/*` (binaries: `editor`, `mcp-s
 
 Data flow: `import` (glTF/VRM/FBX/PMX/.unitypackage) → `avatar` (the `avatar.json` recipe: humanoid map, VRChat components, expressions, animators) → `builder` → `unity-format` (UnityFS bundle + SerializedFile writer) → `.vrca`. The editor and the MCP server are two front ends over the same operations.
 
-Shaders: `shaderlab` parses ShaderLab (properties, passes, render state, keywords) → `shader-compiler` compiles each variant once: HLSL → DXBC via Windows' `d3dcompiler_47.dll` (shipped in the bundle), and `renderer` runs that same DXBC on wgpu's D3D12 backend (shader passthrough; `shader_compiler::patch` renumbers registers to wgpu's binding model), emulating Unity's Built-in forward path. A vkd3d/SPIR-V path for non-Windows is later work. Never add a second HLSL compiler path; the preview must show what ships.
+Shaders: `shaderlab` parses ShaderLab (properties, passes, render state, keywords) → `shader-compiler` compiles each variant once: HLSL → DXBC via Windows' `d3dcompiler_47.dll` (shipped in the bundle), and `renderer` runs that same DXBC, emulating Unity's Built-in forward path. The renderer has selectable backends (`renderer::backend::BackendKind`, env `UNBOUND_BACKEND=dx11|dx12`, Auto = D3D11 then D3D12) over an API-free core (`scene.rs` + `scene/layout.rs`): native D3D11 (`scene/dx11.rs`, binds DXBC at its own registers, the default) and wgpu D3D12 (`scene/dx12.rs`, shader passthrough; `shader_compiler::patch` renumbers registers to wgpu's binding model). New render features go in the core plus every backend. Vulkan via vkd3d/SPIR-V is next. Never add a second HLSL compiler path; the preview must show what ships.
 
 Target Unity version is data, not code: format tables are keyed by version (2022.3.22f1 now, Unity 6 track planned). Phase 1 is a vertical slice proving VRChat loads our bundle; that gates everything else.
 
 Unity editor tools (Modular Avatar, NDMF, VRCFury, lilToon/Poiyomi lock-in): run their real C# in a separate .NET worker process (`crates/dotnet-host` launches it; IPC to Rust) against our own API-compatible `UnityEngine`/`UnityEditor` shim assemblies in `dotnet/` (PLAN §9). While tools run, the C# object graph is authoritative and is serialized back to the Rust model afterwards. Never copy Unity code or IL into the shim.
 
-`vrchat-api` implements upload by reverse-engineering the SDK upload flow (PLAN §6 D1, Phase 7); develop against a test account, keep credentials in the OS credential store. UI is egui on wgpu, sharing the renderer's device (no GPUI).
+`vrchat-api` implements upload by reverse-engineering the SDK upload flow (PLAN §6 D1, Phase 7); develop against a test account, keep credentials in the OS credential store. UI is egui on wgpu (no GPUI); on D3D12 the viewport shares the renderer's device, on other backends it uploads read-back pixels.
 
 ## Conventions
 
