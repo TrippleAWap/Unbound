@@ -21,6 +21,7 @@ pub struct PackageSource<'p> {
     project: &'p mut Project,
     docs: HashMap<String, Parsed>,
     shaders: Option<ShaderDirs>,
+    texture_cache: Option<PathBuf>,
 }
 
 /// Where shaders are built from.
@@ -71,6 +72,57 @@ pub fn shader_jobs<'m>(
         .collect()
 }
 
+/// A package texture to encode for PC ahead of packing.
+#[derive(Debug, Clone)]
+pub struct TextureJob {
+    /// Asset path of the `.png`.
+    pub path: String,
+    pub png: Vec<u8>,
+    pub settings: crate::texture::ImportSettings,
+}
+
+/// The package PNGs among `guids` (deduplicated, path order) that a pack encodes as Texture2D:
+/// cubemaps and other formats are skipped, as a pack leaves them out.
+pub fn texture_jobs<'g>(
+    project: &Project,
+    guids: impl IntoIterator<Item = &'g str>,
+) -> Vec<TextureJob> {
+    let mut by_path = std::collections::BTreeMap::new();
+    for guid in guids {
+        let Some(a) = project.assets.get(guid) else {
+            continue;
+        };
+        if !a.path.to_ascii_lowercase().ends_with(".png") || by_path.contains_key(&a.path) {
+            continue;
+        }
+        let (Some(png), Some(meta)) = (&a.data, &a.meta) else {
+            continue;
+        };
+        let Ok(settings) = crate::texture::ImportSettings::from_meta(meta) else {
+            continue;
+        };
+        if settings.cubemap {
+            continue;
+        }
+        by_path.insert(
+            a.path.clone(),
+            TextureJob {
+                path: a.path.clone(),
+                png: png.clone(),
+                settings,
+            },
+        );
+    }
+    by_path.into_values().collect()
+}
+
+/// Encodes a [`TextureJob`] into `cache_dir` as a pack does.
+pub fn build_texture_job(job: &TextureJob, cache_dir: &Path) -> Result<(), String> {
+    crate::texture::import_2d_pc_cached(&job.png, &job.settings, Some(cache_dir))
+        .map(|_| ())
+        .map_err(|e| format!("{}: {e}", job.path))
+}
+
 /// Builds a [`ShaderJob`] as a pack does (filling `dirs.cache_dir`).
 pub fn build_shader_job(dirs: &ShaderDirs, job: &ShaderJob) -> Result<ShaderBuild, String> {
     let file = dirs.project_root.join(&job.path);
@@ -84,7 +136,14 @@ impl<'p> PackageSource<'p> {
             project,
             docs: HashMap::new(),
             shaders: None,
+            texture_cache: None,
         }
+    }
+
+    /// Reuses (and fills) encoded textures in `dir` ([`crate::texture::import_2d_pc_cached`]).
+    pub fn with_texture_cache(mut self, dir: &Path) -> Self {
+        self.texture_cache = Some(dir.to_path_buf());
+        self
     }
 
     /// Builds the package's shaders (Windows only): writes their sources under
@@ -172,8 +231,8 @@ impl PackageSource<'_> {
             .data
             .as_deref()
             .ok_or_else(|| format!("{path}: no data"))?;
-        let t =
-            crate::texture::import_2d_pc(data, &settings).map_err(|e| format!("{path}: {e}"))?;
+        let t = crate::texture::import_2d_pc_cached(data, &settings, self.texture_cache.as_deref())
+            .map_err(|e| format!("{path}: {e}"))?;
         let name = path
             .rsplit('/')
             .next()

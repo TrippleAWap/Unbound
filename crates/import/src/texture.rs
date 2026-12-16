@@ -539,6 +539,86 @@ pub fn import_2d_pc(png: &[u8], settings: &ImportSettings) -> Result<Imported2D,
     })
 }
 
+/// Bump when [`import_2d_pc`]'s output changes (decoder, import steps, BC encoders) or the
+/// record format does.
+const PC_CACHE_VERSION: &[u8] = b"pc-texture-cache-1";
+
+/// [`import_2d_pc`] through an on-disk cache in `cache_dir` (`None`: no cache), keyed by the
+/// PNG bytes and every import setting: BC7 encoding a large texture takes seconds.
+pub fn import_2d_pc_cached(
+    png: &[u8],
+    settings: &ImportSettings,
+    cache_dir: Option<&std::path::Path>,
+) -> Result<Imported2D, String> {
+    let Some(dir) = cache_dir else {
+        return import_2d_pc(png, settings);
+    };
+    let mut h = unity_assets::typehash::Md4::new();
+    for part in [PC_CACHE_VERSION, png, format!("{settings:?}").as_bytes()] {
+        h.update(&(part.len() as u64).to_le_bytes());
+        h.update(part);
+    }
+    let name: String = h.finish().iter().map(|b| format!("{b:02x}")).collect();
+    let path = dir.join(format!("{name}.bin"));
+    if let Ok(bytes) = std::fs::read(&path)
+        && let Some(t) = decode_pc_record(&bytes, settings)
+    {
+        return Ok(t);
+    }
+    let t = import_2d_pc(png, settings)?;
+    // A failed cache write only costs a re-encode next time; written under a unique name and
+    // renamed, so concurrent writers never leave a partial record.
+    let tmp = path.with_extension(format!(
+        "{}-{:?}.tmp",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    if std::fs::create_dir_all(dir).is_ok()
+        && std::fs::write(&tmp, encode_pc_record(&t)).is_ok()
+        && std::fs::rename(&tmp, &path).is_err()
+    {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(t)
+}
+
+/// Record: version, format, width, height, level count, then each level (u32 length + bytes).
+fn encode_pc_record(t: &Imported2D) -> Vec<u8> {
+    let mut out = PC_CACHE_VERSION.to_vec();
+    for v in [t.format as u32, t.width, t.height, t.levels.len() as u32] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for l in &t.levels {
+        out.extend_from_slice(&(l.len() as u32).to_le_bytes());
+        out.extend_from_slice(l);
+    }
+    out
+}
+
+fn decode_pc_record(b: &[u8], settings: &ImportSettings) -> Option<Imported2D> {
+    let mut b = b.strip_prefix(PC_CACHE_VERSION)?;
+    let u32_at = |b: &mut &[u8]| -> Option<u32> {
+        let v = u32::from_le_bytes(b.get(..4)?.try_into().ok()?);
+        *b = &b[4..];
+        Some(v)
+    };
+    let format = u32_at(&mut b)? as i32;
+    let (width, height, n) = (u32_at(&mut b)?, u32_at(&mut b)?, u32_at(&mut b)?);
+    let mut levels = Vec::new();
+    for _ in 0..n {
+        let len = u32_at(&mut b)? as usize;
+        levels.push(b.get(..len)?.to_vec());
+        b = &b[len..];
+    }
+    b.is_empty().then(|| Imported2D {
+        settings: settings.clone(),
+        format,
+        width,
+        height,
+        levels,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -663,5 +743,38 @@ TextureImporter:
         let chain = mip_chain(img, false);
         assert_eq!(chain[1].rgba[..8], [2, 2, 2, 2, 1, 1, 1, 1]);
         assert_eq!(chain[2].rgba[..4], [1; 4]);
+    }
+
+    #[test]
+    fn pc_cache_returns_what_it_encoded() {
+        let (w, h) = (8u32, 8u32);
+        let rgba: Vec<u8> = (0..w * h * 4).map(|i| (i * 7 % 256) as u8).collect();
+        let mut png = Vec::new();
+        let mut enc = png::Encoder::new(&mut png, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.write_header().unwrap().write_image_data(&rgba).unwrap();
+        let dir = std::env::temp_dir().join(format!("unbound-tex-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let settings = ImportSettings {
+            compression: 2,
+            ..ImportSettings::default()
+        };
+        let fresh = import_2d_pc(&png, &settings).unwrap();
+        let first = import_2d_pc_cached(&png, &settings, Some(&dir)).unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let hit = import_2d_pc_cached(&png, &settings, Some(&dir)).unwrap();
+        for t in [&first, &hit] {
+            assert_eq!(
+                (t.format, t.width, t.height, &t.levels),
+                (fresh.format, fresh.width, fresh.height, &fresh.levels)
+            );
+        }
+        // Other settings: another record.
+        let dxt = ImportSettings::default();
+        let other = import_2d_pc_cached(&png, &dxt, Some(&dir)).unwrap();
+        // The test image has varying alpha: DXT5.
+        assert_eq!(other.format, format::DXT5);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
