@@ -132,7 +132,23 @@ pub fn text_width(ui: &Ui, text: &str, font: &egui::FontId) -> f32 {
 
 /// A switch drawn like the mockups' toggles (34 × 20).
 pub fn switch(ui: &mut Ui, p: &Palette, on: &mut bool) -> Response {
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(34.0, 20.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(34.0, 20.0), Sense::click());
+    paint_switch(ui, p, rect, resp, on)
+}
+
+/// A [`switch`] placed at `rect` without moving the layout cursor (for table cells).
+pub fn switch_at(ui: &mut Ui, p: &Palette, rect: Rect, id: egui::Id, on: &mut bool) -> Response {
+    let resp = ui.interact(rect, id, Sense::click());
+    paint_switch(ui, p, rect, resp, on)
+}
+
+fn paint_switch(
+    ui: &mut Ui,
+    p: &Palette,
+    rect: Rect,
+    mut resp: Response,
+    on: &mut bool,
+) -> Response {
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();

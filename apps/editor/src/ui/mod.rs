@@ -1,6 +1,7 @@
 //! The editor's state and its chrome: title bar, page rail and status bar
 //! (`docs/design/editor-mockups/A-final`, panels F1 and F7–F9).
 
+mod menu;
 mod pages;
 mod scene;
 pub mod widgets;
@@ -147,9 +148,12 @@ pub struct Editor {
     cmds: Vec<WindowCmd>,
     /// Toggle values set in the Toggles page (preview only until animation playback lands).
     toggles: Vec<f32>,
+    /// Action menu page state.
+    menu: menu::MenuUi,
     /// From the command line: applied once the package has opened.
     start_page: Option<Page>,
     start_select: Option<String>,
+    start_menu: Option<String>,
     /// VRChat sign-in state (Settings page).
     account: crate::account::Account,
 }
@@ -177,13 +181,16 @@ impl Editor {
             log: Vec::new(),
             cmds: Vec::new(),
             toggles: Vec::new(),
+            menu: menu::MenuUi::default(),
             start_page: None,
             start_select: None,
+            start_menu: None,
             account: crate::account::Account::default(),
         };
         e.info(format!("D3D12 adapter: {}", e.gpu.adapter));
-        // `unbound [package] [--page <name>] [--select <object>]`: opens a package straight
-        // away; the flags pick the page and the selected object once it has loaded.
+        // `unbound [package] [--page <name>] [--select <object>] [--menu <a/b/c>]`: opens a
+        // package straight away; the flags pick the page, the selected object and the action
+        // menu control (a path of control names) once it has loaded.
         let mut args = std::env::args_os().skip(1);
         let mut package = None;
         while let Some(a) = args.next() {
@@ -193,6 +200,9 @@ impl Editor {
                 }
                 Some("--select") => {
                     e.start_select = args.next().map(|v| v.to_string_lossy().into_owned());
+                }
+                Some("--menu") => {
+                    e.start_menu = args.next().map(|v| v.to_string_lossy().into_owned());
                 }
                 _ => package = Some(PathBuf::from(a)),
             }
@@ -304,12 +314,19 @@ impl Editor {
                                 self.log.push((LogLevel::Warning, w.clone()));
                             }
                             self.toggles = p.parameters.iter().map(|x| x.default).collect();
+                            self.menu.reset(&p.menu);
+                            for w in &p.menu.warnings {
+                                self.log.push((LogLevel::Warning, w.clone()));
+                            }
                             self.scene = SceneState::default();
                             self.scene.open.insert(0);
                             self.viewport = Viewport::default();
                             if let Some(name) = self.start_select.take() {
                                 self.scene.selected =
                                     p.avatar.nodes.iter().position(|n| n.name == name);
+                            }
+                            if let Some(path) = self.start_menu.take() {
+                                self.menu.open_path(&p.menu, &path);
                             }
                             if let Some(page) = self.start_page.take() {
                                 self.page = page;

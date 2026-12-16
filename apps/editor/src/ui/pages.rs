@@ -4,10 +4,12 @@ use egui::{
     Align, Align2, CornerRadius, FontId, Frame, Layout, Margin, RichText, Sense, Stroke, vec2,
 };
 
-use super::widgets::{button, panel_header, primary, switch, thousands};
+use super::menu::{self, Params};
+use super::widgets::{button, panel_header, primary, switch, switch_at, thousands};
 use super::{Editor, Folder, LogLevel, Page, WindowCmd, param_bits};
 use crate::icons;
 use crate::perf;
+use crate::project::Loaded;
 use crate::theme::{Palette, semibold};
 
 impl Editor {
@@ -190,83 +192,58 @@ impl Editor {
 
     pub(super) fn toggles_page(&mut self, ui: &mut egui::Ui) {
         let p = self.pal;
-        let Some(pr) = &self.project else { return };
+        let Editor {
+            project,
+            toggles,
+            menu: st,
+            ..
+        } = self;
+        let Some(pr) = project.as_deref_mut() else {
+            return;
+        };
         let bits: u32 = pr.parameters.iter().map(param_bits).sum();
-        egui::Panel::right("memory")
-            .exact_size(300.0)
+        egui::Panel::left("parameters")
+            .exact_size(440.0)
             .resizable(false)
-            .frame(Frame::new().fill(p.bg2))
+            .frame(Frame::new().fill(p.bg1))
             .show_separator_line(false)
             .show(ui, |ui| {
                 let full = ui.max_rect();
                 ui.painter()
-                    .vline(full.left() + 0.5, full.y_range(), Stroke::new(1.0, p.line));
-                ui.spacing_mut().item_spacing.y = 0.0;
-                panel_header(ui, &p, "Parameter memory", "");
-                Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 8.0;
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Synced").color(p.fg2));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(format!("{bits} / 256 bits"))
-                                    .family(egui::FontFamily::Monospace)
-                                    .color(if bits > 256 { p.bad } else { p.fg }),
-                            );
-                        });
-                    });
-                    let (bar, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
-                    ui.painter().rect_filled(bar, CornerRadius::same(2), p.line);
-                    let frac = (bits as f32 / 256.0).min(1.0);
-                    ui.painter().rect_filled(
-                        egui::Rect::from_min_size(bar.min, vec2(bar.width() * frac, 4.0)),
-                        CornerRadius::same(2),
-                        if bits > 256 { p.bad } else { p.accent },
-                    );
-                    ui.label(
-                        RichText::new(
-                            "Synced bools cost 1 bit, ints and floats 8; local parameters are free. VRChat syncs at most 256 bits.",
-                        )
-                        .size(12.0)
-                        .color(p.mute),
-                    );
-                });
-            });
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(p.bg1))
-            .show(ui, |ui| {
+                    .vline(full.right() - 0.5, full.y_range(), Stroke::new(1.0, p.line));
                 ui.spacing_mut().item_spacing.y = 0.0;
                 panel_header(ui, &p, "Expression parameters", &format!("{} parameters", pr.parameters.len()));
                 Frame::new().inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
                     ui.label(RichText::new("These drive the avatar's toggles and menu. Values set here are the defaults the avatar starts with.").size(12.0).color(p.mute));
                 });
                 let w = ui.available_width();
-                let cols = [w * 0.36, w * 0.14, w * 0.18, w * 0.14, w * 0.18];
-                table_row(ui, &p, &cols, &["Name", "Type", "Default", "Saved", "Cost"], true);
+                let cols = [w * 0.40, w * 0.13, w * 0.17, w * 0.13, w * 0.17];
+                table_row(ui, &p, &cols, &["Name", "Type", "Value", "Saved", "Cost"], true);
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     for (i, x) in pr.parameters.iter().enumerate() {
                         let (rect, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
                         ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, p.line));
                         let y = rect.center().y;
                         let mut x0 = rect.left() + 12.0;
-                        ui.painter().text(egui::pos2(x0, y), Align2::LEFT_CENTER, &x.name, FontId::new(12.0, semibold()), p.fg);
+                        let name = egui::Rect::from_min_max(egui::pos2(x0, rect.top()), egui::pos2(x0 + cols[0] - 16.0, rect.bottom()));
+                        ui.painter().with_clip_rect(name).text(egui::pos2(x0, y), Align2::LEFT_CENTER, &x.name, FontId::new(12.0, semibold()), p.fg);
                         x0 += cols[0];
                         let ty = match x.value_type { 0 => "Int", 1 => "Float", _ => "Bool" };
                         ui.painter().text(egui::pos2(x0, y), Align2::LEFT_CENTER, ty, FontId::proportional(12.0), p.fg2);
                         x0 += cols[1];
-                        let v = self.toggles.get(i).copied().unwrap_or(x.default);
+                        let v = toggles.get(i).copied().unwrap_or(x.default);
                         if x.value_type == 2 {
                             let r = egui::Rect::from_min_size(egui::pos2(x0, y - 10.0), vec2(34.0, 20.0));
                             let mut on = v != 0.0;
-                            let resp = ui.put(r, |ui: &mut egui::Ui| switch(ui, &p, &mut on));
+                            let resp = switch_at(ui, &p, r, egui::Id::unique(("param switch", i)), &mut on);
                             if resp.changed()
-                                && let Some(t) = self.toggles.get_mut(i)
+                                && let Some(t) = toggles.get_mut(i)
                             {
                                 *t = if on { 1.0 } else { 0.0 };
                             }
                         } else {
-                            ui.painter().text(egui::pos2(x0, y), Align2::LEFT_CENTER, format!("{v}"), FontId::monospace(11.0), p.fg2);
+                            let v = if x.value_type == 0 { format!("{}", v as i64) } else { format!("{v:.2}") };
+                            ui.painter().text(egui::pos2(x0, y), Align2::LEFT_CENTER, v, FontId::monospace(11.0), p.fg2);
                         }
                         x0 += cols[2];
                         let saved = if x.saved { "Yes" } else { "No" };
@@ -285,6 +262,65 @@ impl Editor {
                         });
                     }
                 });
+            });
+        let Loaded {
+            project: assets,
+            menu: tree,
+            parameters,
+            ..
+        } = pr;
+        let mut params = Params {
+            defs: parameters,
+            values: toggles,
+        };
+        egui::Panel::right("menu-inspector")
+            .exact_size(300.0)
+            .resizable(false)
+            .frame(Frame::new().fill(p.bg2))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                let full = ui.max_rect();
+                ui.painter()
+                    .vline(full.left() + 0.5, full.y_range(), Stroke::new(1.0, p.line));
+                ui.spacing_mut().item_spacing.y = 0.0;
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    menu::inspector(ui, &p, assets, tree, st, &mut params);
+                    Frame::new().inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        ui.label(RichText::new("PARAMETER MEMORY").size(11.0).family(semibold()).color(p.mute));
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Synced").color(p.fg2));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(format!("{bits} / 256 bits"))
+                                        .family(egui::FontFamily::Monospace)
+                                        .color(if bits > 256 { p.bad } else { p.fg }),
+                                );
+                            });
+                        });
+                        let (bar, _) =
+                            ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
+                        ui.painter().rect_filled(bar, CornerRadius::same(2), p.line);
+                        let frac = (bits as f32 / 256.0).min(1.0);
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(bar.min, vec2(bar.width() * frac, 4.0)),
+                            CornerRadius::same(2),
+                            if bits > 256 { p.bad } else { p.accent },
+                        );
+                        ui.label(
+                            RichText::new(
+                                "Synced bools cost 1 bit, ints and floats 8; local parameters are free.",
+                            )
+                            .size(12.0)
+                            .color(p.mute),
+                        );
+                    });
+                });
+            });
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(p.viewport))
+            .show(ui, |ui| {
+                menu::preview(ui, &p, assets, tree, st, &mut params);
             });
     }
 

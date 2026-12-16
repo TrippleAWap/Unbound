@@ -11,6 +11,7 @@ use import::avatar::Avatar;
 use import::controller::{
     Controller, Descriptor, ExpressionParameter, descriptor, expression_parameters,
 };
+use import::menu::{MenuTree, expressions_menu};
 use import::project::Project;
 use renderer::animate::AnimState;
 use renderer::animator::layer_type_name;
@@ -50,6 +51,8 @@ pub struct Loaded {
     pub scene: Scene,
     pub descriptor: Option<Descriptor>,
     pub parameters: Vec<ExpressionParameter>,
+    /// The action (Expressions) menu; an empty root when the avatar has none.
+    pub menu: MenuTree,
     pub layers: Vec<LayerInfo>,
     pub stats: Stats,
     pub load_time: Duration,
@@ -145,6 +148,17 @@ fn load(
         .and_then(|d| d.expression_parameters.as_ref())
         .and_then(|g| expression_parameters(&project, g).ok())
         .unwrap_or_default();
+    let menu = match descriptor
+        .as_ref()
+        .and_then(|d| d.expressions_menu.as_ref())
+    {
+        Some(g) => expressions_menu(&project, g).unwrap_or_else(|e| {
+            let mut t = MenuTree::empty();
+            t.warnings.push(format!("expressions menu: {e}"));
+            t
+        }),
+        None => MenuTree::empty(),
+    };
     let layers = descriptor
         .iter()
         .flat_map(|d| &d.layers)
@@ -201,6 +215,7 @@ fn load(
         scene,
         descriptor,
         parameters,
+        menu,
         layers,
         stats,
         load_time: t0.elapsed(),
