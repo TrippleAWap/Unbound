@@ -164,6 +164,12 @@ impl<'t> AssetBundleBuilder<'t> {
             .class(class_id)
             .ok_or(format!("no type tree for class {class_id}"))?;
         let data = write_value(tree, value).map_err(|e| format!("object {path_id}: {e}"))?;
+        self.add_data(path_id, class_id, data);
+        Ok(())
+    }
+
+    /// Adds an object already serialized with the class's tree.
+    pub fn add_data(&mut self, path_id: i64, class_id: i32, data: Vec<u8>) {
         self.objects.push(Obj {
             path_id,
             class_id,
@@ -171,7 +177,6 @@ impl<'t> AssetBundleBuilder<'t> {
             value: Value::Bool(false),
             data: Some(data),
         });
-        Ok(())
     }
 
     /// Adds a MonoBehaviour for `script`; `m_Script` is filled in at build time.

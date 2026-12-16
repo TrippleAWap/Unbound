@@ -7,11 +7,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use builder::pack::{Loaded, ShaderBuild, Source};
-use unity_assets::reader::{Endian, Reader};
+use builder::pack::{Loaded, PACKED_VERSION, ShaderBuild, Source};
 use unity_assets::typehash::{Md4, script_file_id, type_tree_hash};
-use unity_assets::value::{ReadLimits, Value, read_object};
-use unity_assets::write::write_value;
 
 use crate::project::Project;
 use crate::yaml::{Document, Node};
@@ -148,7 +145,7 @@ impl<'p> PackageSource<'p> {
         }
     }
 
-    /// Reuses (and fills) converted objects of large YAML assets in `dir` (see
+    /// Reuses (and fills) packed objects of large YAML assets in `dir` (see
     /// [`OBJECT_CACHE_MIN`]).
     pub fn with_object_cache(mut self, dir: &Path) -> Self {
         self.object_cache = Some(dir.to_path_buf());
@@ -223,12 +220,14 @@ impl<'p> PackageSource<'p> {
     }
 }
 
-/// YAML assets at least this large have their converted object cached (meshes with blend
-/// shapes, chiefly: parsing and converting one takes seconds, reading it back milliseconds).
+/// YAML assets at least this large have their objects cached as the pack wrote them
+/// ([`Source::packed`]; meshes with blend shapes, chiefly: parsing, converting and writing one
+/// takes seconds, reading the bytes back milliseconds).
 pub const OBJECT_CACHE_MIN: usize = 1 << 20;
 
-/// Bump when YAML conversion ([`crate::to_value`]) or the record layout changes.
-const OBJECT_CACHE_VERSION: &[u8] = b"pack-object-cache-1";
+/// Bump when YAML conversion ([`crate::to_value`]) or the record layout changes. The key also
+/// holds [`PACKED_VERSION`], for changes on the pack's side.
+const OBJECT_CACHE_VERSION: &[u8] = b"pack-object-cache-2";
 
 /// Record: version, class ID (i32 LE), the class tree's [`type_tree_hash`], then the object
 /// serialized with that tree.
@@ -238,22 +237,6 @@ fn encode_object(class_id: i32, tree_hash: &[u8; 16], value: &[u8]) -> Vec<u8> {
     out.extend_from_slice(tree_hash);
     out.extend_from_slice(value);
     out
-}
-
-/// Whether `v` holds a PPtr to another file, whose file ID depends on the order objects
-/// were converted in (so it can't be cached).
-fn has_external_pptr(v: &Value) -> bool {
-    match v {
-        Value::Object(o) => o.fields.iter().any(|(name, f)| {
-            (name == "m_FileID" && !matches!(f, Value::Int(0) | Value::UInt(0)))
-                || has_external_pptr(f)
-        }),
-        Value::Array(a) => a.iter().any(has_external_pptr),
-        Value::Map(m) => m
-            .iter()
-            .any(|(k, v)| has_external_pptr(k) || has_external_pptr(v)),
-        _ => false,
-    }
 }
 
 /// File ID of the Texture2D a texture importer makes.
@@ -280,7 +263,12 @@ impl PackageSource<'_> {
             }
         };
         let mut h = Md4::new();
-        for part in [OBJECT_CACHE_VERSION, &data_hash, &path_id.to_le_bytes()] {
+        for part in [
+            OBJECT_CACHE_VERSION,
+            PACKED_VERSION,
+            &data_hash,
+            &path_id.to_le_bytes(),
+        ] {
             h.update(&(part.len() as u64).to_le_bytes());
             h.update(part);
         }
@@ -290,32 +278,29 @@ impl PackageSource<'_> {
 
     /// A cached object, if the record is valid for the current type trees.
     fn read_object_record(&self, record: &Path) -> Option<Loaded> {
-        let bytes = std::fs::read(record).ok()?;
+        let mut bytes = std::fs::read(record).ok()?;
         let b = bytes.strip_prefix(OBJECT_CACHE_VERSION)?;
         let (class_id, b) = b.split_first_chunk::<4>()?;
         let class_id = i32::from_le_bytes(*class_id);
-        let (hash, b) = b.split_first_chunk::<16>()?;
+        let (hash, _) = b.split_first_chunk::<16>()?;
         let tree = self.project.trees().class(class_id)?;
         if type_tree_hash(tree.nodes()) != *hash {
             return None;
         }
-        let mut r = Reader::new(b, Endian::Little);
-        let value = read_object(tree, &mut r, &ReadLimits::default()).ok()?;
-        (r.position() == b.len()).then_some(Loaded::Object { class_id, value })
+        bytes.drain(..OBJECT_CACHE_VERSION.len() + 4 + 16);
+        Some(Loaded::Packed {
+            class_id,
+            data: bytes,
+        })
     }
 
-    /// Caches a converted object; a failed write only costs a conversion next time.
-    fn write_object_record(&self, record: &Path, class_id: i32, value: &Value) {
+    /// Caches an object as the pack wrote it; a failed write only costs a conversion next
+    /// time.
+    fn write_object_record(&self, record: &Path, class_id: i32, data: &[u8]) {
         let Some(tree) = self.project.trees().class(class_id) else {
             return;
         };
-        if has_external_pptr(value) {
-            return;
-        }
-        let Ok(bytes) = write_value(tree, value) else {
-            return;
-        };
-        let out = encode_object(class_id, &type_tree_hash(tree.nodes()), &bytes);
+        let out = encode_object(class_id, &type_tree_hash(tree.nodes()), data);
         let tmp = record.with_extension(format!("{}.tmp", std::process::id()));
         if let Some(dir) = record.parent()
             && std::fs::create_dir_all(dir).is_ok()
@@ -472,11 +457,6 @@ impl Source for PackageSource<'_> {
             }));
         }
         let o = self.project.convert(&doc);
-        // Only a one-object asset is converted on every pack; cache it. (Conversion warnings
-        // aren't reported by a pack, so a cached object loses nothing.)
-        if let (Some(record), Some(value), true) = (&cached, &o.value, docs_len_one) {
-            self.write_object_record(record, o.class_id, value);
-        }
         Ok(Some(match o.value {
             Some(value) => Loaded::Object {
                 class_id: o.class_id,
@@ -491,6 +471,12 @@ impl Source for PackageSource<'_> {
 
     fn guid(&self, file_id: i64) -> Option<String> {
         self.project.guid_for_file_id(file_id).map(str::to_owned)
+    }
+
+    fn packed(&mut self, guid: &str, path_id: i64, class_id: i32, data: &[u8]) {
+        if let Some(record) = self.object_record(guid, path_id) {
+            self.write_object_record(&record, class_id, data);
+        }
     }
 
     fn build_shader(
@@ -551,9 +537,10 @@ fn build_shader_file(_: &ShaderDirs, _: &Path, _: &[Vec<String>]) -> Result<Shad
 mod tests {
     use super::*;
     use crate::unitypackage::PackageAsset;
+    use unity_assets::value::Value;
 
     #[test]
-    fn large_yaml_objects_are_cached_and_read_back_equal() {
+    fn packed_large_yaml_objects_are_cached_and_read_back_equal() {
         let dir = std::env::temp_dir().join(format!("unbound-objects-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let yaml = format!(
@@ -566,35 +553,27 @@ mod tests {
             meta: None,
         };
         let mut project = Project::from_assets([("m".to_string(), asset)].into());
-        let mut load = || {
-            let mut source = PackageSource::new(&mut project).with_object_cache(&dir);
-            match source.load("m", 4_300_000).unwrap() {
-                Some(Loaded::Object { class_id, value }) => (class_id, value),
-                _ => panic!("not an object"),
-            }
+        let mut source = PackageSource::new(&mut project).with_object_cache(&dir);
+        let Some(Loaded::Object { class_id, value }) = source.load("m", 4_300_000).unwrap() else {
+            panic!("not an object");
         };
-        let converted = load();
+        assert_eq!(class_id, 43);
+        assert!(matches!(value.get("m_Name"), Some(Value::String(n)) if n == "Big"));
+        // What the pack would write; nothing is cached until it hands it back.
+        let tree = source.project.trees().class(43).unwrap();
+        let data = unity_assets::write::write_value(tree, &value).unwrap();
+        assert!(!dir.exists());
+        source.packed("m", 4_300_000, 43, &data);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        let cached = load();
-        assert_eq!(cached, converted);
-        assert!(matches!(converted.1.get("m_Name"), Some(Value::String(n)) if n == "Big"));
+        let mut source = PackageSource::new(&mut project).with_object_cache(&dir);
+        match source.load("m", 4_300_000).unwrap() {
+            Some(Loaded::Packed { class_id, data: d }) => {
+                assert_eq!(class_id, 43);
+                assert_eq!(d, data);
+            }
+            other => panic!("not cached: {other:?}"),
+        }
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn objects_with_pptrs_to_other_files_are_not_cacheable() {
-        let pptr = |file: i64| {
-            Value::Object(unity_assets::value::Object {
-                type_name: "PPtr<Material>".into(),
-                fields: vec![
-                    ("m_FileID".into(), Value::Int(file)),
-                    ("m_PathID".into(), Value::Int(5)),
-                ],
-            })
-        };
-        let holder = |p: Value| Value::Array(vec![p]);
-        assert!(!has_external_pptr(&holder(pptr(0))));
-        assert!(has_external_pptr(&holder(pptr(2))));
     }
 
     #[test]

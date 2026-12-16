@@ -120,6 +120,7 @@ impl<S: Source> Source for Timed<S> {
             Ok(Some(Loaded::Script { script, .. })) => format!("load {script}"),
             Ok(Some(Loaded::Shader)) => "load shader".into(),
             Ok(Some(Loaded::Unsupported(_))) => "load unsupported".into(),
+            Ok(Some(Loaded::Packed { class_id, .. })) => format!("load class {class_id} (cached)"),
             Ok(None) => "load missing".into(),
             Err(_) => "load failed".into(),
         };
@@ -129,6 +130,10 @@ impl<S: Source> Source for Timed<S> {
 
     fn guid(&self, file_id: i64) -> Option<String> {
         self.inner.guid(file_id)
+    }
+
+    fn packed(&mut self, guid: &str, path_id: i64, class_id: i32, data: &[u8]) {
+        self.inner.packed(guid, path_id, class_id, data);
     }
 
     fn build_shader(

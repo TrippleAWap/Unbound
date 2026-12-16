@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use unity_assets::value::{Object, Value};
+use unity_assets::write::write_value;
 
 use crate::assetbundle::{AssetBundleBuilder, builtin, class};
 use crate::typetrees::TypeTrees;
@@ -51,7 +52,19 @@ pub enum Loaded {
     Shader,
     /// The object exists but can't be packed; the reason is reported.
     Unsupported(String),
+    /// A built-in class as an earlier pack wrote it ([`Source::packed`]): serialized with the
+    /// class's tree in the packer's [`TypeTrees`], build fixups applied, no references.
+    Packed {
+        /// Unity ClassID.
+        class_id: i32,
+        /// The object's bytes.
+        data: Vec<u8>,
+    },
 }
+
+/// Bump when what [`pack`] writes for an object without references changes (its build
+/// fixups, chiefly), so sources stop returning old [`Loaded::Packed`] bytes.
+pub const PACKED_VERSION: &[u8] = b"pack-written-1";
 
 /// A shader built by a [`Source`] (from [`crate::shader::BuiltShader`] on Windows).
 #[derive(Debug, Clone)]
@@ -79,6 +92,12 @@ pub trait Source {
     ) -> Result<ShaderBuild, String> {
         let _ = (guid, path_id, material_keywords);
         Err("this source cannot build shaders".into())
+    }
+    /// The bytes [`pack`] wrote for object `path_id` of `guid`, which has no references; a
+    /// source may keep them (keyed by [`PACKED_VERSION`] and the class's tree) and return them
+    /// as [`Loaded::Packed`] next time.
+    fn packed(&mut self, guid: &str, path_id: i64, class_id: i32, data: &[u8]) {
+        let _ = (guid, path_id, class_id, data);
     }
 }
 
@@ -136,7 +155,8 @@ fn set_pptr(o: &mut Object, file_id: i64, path_id: i64) {
     }
 }
 
-/// What Unity's build changes or fills in on objects as the project stores them.
+/// What Unity's build changes or fills in on objects as the project stores them. A change
+/// here needs a new [`PACKED_VERSION`].
 fn build_fixups(class_id: i32, v: &mut Value) -> Result<(), String> {
     let e = |r: unity_assets::Result<()>| r.map_err(|e| e.to_string());
     match class_id {
@@ -235,7 +255,12 @@ pub fn pack(
             Some(Loaded::Object { class_id, value }) if PASSTHROUGH.contains(&class_id) => {
                 (Kind::Class(class_id), value)
             }
-            Some(Loaded::Object { class_id, .. }) => {
+            Some(Loaded::Packed { class_id, data }) if PASSTHROUGH.contains(&class_id) => {
+                b.add_data(id, class_id, data);
+                written += 1;
+                continue;
+            }
+            Some(Loaded::Object { class_id, .. } | Loaded::Packed { class_id, .. }) => {
                 warn(format!("class {class_id} is not packed yet"));
                 dropped.insert(id);
                 continue;
@@ -312,7 +337,12 @@ pub fn pack(
         if let Kind::Class(c) = kind
             && !has_references(&mut value)
         {
-            b.add_serialized(id, c, &value)?;
+            let tree = trees
+                .class(c)
+                .ok_or(format!("no type tree for class {c}"))?;
+            let data = write_value(tree, &value).map_err(|e| format!("object {id}: {e}"))?;
+            source.packed(&guid, path_id, c, &data);
+            b.add_data(id, c, data);
             written += 1;
             continue;
         }
@@ -451,6 +481,8 @@ mod tests {
         shader_builds: bool,
         /// Keywords `build_shader` was given.
         built_with: Vec<Vec<String>>,
+        /// What `packed` was given; `load` returns it as [`Loaded::Packed`].
+        kept: Vec<(String, i64, i32, Vec<u8>)>,
     }
 
     /// Ref/FallbackDiffuse as Unity built it, with its blob (the dump abbreviates it).
@@ -472,6 +504,16 @@ mod tests {
         fn load(&mut self, guid: &str, path_id: i64) -> Result<Option<Loaded>, String> {
             let new = |c: i32| default_value(self.trees.class(c).unwrap());
             let set = |v: &mut Value, k: &str, x: Value| v.set(k, x).unwrap();
+            if let Some((_, _, class_id, data)) = self
+                .kept
+                .iter()
+                .find(|k| (k.0.as_str(), k.1) == (guid, path_id))
+            {
+                return Ok(Some(Loaded::Packed {
+                    class_id: *class_id,
+                    data: data.clone(),
+                }));
+            }
             let component = |id: i64| {
                 Value::Object(Object {
                     type_name: "ComponentPair".into(),
@@ -563,6 +605,41 @@ mod tests {
                 Err("FXC failed".into())
             }
         }
+
+        fn packed(&mut self, guid: &str, path_id: i64, class_id: i32, data: &[u8]) {
+            self.kept
+                .push((guid.to_owned(), path_id, class_id, data.to_vec()));
+        }
+    }
+
+    #[test]
+    fn objects_without_references_are_handed_back_and_reused_as_written() {
+        let trees = TypeTrees::unity_2022_3_22f1();
+        let mut src = Fake {
+            trees: trees.clone(),
+            shader_builds: true,
+            built_with: Vec::new(),
+            kept: Vec::new(),
+        };
+        let mesh_of = |src: &mut Fake| {
+            let packed = pack(&trees, src, ("prefab", 10), &PackOptions::default()).unwrap();
+            assert_eq!(packed.objects, 8);
+            let b = UnityFsBundle::parse(packed.bytes, &LoadOptions::default()).unwrap();
+            let f = SerializedFile::parse(b.read_node(&b.nodes()[0].clone()).unwrap()).unwrap();
+            let o = f.objects.iter().find(|o| o.class_id == 43).unwrap();
+            f.read_value(o, &ReadLimits::default()).unwrap()
+        };
+        let first = mesh_of(&mut src);
+        // Only the mesh has no references.
+        let kept: Vec<_> = src.kept.iter().map(|k| (k.0.as_str(), k.1, k.2)).collect();
+        assert_eq!(kept, [("mesh", 4300000, 43)]);
+        let second = mesh_of(&mut src);
+        assert_eq!(second, first);
+        assert_eq!(
+            src.kept.len(),
+            1,
+            "a reused object is not handed back again"
+        );
     }
 
     #[test]
@@ -572,6 +649,7 @@ mod tests {
             trees: trees.clone(),
             shader_builds: true,
             built_with: Vec::new(),
+            kept: Vec::new(),
         };
         let packed = pack(&trees, &mut src, ("prefab", 10), &PackOptions::default()).unwrap();
         // GameObject, Transform, MeshFilter, Mesh, MeshRenderer, 2 Materials, Shader.
@@ -613,6 +691,7 @@ mod tests {
             trees: trees.clone(),
             shader_builds: false,
             built_with: Vec::new(),
+            kept: Vec::new(),
         };
         let packed = pack(&trees, &mut src, ("prefab", 10), &PackOptions::default()).unwrap();
         assert_eq!(packed.objects, 7);
