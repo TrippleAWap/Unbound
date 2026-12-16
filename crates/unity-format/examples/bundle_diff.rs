@@ -66,6 +66,15 @@ fn load(path: &str) -> Bundle {
         }
     }
     let tr_of_go: HashMap<i64, i64> = go_of_tr.iter().map(|(&t, &g)| (g, t)).collect();
+    // The bundle's main asset (the avatar root) is `<root>`; other hierarchies, such as
+    // prefabs pulled in by references, are `<their name>`, so path ID order doesn't pair them.
+    let main_root = values
+        .values()
+        .find(|(c, _)| *c == 142)
+        .and_then(|(_, ab)| match ab.get("m_Container") {
+            Some(Value::Map(m)) => local(m.first()?.1.get("asset")),
+            _ => None,
+        });
     let name = |id: i64| -> String {
         values
             .get(&id)
@@ -76,18 +85,25 @@ fn load(path: &str) -> Bundle {
     };
     let go_path = |go: i64| -> String {
         let mut parts = Vec::new();
+        let mut top = go;
         let mut t = tr_of_go.get(&go).copied();
         while let Some(tr) = t {
+            top = go_of_tr[&tr];
             match father.get(&tr) {
                 Some(&p) => {
-                    parts.push(name(go_of_tr[&tr]));
+                    parts.push(name(top));
                     t = Some(p);
                 }
                 None => break,
             }
         }
         parts.reverse();
-        format!("<root>/{}", parts.join("/"))
+        let root = if main_root.is_none_or(|m| m == top) {
+            "<root>".to_owned()
+        } else {
+            format!("<{}>", name(top))
+        };
+        format!("{root}/{}", parts.join("/"))
     };
     let script_name = |v: &Value| -> String {
         local(v.get("m_Script"))
