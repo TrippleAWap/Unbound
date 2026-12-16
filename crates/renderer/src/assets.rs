@@ -260,33 +260,7 @@ pub fn load_texture(project: &Project, guid: &str) -> Result<TextureData, String
     let meta = a.meta.as_deref().ok_or("texture has no .meta")?;
     let settings = ImportSettings::from_meta(meta)?;
     let data = a.data.as_deref().ok_or("texture asset has no data")?;
-    let img = texture::decode_png(data).map_err(|e| format!("{}: {e}", a.path))?;
-    let faces = if settings.cubemap {
-        texture::cube_faces(&img).map_err(|e| format!("{}: {e}", a.path))?
-    } else {
-        // Unity stores 2D texture rows bottom to top (v = 0 is the image's last PNG row) and
-        // uploads them in that order, so row 0 of the GPU texture is the bottom of the PNG.
-        let row = img.width as usize * 4;
-        let rgba = img
-            .rgba
-            .chunks_exact(row)
-            .rev()
-            .flatten()
-            .copied()
-            .collect();
-        vec![texture::Image { rgba, ..img }]
-    };
-    let layers = faces
-        .into_iter()
-        .map(|f| {
-            let f = texture::apply_import(f, &settings);
-            if settings.mipmaps {
-                texture::mip_chain(f, settings.srgb)
-            } else {
-                vec![f]
-            }
-        })
-        .collect();
+    let layers = texture::import_layers(data, &settings).map_err(|e| format!("{}: {e}", a.path))?;
     Ok(TextureData {
         settings,
         layers,

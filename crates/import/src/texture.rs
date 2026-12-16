@@ -24,6 +24,13 @@ pub struct ImportSettings {
     pub alpha_is_transparency: bool,
     /// `textureShape: 2`: imported as a cubemap (`generateCubemap` picks the source layout).
     pub cubemap: bool,
+    /// `textureCompression` of the Standalone platform override, else the default platform:
+    /// 0 none, 1 normal quality, 2 high quality, 3 low quality.
+    pub compression: i32,
+    /// `textureFormat` of the Standalone override (a Unity `TextureFormat`), −1 = automatic.
+    pub format: i32,
+    /// `mipMapBias`.
+    pub mip_bias: f32,
 }
 
 impl Default for ImportSettings {
@@ -38,6 +45,9 @@ impl Default for ImportSettings {
             max_size: 2048,
             alpha_is_transparency: false,
             cubemap: false,
+            compression: 1,
+            format: -1,
+            mip_bias: 0.0,
         }
     }
 }
@@ -95,6 +105,21 @@ impl ImportSettings {
             if let Some(v) = p.and_then(|p| int(p.get("maxTextureSize"))) {
                 s.max_size = v as u32;
             }
+            if let Some(v) = p.and_then(|p| int(p.get("textureCompression"))) {
+                s.compression = v as i32;
+            }
+            // The default platform's format is always automatic.
+            if target == "Standalone"
+                && let Some(v) = p.and_then(|p| int(p.get("textureFormat")))
+            {
+                s.format = v as i32;
+            }
+        }
+        if let Some(v) = path("textureSettings.mipBias")
+            .and_then(Node::as_str)
+            .and_then(|v| v.parse::<f64>().ok())
+        {
+            s.mip_bias = v as f32;
         }
         Ok(s)
     }
@@ -396,6 +421,122 @@ pub fn mip_chain(base: Image, srgb: bool) -> Vec<Image> {
         (cur, w, h) = (next, nw, nh);
     }
     chain
+}
+
+/// Unity `TextureFormat` IDs the PC importer writes.
+pub mod format {
+    /// 24-bit RGB.
+    pub const RGB24: i32 = 3;
+    /// 32-bit RGBA.
+    pub const RGBA32: i32 = 4;
+    /// BC1.
+    pub const DXT1: i32 = 10;
+    /// BC3.
+    pub const DXT5: i32 = 12;
+    /// BC7.
+    pub const BC7: i32 = 25;
+}
+
+/// A 2D texture as Unity's importer stores it for PC (Standalone).
+#[derive(Debug, Clone)]
+pub struct Imported2D {
+    /// The importer settings it was made with.
+    pub settings: ImportSettings,
+    /// Unity `TextureFormat` ([`format`]).
+    pub format: i32,
+    /// Mip 0 width.
+    pub width: u32,
+    /// Mip 0 height.
+    pub height: u32,
+    /// Mip levels, largest first, rows bottom to top, each tightly packed in `format`.
+    pub levels: Vec<Vec<u8>>,
+}
+
+/// Decodes a PNG and applies the importer's texel steps (rows flipped to Unity's bottom-to-top
+/// order, [`apply_import`], [`mip_chain`]): one mip chain per layer (six cubemap faces +X, −X,
+/// +Y, −Y, +Z, −Z, or one 2D layer).
+pub fn import_layers(png: &[u8], settings: &ImportSettings) -> Result<Vec<Vec<Image>>, String> {
+    let img = decode_png(png)?;
+    let faces = if settings.cubemap {
+        cube_faces(&img)?
+    } else {
+        // Unity stores 2D texture rows bottom to top (v = 0 is the image's last PNG row).
+        let row = img.width as usize * 4;
+        let rgba = img
+            .rgba
+            .chunks_exact(row)
+            .rev()
+            .flatten()
+            .copied()
+            .collect();
+        vec![Image { rgba, ..img }]
+    };
+    Ok(faces
+        .into_iter()
+        .map(|f| {
+            let f = apply_import(f, settings);
+            if settings.mipmaps {
+                mip_chain(f, settings.srgb)
+            } else {
+                vec![f]
+            }
+        })
+        .collect())
+}
+
+/// The format Unity's importer picks on PC for automatic format selection: BC7 for high
+/// quality; DXT5 for normal maps and textures using alpha, DXT1 otherwise, at normal and low
+/// quality; RGBA32/RGB24 uncompressed and when a side isn't a multiple of 4.
+///
+/// [uncertain] Whether "uses alpha" is any texel below 255 (what this does) or the source
+/// having an alpha channel; and explicit `textureFormat` overrides are not honored yet.
+pub fn pc_format(settings: &ImportSettings, base: &Image) -> i32 {
+    let alpha = settings.normal_map || base.rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 255);
+    if settings.compression == 0 || !base.width.is_multiple_of(4) || !base.height.is_multiple_of(4)
+    {
+        return if alpha { format::RGBA32 } else { format::RGB24 };
+    }
+    match (settings.compression, alpha) {
+        (2, _) => format::BC7,
+        (_, true) => format::DXT5,
+        (_, false) => format::DXT1,
+    }
+}
+
+/// Imports a 2D PNG texture for PC: [`import_layers`], [`pc_format`], then encodes each level.
+pub fn import_2d_pc(png: &[u8], settings: &ImportSettings) -> Result<Imported2D, String> {
+    if settings.cubemap {
+        return Err("cubemaps are not imported for bundles yet".into());
+    }
+    let mips = import_layers(png, settings)?
+        .pop()
+        .ok_or("no image layers")?;
+    let base = &mips[0];
+    let fmt = pc_format(settings, base);
+    let (width, height) = (base.width, base.height);
+    let levels = mips
+        .iter()
+        .map(|m| match fmt {
+            format::BC7 => crate::bc7::compress(&m.rgba, m.width, m.height),
+            format::DXT5 => crate::bc::compress(&m.rgba, m.width, m.height, true),
+            format::DXT1 => crate::bc::compress(&m.rgba, m.width, m.height, false),
+            format::RGB24 => m
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|p| [p[0], p[1], p[2]])
+                .collect(),
+            _ => m.rgba.clone(),
+        })
+        .collect();
+    Ok(Imported2D {
+        settings: settings.clone(),
+        format: fmt,
+        width,
+        height,
+        levels,
+    })
 }
 
 #[cfg(test)]
