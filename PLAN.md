@@ -193,6 +193,11 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
 - VRChat components to the SDK's field layout: PhysBones, Contacts, constraints, expressions.
 - Performance rank estimate (PC limits).
 - **Exit:** in VRChat: visemes, eye look, toggles and PhysBones work on the fixture avatars.
+- Status (2026-12-16): an Avatar stored as a native `.asset` (VRCFury/exported avatars) and
+  AvatarMasks are packed as stored; on Manuka they match Unity's bundle except `m_TOS` entry
+  order (a hash map; lookups don't depend on it). Not yet: Avatars that are FBX importer
+  sub-assets (most rigs: needs our own AvatarConstant), AnimatorController
+  `ControllerConstant`, compiled AnimationClips, AudioSource/Light/ParticleSystem, cubemaps.
 
 ### Phase 6: Editor-only tools (.NET compat layer, §9)
 - NDMF host → Modular Avatar → Avatar Optimizer → lilToon/Poiyomi lock-in → VRCFury.
