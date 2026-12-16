@@ -3,15 +3,15 @@
 //! instruction fragment programs), for interactive frames while the camera moves; the editor
 //! shows the real render once it stops.
 //!
-//! Same camera and image layout as [`Scene::render_texture`]: an 8-bit sRGB texture, upside
-//! down like a Unity render texture on D3D.
+//! Same camera and image layout as `Scene::render_texture`: an 8-bit sRGB texture, upside
+//! down like a Unity render texture on D3D. What is drawn is worked out by the scene
+//! ([`DraftFrame`]).
 
 use std::collections::HashMap;
 
-use super::{CHANNEL_STRIDE, DYN_STRIDE, RendererGpu, Scene, channel};
+use super::{Core, Dx12};
 use crate::gpu::Gpu;
-use crate::math::{self, Mat4};
-use crate::uniforms::{self, Camera, Lighting, Val};
+use crate::scene::{CHANNEL_STRIDE, DYN_STRIDE, DraftFrame, DraftMode as Mode};
 
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -72,24 +72,12 @@ fn fs(i: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// How a material is drawn in a draft.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum Mode {
-    Opaque,
-    Cutout,
-    Blend,
-}
-
 struct Item {
     /// Index into the item uniform buffer.
     slot: u64,
     bind_group: wgpu::BindGroup,
-    mode: Mode,
-    /// The object matrix last written (rewritten when the renderer moves).
-    model: Mat4,
-    color: [f32; 4],
-    st: [f32; 4],
-    cutoff: f32,
+    /// What was last written into its slot.
+    written: Vec<u8>,
 }
 
 pub(super) struct Draft {
@@ -107,7 +95,7 @@ pub(super) struct Draft {
 }
 
 impl Draft {
-    fn new(gpu: &Gpu) -> Draft {
+    pub(super) fn new(gpu: &Gpu) -> Draft {
         let d = &gpu.device;
         let uniform = |binding, vis| wgpu::BindGroupLayoutEntry {
             binding,
@@ -279,176 +267,61 @@ fn item_buffer(gpu: &Gpu, capacity: u64) -> wgpu::Buffer {
     })
 }
 
-/// WGSL matrices are column-major: columns of `m` (`m[row][column]`) in order.
-fn push_matrix(out: &mut Vec<u8>, m: &Mat4) {
-    for column in math::transpose(m) {
-        for v in column {
-            out.extend_from_slice(&v.to_le_bytes());
-        }
+impl Draft {
+    /// The last draft's output.
+    pub(super) fn output(&self) -> &wgpu::Texture {
+        &self.targets.as_ref().expect("drawn").1
     }
-}
 
-fn item_bytes(it: &Item) -> Vec<u8> {
-    let mut out = Vec::with_capacity(112);
-    push_matrix(&mut out, &it.model);
-    for v in it.color.iter().chain(&it.st) {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-    for v in [it.cutoff, 0.0, 0.0, 0.0] {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-    out
-}
-
-impl Scene {
-    /// Draws a quick approximation of the frame (see the module docs) and submits it.
-    pub fn render_draft_texture(
-        &mut self,
-        gpu: &Gpu,
-        camera: &Camera,
-        light: &Lighting,
-        size: (u32, u32),
-    ) -> &wgpu::Texture {
-        let mut draft = self.draft.take().unwrap_or_else(|| Draft::new(gpu));
-        let (w, h) = size;
-
-        // One draw per visible material slot: the first pass drawn for it.
-        let mut seen: Vec<(usize, usize, usize)> = Vec::new();
-        for d in &self.draws {
-            let r = &self.renderers[d.renderer];
-            let current = r.visible && r.slots[d.slot].is_some_and(|(_, m)| m == d.material);
-            let key = (d.renderer, d.slot, d.material);
-            if current && d.light.is_none() && !seen.contains(&key) {
-                seen.push(key);
-            }
-        }
+    /// Records and submits a draft frame.
+    pub(super) fn draw(&mut self, b: &mut Dx12, core: &Core, f: &DraftFrame) {
+        let gpu = b.gpu.clone();
+        let (w, h) = f.size;
+        let main_view =
+            |main: Option<(usize, usize)>| main.map(|(pass, k)| b.passes[pass].textures[k].clone());
         let mut stale = false;
-        for &key in &seen {
-            let mi = key.2;
-            if draft.items.contains_key(&key) {
+        for it in &f.items {
+            if self.items.contains_key(&it.key) {
                 continue;
             }
-            let m = &self.materials[mi];
-            let pass = self
-                .draws
-                .iter()
-                .find(|d| (d.renderer, d.slot, d.material) == key && d.light.is_none())
-                .map(|d| &m.passes[d.pass]);
-            let main = pass.and_then(|p| {
-                p.texture_names
-                    .iter()
-                    .position(|n| n == "_MainTex")
-                    .map(|k| p.textures[k].clone())
-            });
-            let value = |name: &str, default: [f32; 4]| -> [f32; 4] {
-                m.values.values.get(name).map_or(default, |v| {
-                    std::array::from_fn(|k| v.get(k).copied().unwrap_or(default[k]))
-                })
-            };
-            let mode = match m.queue {
-                q if q > 2500 => Mode::Blend,
-                q if q >= 2450 => Mode::Cutout,
-                _ => Mode::Opaque,
-            };
-            let cutoff = match mode {
-                Mode::Cutout => m
-                    .values
-                    .values
-                    .get("_Cutoff")
-                    .and_then(|v| v.first())
-                    .copied()
-                    .unwrap_or(0.5),
-                Mode::Blend => 0.004,
-                Mode::Opaque => -1.0,
-            };
-            let slot_index = draft.items.len() as u64;
-            if slot_index >= draft.capacity {
+            let slot = self.items.len() as u64;
+            if slot >= self.capacity {
                 // Grow: every item gets a new bind group below.
-                draft.capacity *= 2;
-                draft.item_buf = item_buffer(gpu, draft.capacity);
+                self.capacity *= 2;
+                self.item_buf = item_buffer(&gpu, self.capacity);
                 stale = true;
             }
             let item = Item {
-                slot: slot_index,
-                bind_group: bind_item(gpu, &draft, slot_index, main.as_ref()),
-                mode,
-                model: [[f32::NAN; 4]; 4],
-                color: value("_Color", [1.0; 4]),
-                st: value("_MainTex_ST", [1.0, 1.0, 0.0, 0.0]),
-                cutoff,
+                slot,
+                bind_group: bind_item(&gpu, self, slot, main_view(it.main).as_ref()),
+                written: Vec::new(),
             };
-            draft.items.insert(key, item);
+            self.items.insert(it.key, item);
         }
         if stale {
-            let keys: Vec<_> = draft.items.keys().copied().collect();
-            for key in keys {
-                let mi = key.2;
-                let m = &self.materials[mi];
-                let main = self
-                    .draws
-                    .iter()
-                    .find(|d| (d.renderer, d.slot, d.material) == key && d.light.is_none())
-                    .and_then(|d| {
-                        let p = &m.passes[d.pass];
-                        p.texture_names
-                            .iter()
-                            .position(|n| n == "_MainTex")
-                            .map(|k| p.textures[k].clone())
-                    });
-                let it = &draft.items[&key];
-                let bg = bind_item(gpu, &draft, it.slot, main.as_ref());
-                let it = draft.items.get_mut(&key).expect("listed");
-                it.bind_group = bg;
-                it.model = [[f32::NAN; 4]; 4];
+            for it in &f.items {
+                let slot = self.items[&it.key].slot;
+                let bg = bind_item(&gpu, self, slot, main_view(it.main).as_ref());
+                let e = self.items.get_mut(&it.key).expect("made above");
+                e.bind_group = bg;
+                e.written.clear();
             }
+            // Items not drawn this frame are rebuilt when next drawn.
+            let keys: Vec<_> = f.items.iter().map(|it| it.key).collect();
+            self.items.retain(|k, _| keys.contains(k));
         }
-        // Object matrices that changed since they were written.
-        for &key in &seen {
-            let r: &RendererGpu = &self.renderers[key.0];
-            let it = draft.items.get_mut(&key).expect("made above");
-            if it.model != r.object_to_world {
-                it.model = r.object_to_world;
+        // Uniforms that changed since they were written.
+        for it in &f.items {
+            let e = self.items.get_mut(&it.key).expect("made above");
+            if e.written != it.uniforms {
                 gpu.queue
-                    .write_buffer(&draft.item_buf, it.slot * ITEM_SIZE, &item_bytes(it));
+                    .write_buffer(&self.item_buf, e.slot * ITEM_SIZE, &it.uniforms);
+                e.written = it.uniforms.clone();
             }
         }
+        gpu.queue.write_buffer(&self.frame_buf, 0, &f.frame);
 
-        // Frame values: Unity's camera matrices; the directional light as the editor's.
-        let frame = uniforms::frame_values(camera, light, 0.0, w, h);
-        let mut bytes = Vec::with_capacity(112);
-        if let Some(Val::M(vp)) = frame.get("unity_MatrixVP") {
-            push_matrix(&mut bytes, vp);
-        }
-        let to_light = math::qrotate(light.rotation, [0.0, 0.0, -1.0]);
-        for v in [
-            [to_light[0], to_light[1], to_light[2], 0.0],
-            [light.color[0], light.color[1], light.color[2], 1.0],
-            [light.ambient[0], light.ambient[1], light.ambient[2], 1.0],
-        ] {
-            for f in v {
-                bytes.extend_from_slice(&f.to_le_bytes());
-            }
-        }
-        gpu.queue.write_buffer(&draft.frame_buf, 0, &bytes);
-
-        // Order: opaque and cutout by queue, then blended back to front.
-        let cam = camera.position;
-        let dist = |r: &RendererGpu| {
-            let d: [f32; 3] = std::array::from_fn(|k| r.center[k] - cam[k]);
-            d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
-        };
-        seen.sort_by(|a, b| {
-            let (qa, qb) = (self.materials[a.2].queue, self.materials[b.2].queue);
-            qa.cmp(&qb).then_with(|| {
-                if qa > 2500 {
-                    dist(&self.renderers[b.0]).total_cmp(&dist(&self.renderers[a.0]))
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
-        });
-
-        if draft.targets.as_ref().is_none_or(|(s, _, _)| *s != size) {
+        if self.targets.as_ref().is_none_or(|(s, _, _)| *s != f.size) {
             let tex = |format, usage| {
                 gpu.device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("draft"),
@@ -472,13 +345,13 @@ impl Scene {
                 U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC,
             );
             let depth = tex(DEPTH_FORMAT, U::RENDER_ATTACHMENT).create_view(&Default::default());
-            draft.targets = Some((size, color, depth));
+            self.targets = Some((f.size, color, depth));
         }
-        let (_, color, depth) = draft.targets.as_ref().expect("made above");
+        let (_, color, depth) = self.targets.as_ref().expect("made above");
         let color_view = color.create_view(&Default::default());
-        let bg = self.background;
+        let bg = f.background;
         let mut enc = gpu.device.create_command_encoder(&Default::default());
-        if let Some(p) = &mut self.profile {
+        if let Some(p) = &mut b.profile {
             p.begin(&mut enc);
         }
         {
@@ -508,39 +381,32 @@ impl Scene {
                 }),
                 ..Default::default()
             });
-            pass.set_bind_group(0, &draft.frame_group, &[]);
-            for key in &seen {
-                let it = &draft.items[key];
-                let r = &self.renderers[key.0];
-                let Some((sub, _)) = r.slots[key.1] else {
+            pass.set_bind_group(0, &self.frame_group, &[]);
+            for it in &f.items {
+                let e = &self.items[&it.key];
+                let (ri, slot, _) = it.key;
+                let r = &core.renderers[ri];
+                let Some((sub, _)) = r.slots[slot] else {
                     continue;
                 };
                 let (first, count, base) = r.submeshes[sub];
                 if count == 0 {
                     continue;
                 }
-                pass.set_pipeline(&draft.pipelines[&it.mode]);
-                pass.set_bind_group(1, &it.bind_group, &[]);
-                pass.set_vertex_buffer(0, r.dynamic.slice(..));
-                pass.set_vertex_buffer(1, channel(r, &self.channel_defaults, 1).slice(..));
-                pass.set_index_buffer(r.indices.slice(..), wgpu::IndexFormat::Uint32);
+                let m = &b.meshes[ri];
+                pass.set_pipeline(&self.pipelines[&it.mode]);
+                pass.set_bind_group(1, &e.bind_group, &[]);
+                pass.set_vertex_buffer(0, m.dynamic.slice(..));
+                pass.set_vertex_buffer(1, b.channel(ri, 1).slice(..));
+                pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(first..first + count, base, 0..1);
             }
         }
-        if let Some(p) = &mut self.profile {
+        if let Some(p) = &mut b.profile {
             p.mark(&mut enc, "draft");
             p.finish(&mut enc);
         }
         gpu.queue.submit([enc.finish()]);
-        self.draft = Some(draft);
-        &self
-            .draft
-            .as_ref()
-            .expect("set above")
-            .targets
-            .as_ref()
-            .expect("made above")
-            .1
     }
 }
 

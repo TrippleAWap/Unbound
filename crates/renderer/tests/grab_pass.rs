@@ -10,7 +10,6 @@ use import::project::Project;
 use import::unitypackage::PackageAsset;
 use renderer::animate::AnimState;
 use renderer::assets::ShaderFiles;
-use renderer::gpu::Gpu;
 use renderer::scene::{Scene, SceneOptions};
 use renderer::shaders::ShaderCompiler;
 use renderer::uniforms::{Camera, Lighting};
@@ -170,7 +169,8 @@ fn grab_pass_sees_earlier_draws_right_side_up() {
         warnings: Vec::new(),
     };
 
-    let gpu = Gpu::new().unwrap();
+    let device =
+        renderer::backend::Device::open(renderer::backend::BackendKind::from_env(), None).unwrap();
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("grab_pass");
     let mut files = ShaderFiles::new(&project, &target.join("project"), &builtin).unwrap();
     let compiler = ShaderCompiler {
@@ -182,7 +182,7 @@ fn grab_pass_sees_earlier_draws_right_side_up() {
         cache_dir: target.join("shader-cache"),
     };
     let mut scene = Scene::new(
-        &gpu,
+        &device,
         &av,
         &project,
         &mut files,
@@ -191,7 +191,7 @@ fn grab_pass_sees_earlier_draws_right_side_up() {
     )
     .unwrap();
     assert!(scene.warnings.is_empty(), "{:?}", scene.warnings);
-    scene.update(&gpu, &av, &AnimState::rest(&av));
+    scene.update(&av, &AnimState::rest(&av));
     let camera = Camera {
         position: [0.0; 3],
         rotation: [0.0, 0.0, 0.0, 1.0],
@@ -201,7 +201,7 @@ fn grab_pass_sees_earlier_draws_right_side_up() {
         depth_texture: false,
     };
     let (w, h) = (64u32, 64u32);
-    let px = scene.render(&gpu, &camera, &Lighting::default(), 0.0, (w, h));
+    let px = scene.render(&camera, &Lighting::default(), 0.0, (w, h));
     let at = |x: u32, y: u32| -> [u8; 3] {
         let i = ((y * w + x) * 4) as usize;
         [px[i], px[i + 1], px[i + 2]]

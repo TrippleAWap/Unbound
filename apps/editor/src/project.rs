@@ -3,7 +3,6 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -16,7 +15,7 @@ use import::project::Project;
 use renderer::animate::AnimState;
 use renderer::animator::layer_type_name;
 use renderer::assets::ShaderFiles;
-use renderer::gpu::Gpu;
+use renderer::backend::Device;
 use renderer::scene::{Scene, SceneOptions};
 use renderer::shaders::ShaderCompiler;
 use shader_compiler::unity::Environment;
@@ -73,7 +72,7 @@ pub struct Paths {
 pub fn spawn(
     path: PathBuf,
     prefab: Option<String>,
-    gpu: Arc<Gpu>,
+    device: Device,
     paths: Paths,
     ctx: egui::Context,
 ) -> Receiver<Msg> {
@@ -86,7 +85,7 @@ pub fn spawn(
                 let _ = tx.send(Msg::Status(s.into()));
                 ctx.request_repaint();
             };
-            let r = load(&path, prefab, &gpu, &paths, &status).map(Box::new);
+            let r = load(&path, prefab, &device, &paths, &status).map(Box::new);
             let _ = tx.send(Msg::Done(r));
             ctx.request_repaint();
         })
@@ -108,7 +107,7 @@ fn lower_priority() {
 fn load(
     path: &Path,
     prefab: Option<String>,
-    gpu: &Gpu,
+    device: &Device,
     paths: &Paths,
     status: &dyn Fn(&str),
 ) -> Result<Loaded, String> {
@@ -185,7 +184,7 @@ fn load(
         cache_dir: paths.cache.join("shader-cache"),
     };
     let mut scene = Scene::new(
-        gpu,
+        device,
         &avatar,
         &project,
         &mut files,
@@ -198,7 +197,7 @@ fn load(
         },
     )?;
     status("Uploading");
-    scene.update(gpu, &avatar, &AnimState::rest(&avatar));
+    scene.update(&avatar, &AnimState::rest(&avatar));
 
     let stats = stats(&avatar);
     let name = path

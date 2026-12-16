@@ -20,7 +20,6 @@ use import::clip::Clip;
 use import::project::Project;
 use renderer::animate::{self, AnimState, Bindings};
 use renderer::assets::ShaderFiles;
-use renderer::gpu::Gpu;
 use renderer::scene::{CameraTarget, Scene, SceneOptions};
 use renderer::shaders::ShaderCompiler;
 use renderer::uniforms::{
@@ -101,7 +100,8 @@ fn main() {
         .collect();
     import::avatar::add_materials(&mut project, &mut av, swapped);
 
-    let gpu = Gpu::new().unwrap();
+    let device =
+        renderer::backend::Device::open(renderer::backend::BackendKind::from_env(), None).unwrap();
     let target = PathBuf::from("target");
     let mut files = ShaderFiles::new(
         &project,
@@ -118,7 +118,7 @@ fn main() {
         cache_dir: target.join("shader-cache"),
     };
     let mut scene = Scene::new(
-        &gpu,
+        &device,
         &av,
         &project,
         &mut files,
@@ -140,7 +140,7 @@ fn main() {
 
     // RefAvatar frames the rest pose by its renderers' bounds.
     let mut rest = AnimState::rest(&av);
-    scene.update(&gpu, &av, &rest);
+    scene.update(&av, &rest);
     let (lo, hi) = scene.bounds();
     if !only.is_empty() {
         for (i, r) in av.renderers.iter().enumerate() {
@@ -148,7 +148,7 @@ fn main() {
                 rest.renderer_enabled[i] = false;
             }
         }
-        scene.update(&gpu, &av, &rest);
+        scene.update(&av, &rest);
     }
     let center: [f32; 3] = std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0);
     let height = hi[1] - lo[1];
@@ -195,18 +195,11 @@ fn main() {
     };
 
     let front = (512, 1024);
-    let px = scene.render(
-        &gpu,
-        &camera(center, dist),
-        &Lighting::default(),
-        0.0,
-        front,
-    );
+    let px = scene.render(&camera(center, dist), &Lighting::default(), 0.0, front);
     let rest_front = px.clone();
     score("rest-front", front, px);
     let face = (512, 512);
     let px = scene.render(
-        &gpu,
         &camera(head, height * 0.35),
         &Lighting::default(),
         0.0,
@@ -252,7 +245,7 @@ fn main() {
             color: std::array::from_fn(|k| srgb_to_linear(c[k]) * intensity),
             range: f(&l["range"]),
         });
-        let px = scene.render(&gpu, &camera(center, dist), &lighting, 0.0, front);
+        let px = scene.render(&camera(center, dist), &lighting, 0.0, front);
         let added = |base: &[u8], lit: &[u8]| -> [f64; 3] {
             let mut sum = [0.0; 3];
             for (b, l) in base.chunks(4).zip(lit.chunks(4)) {
@@ -285,22 +278,16 @@ fn main() {
             }),
             ..Lighting::default()
         };
-        let px = scene.render(&gpu, &camera(center, dist), &lighting, 0.0, front);
+        let px = scene.render(&camera(center, dist), &lighting, 0.0, front);
         score("shadow-front", front, px);
-        let px = scene.render(&gpu, &camera(head, height * 0.35), &lighting, 0.0, face);
+        let px = scene.render(&camera(head, height * 0.35), &lighting, 0.0, face);
         score("shadow-face", face, px);
     }
     for (name, ci, t) in &shots {
         let mut s = rest.clone();
         animate::apply(&bindings, &clips[*ci], *t, &mut s);
-        scene.update(&gpu, &av, &s);
-        let px = scene.render(
-            &gpu,
-            &camera(center, dist),
-            &Lighting::default(),
-            0.0,
-            front,
-        );
+        scene.update(&av, &s);
+        let px = scene.render(&camera(center, dist), &Lighting::default(), 0.0, front);
         score(name, front, px);
     }
 

@@ -12,7 +12,6 @@ use import::clip::Clip;
 use import::project::Project;
 use renderer::animate::{self, AnimState, Bindings};
 use renderer::assets::ShaderFiles;
-use renderer::gpu::Gpu;
 use renderer::scene::{Scene, SceneOptions};
 use renderer::shaders::ShaderCompiler;
 use renderer::uniforms::{Camera, Lighting, euler_deg};
@@ -96,7 +95,8 @@ fn main() {
         .flat_map(|(_, keys)| keys.iter().filter_map(|k| k.guid.clone()))
         .collect();
     import::avatar::add_materials(&mut project, &mut av, swapped);
-    let gpu = Gpu::new().unwrap();
+    let device =
+        renderer::backend::Device::open(renderer::backend::BackendKind::from_env(), None).unwrap();
     let target = PathBuf::from("target");
     let mut files = ShaderFiles::new(
         &project,
@@ -113,7 +113,7 @@ fn main() {
         cache_dir: target.join("shader-cache"),
     };
     let mut scene = Scene::new(
-        &gpu,
+        &device,
         &av,
         &project,
         &mut files,
@@ -123,7 +123,7 @@ fn main() {
     .unwrap();
     // Frame the rest pose once so every sheet uses the same camera.
     let rest = AnimState::rest(&av);
-    scene.update(&gpu, &av, &rest);
+    scene.update(&av, &rest);
     let (lo, hi) = scene.bounds();
     let center: [f32; 3] = std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0);
     let fov = 30.0f32;
@@ -146,8 +146,8 @@ fn main() {
             let t = len * f as f32 / (FRAMES - 1) as f32;
             let mut s = rest.clone();
             let r = animate::apply(&bindings, c, t, &mut s);
-            scene.update(&gpu, &av, &s);
-            let px = scene.render(&gpu, &camera, &Lighting::default(), t, FRAME);
+            scene.update(&av, &s);
+            let px = scene.render(&camera, &Lighting::default(), t, FRAME);
             let row = FRAME.0 as usize * 4;
             for y in 0..FRAME.1 as usize {
                 let dst = (y * FRAMES + f) * row;

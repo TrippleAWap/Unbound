@@ -251,7 +251,7 @@ impl Editor {
         let rx = project::spawn(
             path.clone(),
             prefab,
-            self.gpu.clone(),
+            renderer::backend::Device::Dx12(self.gpu.clone()),
             Paths {
                 builtin_shaders: builtin,
                 cache: self.settings.cache_dir(),

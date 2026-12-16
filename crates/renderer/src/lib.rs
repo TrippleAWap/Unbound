@@ -6,6 +6,8 @@
 pub mod shaders;
 
 #[cfg(windows)]
+pub mod backend;
+#[cfg(windows)]
 pub mod gpu;
 
 #[cfg(windows)]

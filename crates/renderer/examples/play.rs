@@ -16,7 +16,6 @@ use import::project::Project;
 use renderer::animate::{AnimState, Bindings};
 use renderer::animator::{Animator, PlayableSource, clip_guids, layer_type_name};
 use renderer::assets::ShaderFiles;
-use renderer::gpu::Gpu;
 use renderer::scene::{Scene, SceneOptions};
 use renderer::shaders::ShaderCompiler;
 use renderer::uniforms::{Camera, Lighting, euler_deg};
@@ -142,7 +141,8 @@ fn main() {
         animator.set(k, *v);
     }
 
-    let gpu = Gpu::new().unwrap();
+    let device =
+        renderer::backend::Device::open(renderer::backend::BackendKind::from_env(), None).unwrap();
     let target = PathBuf::from("target");
     let mut files = ShaderFiles::new(
         &project,
@@ -159,7 +159,7 @@ fn main() {
         cache_dir: target.join("shader-cache"),
     };
     let mut scene = Scene::new(
-        &gpu,
+        &device,
         &av,
         &project,
         &mut files,
@@ -167,7 +167,7 @@ fn main() {
         &SceneOptions::default(),
     )
     .unwrap();
-    scene.update(&gpu, &av, &rest);
+    scene.update(&av, &rest);
     let (lo, hi) = scene.bounds();
     let center: [f32; 3] = std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0);
     let fov = 30.0f32;
@@ -221,8 +221,8 @@ fn main() {
             }
         }
         if let Some(f) = shots.iter().position(|&s| s == step) {
-            scene.update(&gpu, &av, &state);
-            let px = scene.render(&gpu, &camera, &Lighting::default(), t, FRAME);
+            scene.update(&av, &state);
+            let px = scene.render(&camera, &Lighting::default(), t, FRAME);
             let row = FRAME.0 as usize * 4;
             for y in 0..FRAME.1 as usize {
                 let dst = (y * FRAMES + f) * row;

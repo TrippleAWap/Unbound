@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use import::project::Project;
 use renderer::animate::AnimState;
 use renderer::assets::ShaderFiles;
-use renderer::gpu::Gpu;
 use renderer::scene::{Scene, SceneOptions};
 use renderer::shaders::ShaderCompiler;
 use renderer::uniforms::{Camera, Lighting, euler_deg};
@@ -32,8 +31,9 @@ fn main() {
     for w in &av.warnings {
         println!("  import: {w}");
     }
-    let gpu = Gpu::new().unwrap();
-    println!("adapter: {}", gpu.adapter);
+    let device =
+        renderer::backend::Device::open(renderer::backend::BackendKind::from_env(), None).unwrap();
+    println!("adapter: {}", device.adapter());
     let target = PathBuf::from("target");
     let mut files = ShaderFiles::new(
         &project,
@@ -51,7 +51,7 @@ fn main() {
     };
     let t = std::time::Instant::now();
     let mut scene = Scene::new(
-        &gpu,
+        &device,
         &av,
         &project,
         &mut files,
@@ -68,7 +68,7 @@ fn main() {
     }
 
     let state = AnimState::rest(&av);
-    scene.update(&gpu, &av, &state);
+    scene.update(&av, &state);
     let (lo, hi) = scene.bounds();
     println!("bounds {lo:?} .. {hi:?}");
     for (i, a, b) in scene.renderer_bounds() {
@@ -105,7 +105,7 @@ fn main() {
             depth_texture: false,
         };
         let t = std::time::Instant::now();
-        let px = scene.render(&gpu, &camera, &Lighting::default(), 1.0, size);
+        let px = scene.render(&camera, &Lighting::default(), 1.0, size);
         let path = Path::new(out).join(format!("{name}.png"));
         write_png(&path, size, &px);
         println!("{} in {:.1?}", path.display(), t.elapsed());

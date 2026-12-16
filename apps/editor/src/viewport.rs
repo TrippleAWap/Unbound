@@ -201,10 +201,11 @@ impl Viewport {
             scene.background = [lin(c.r()), lin(c.g()), lin(c.b()), 1.0];
             let camera = orbit.camera();
             let texture = if quick {
-                scene.render_draft_texture(gpu, &camera, &self.lighting, size)
+                scene.render_draft_texture(&camera, &self.lighting, size)
             } else {
-                scene.render_texture(gpu, &camera, &self.lighting, 0.0, size)
-            };
+                scene.render_texture(&camera, &self.lighting, 0.0, size)
+            }
+            .expect("scene on the wgpu device");
             let view = texture.create_view(&Default::default());
             let opts = TextureOptions::LINEAR;
             match &mut self.texture {
