@@ -118,7 +118,8 @@ public static class RefCube
     }
 
     // A package prefab's bundle as the SDK's upload build makes it (no VRCTestMarker):
-    // REF_PREFAB (imported by run-ref.ps1 -Package), REF_NAME. Phase 2 writer fixture.
+    // REF_PREFAB (imported by run-ref.ps1 -Package), REF_NAME, optional REF_SHADER stub.
+    // Phase 2 writer fixture.
     public static void BuildPrefab()
     {
         var outDir = Environment.GetEnvironmentVariable("REF_OUT");
@@ -138,6 +139,49 @@ public static class RefCube
         if (pm == null) pm = inst.AddComponent<PipelineManager>();
         if (!VRCBuildPipelineCallbacks.OnPreprocessAvatar(inst))
             throw new Exception("OnPreprocessAvatar failed");
+        // REF_SHADER (optional): every material is replaced by a saved copy using this shader,
+        // so the build skips compiling the avatar's shaders (hours for locked Poiyomi). The
+        // copies keep names and saved properties; shader references and keyword lists differ.
+        var stub = Environment.GetEnvironmentVariable("REF_SHADER");
+        if (!string.IsNullOrEmpty(stub))
+        {
+            var shader = Shader.Find(stub);
+            if (shader == null) throw new Exception("shader not found: " + stub);
+            // Material-swap clips in the animator controllers would pull the original
+            // materials (and their shaders) back in; we don't pack controllers yet anyway.
+            foreach (var a in inst.GetComponentsInChildren<Animator>(true)) a.runtimeAnimatorController = null;
+            var desc = inst.GetComponent<VRCAvatarDescriptor>();
+            if (desc != null)
+            {
+                desc.customizeAnimationLayers = false;
+                foreach (var layers in new[] { desc.baseAnimationLayers, desc.specialAnimationLayers })
+                    if (layers != null)
+                        for (int i = 0; i < layers.Length; i++) { layers[i].animatorController = null; layers[i].isDefault = true; }
+            }
+            AssetDatabase.DeleteAsset("Assets/RefStub");
+            AssetDatabase.CreateFolder("Assets", "RefStub");
+            var copies = new System.Collections.Generic.Dictionary<Material, Material>();
+            foreach (var r in inst.GetComponentsInChildren<Renderer>(true))
+            {
+                var mats = r.sharedMaterials;
+                for (int i = 0; i < mats.Length; i++)
+                {
+                    if (mats[i] == null) continue;
+                    if (!copies.TryGetValue(mats[i], out var copy))
+                    {
+                        copy = new Material(mats[i]) { name = mats[i].name, shader = shader };
+                        // Saving names a material after its file: keep the original name.
+                        var file = "Assets/RefStub/" + string.Join("_", mats[i].name.Split(Path.GetInvalidFileNameChars()));
+                        var path = file + ".mat";
+                        for (int n = 1; File.Exists(path); n++) path = file + " " + n + ".mat";
+                        AssetDatabase.CreateAsset(copy, path);
+                        copies[mats[i]] = copy;
+                    }
+                    mats[i] = copy;
+                }
+                r.sharedMaterials = mats;
+            }
+        }
 
         var prefabName = "prefab-id-v1_" + pm.blueprintId + "_0123456789.prefab";
         var savePath = "Assets/" + prefabName;

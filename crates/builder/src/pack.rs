@@ -3,9 +3,9 @@
 //! from the root GameObject, renumbered into the bundle and written with the player type trees.
 //!
 //! The objects come from a [`Source`] (e.g. `import::project::Project` for a `.unitypackage`).
-//! Classes whose project form is also their build form ([`PASSTHROUGH`]) are copied; scripts are
-//! packed when [`TypeTrees`] has their tree. Everything else (textures and shaders until their
-//! build steps exist, animator controllers, clips, Avatar assets, scripts without trees) is left
+//! Classes the source gives in their build form ([`PASSTHROUGH`]) are copied; scripts are
+//! packed when [`TypeTrees`] has their tree. Everything else (shaders until their build step is
+//! wired in, animator controllers, clips, Avatar assets, scripts without trees) is left
 //! out: references to it become null and a component that is left out is removed from its
 //! GameObject. Each such case is reported in [`Packed::warnings`].
 
@@ -21,10 +21,10 @@ pub const DEFAULT_RESOURCES_GUID: &str = "0000000000000000e000000000000000";
 /// GUID of `Resources/unity_builtin_extra` in project files.
 pub const BUILTIN_EXTRA_GUID: &str = "0000000000000000f000000000000000";
 
-/// Classes whose project form, read with the player type tree, is what a build writes:
-/// GameObject, Transform, Material, MeshRenderer, MeshFilter, Mesh, Animator,
+/// Classes a [`Source`] provides in their build form: GameObject, Transform, Material,
+/// MeshRenderer, Texture2D (imported by the source), MeshFilter, Mesh, Animator,
 /// SkinnedMeshRenderer.
-pub const PASSTHROUGH: &[i32] = &[1, 4, 21, 23, 33, 43, 95, 137];
+pub const PASSTHROUGH: &[i32] = &[1, 4, 21, 23, 28, 33, 43, 95, 137];
 
 /// An object as a [`Source`] provides it.
 #[derive(Debug, Clone)]
@@ -59,8 +59,9 @@ pub trait Source {
 /// Packing options.
 #[derive(Debug, Clone, Default)]
 pub struct PackOptions {
-    /// Written to every `PipelineManager.blueprintId` (the avatar ID the upload reserved).
-    pub blueprint_id: String,
+    /// Written to every `PipelineManager.blueprintId` (the avatar ID the upload reserved);
+    /// `None` keeps the prefab's.
+    pub blueprint_id: Option<String>,
     /// Adds `VRCTestMarker` to the root, as the SDK's Build & Test does.
     pub test_marker: bool,
 }
@@ -108,6 +109,32 @@ fn set_pptr(o: &mut Object, file_id: i64, path_id: i64) {
         }
     }
 }
+
+/// What Unity's build changes or fills in on objects as the project stores them.
+fn build_fixups(class_id: i32, v: &mut Value) -> Result<(), String> {
+    let e = |r: unity_assets::Result<()>| r.map_err(|e| e.to_string());
+    match class_id {
+        // Recomputed when the mesh is serialized (stale in VRCFury-made meshes).
+        class::MESH => crate::mesh::update_bones_aabb(v)?,
+        // Prefabs don't store lightmap data; a build writes "no lightmap".
+        class::MESH_RENDERER | SKINNED_MESH_RENDERER => {
+            for f in ["m_LightmapIndex", "m_LightmapIndexDynamic"] {
+                e(v.set(f, Value::UInt(65535)))?;
+            }
+            for f in ["m_LightmapTilingOffset", "m_LightmapTilingOffsetDynamic"] {
+                e(v.set(
+                    f,
+                    crate::assetbundle::floats(&["x", "y", "z", "w"], &[1.0, 1.0, 0.0, 0.0]),
+                ))?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// ClassID of SkinnedMeshRenderer.
+const SKINNED_MESH_RENDERER: i32 = 137;
 
 fn has_references(v: &mut Value) -> bool {
     let mut any = false;
@@ -211,6 +238,9 @@ pub fn pack(
                 }
             }
         });
+        if let Kind::Class(c) = kind {
+            build_fixups(c, &mut value)?;
+        }
         // Nothing in it can change after this (no references): write it now.
         if let Kind::Class(c) = kind
             && !has_references(&mut value)
@@ -223,6 +253,7 @@ pub fn pack(
     }
 
     // References to objects left out become null; components left out leave their GameObject.
+    let mut blueprint: Option<String> = None;
     for (_, kind, value) in &mut packed {
         pptrs_mut(value, &mut |o| {
             let (f, p) = get_pptr(o);
@@ -245,10 +276,29 @@ pub fn pack(
         if let Kind::Script(s) = kind
             && s == "PipelineManager"
         {
-            value
-                .set("blueprintId", Value::String(opts.blueprint_id.clone()))
-                .map_err(|e| e.to_string())?;
+            match &opts.blueprint_id {
+                Some(id) => value
+                    .set("blueprintId", Value::String(id.clone()))
+                    .map_err(|e| e.to_string())?,
+                None => {
+                    if blueprint.is_none() {
+                        blueprint = value
+                            .get("blueprintId")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
+                    }
+                }
+            }
         }
+    }
+    let blueprint = opts.blueprint_id.clone().or(blueprint).unwrap_or_default();
+    // The SDK saves the avatar as `prefab-id-v1_<id>_<digits>.prefab`, and saving a prefab
+    // names its root after the file.
+    let stem = crate::slice::sdk_prefab_name(&blueprint);
+    let (asset_path, bundle_name) = crate::slice::names_for(&stem);
+    if let Some((_, _, go)) = packed.iter_mut().find(|(id, _, _)| *id == root_id) {
+        go.set("m_Name", Value::String(stem))
+            .map_err(|e| e.to_string())?;
     }
 
     if opts.test_marker {
@@ -277,7 +327,6 @@ pub fn pack(
             Kind::Script(s) => b.add_script(id, &s, value),
         }
     }
-    let (asset_path, bundle_name) = crate::slice::sdk_names(&opts.blueprint_id);
     let bytes = b.build(&bundle_name, &asset_path, root_id)?;
     Ok(Packed {
         bytes,

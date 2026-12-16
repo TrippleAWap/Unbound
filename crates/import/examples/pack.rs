@@ -18,7 +18,7 @@ fn main() {
     let mut source = PackageSource::new(&mut project);
     let (guid, root) = source.prefab_root(prefab).unwrap();
     let opts = PackOptions {
-        blueprint_id: rest.first().cloned().unwrap_or_default(),
+        blueprint_id: rest.first().cloned(),
         test_marker: false,
     };
     let packed = pack(&trees, &mut source, (&guid, root), &opts).unwrap();

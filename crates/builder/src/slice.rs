@@ -96,7 +96,18 @@ impl Default for SliceOptions {
 
 /// The asset path and bundle name the SDK would use for this build.
 pub fn sdk_names(blueprint_id: &str) -> (String, String) {
-    let file = format!("prefab-id-v1_{blueprint_id}_{}.prefab", digits());
+    names_for(&sdk_prefab_name(blueprint_id))
+}
+
+/// The prefab file name (without `.prefab`) the SDK saves the avatar as before building:
+/// `prefab-id-v1_<blueprint id>_<10 digits>`. Saving names the prefab's root after it.
+pub fn sdk_prefab_name(blueprint_id: &str) -> String {
+    format!("prefab-id-v1_{blueprint_id}_{}", digits())
+}
+
+/// The asset path and bundle name for a prefab saved as `<stem>.prefab`.
+pub fn names_for(stem: &str) -> (String, String) {
+    let file = format!("{stem}.prefab");
     let asset_path = format!("assets/{file}").to_lowercase();
     let bundle_name = format!("{file}.unity3d").to_lowercase();
     (asset_path, bundle_name)

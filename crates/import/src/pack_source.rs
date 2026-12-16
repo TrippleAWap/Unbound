@@ -80,6 +80,56 @@ impl<'p> PackageSource<'p> {
     }
 }
 
+/// File ID of the Texture2D a texture importer makes.
+const TEXTURE_FILE_ID: i64 = 2_800_000;
+
+impl PackageSource<'_> {
+    /// A PNG imported for PC as a Texture2D.
+    fn texture(&self, guid: &str, path: &str) -> Result<Loaded, String> {
+        let a = &self.project.assets[guid];
+        let meta = a
+            .meta
+            .as_deref()
+            .ok_or_else(|| format!("{path}: no .meta"))?;
+        let settings = crate::texture::ImportSettings::from_meta(meta)?;
+        if settings.cubemap {
+            return Ok(Loaded::Unsupported(format!(
+                "cubemaps are not packed yet: {path}"
+            )));
+        }
+        let data = a
+            .data
+            .as_deref()
+            .ok_or_else(|| format!("{path}: no data"))?;
+        let t =
+            crate::texture::import_2d_pc(data, &settings).map_err(|e| format!("{path}: {e}"))?;
+        let name = path
+            .rsplit('/')
+            .next()
+            .and_then(|f| f.rsplit_once('.').map(|(n, _)| n))
+            .unwrap_or(path);
+        let value = builder::texture::texture_2d(
+            self.project.trees(),
+            &builder::texture::Texture2DDesc {
+                name,
+                width: t.width,
+                height: t.height,
+                format: t.format,
+                levels: &t.levels,
+                srgb: settings.srgb,
+                filter: settings.filter as i32,
+                aniso: settings.aniso,
+                mip_bias: settings.mip_bias,
+                wrap: settings.wrap.map(|w| w.max(0)),
+            },
+        )?;
+        Ok(Loaded::Object {
+            class_id: builder::texture::TEXTURE_2D,
+            value,
+        })
+    }
+}
+
 /// What a binary (non-YAML) asset is, from its extension.
 fn binary_kind(path: &str) -> &'static str {
     let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
@@ -103,6 +153,9 @@ impl Source for PackageSource<'_> {
         let path = asset.path.clone();
         self.parse(guid)?;
         let Some((docs, index)) = &self.docs[guid] else {
+            if path.to_ascii_lowercase().ends_with(".png") && path_id == TEXTURE_FILE_ID {
+                return self.texture(guid, &path).map(Some);
+            }
             return Ok(Some(Loaded::Unsupported(format!(
                 "{}: {path}",
                 binary_kind(&path)
