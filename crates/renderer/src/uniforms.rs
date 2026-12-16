@@ -43,7 +43,8 @@ fn put(out: &mut [u8], at: usize, bytes: [u8; 4]) {
     }
 }
 
-fn write(out: &mut [u8], v: &Variable, val: &Val) {
+/// Writes one variable's value into a constant buffer's bytes.
+pub fn write(out: &mut [u8], v: &Variable, val: &Val) {
     let base = v.offset as usize;
     let end = base + v.size as usize;
     let t = &v.ty;

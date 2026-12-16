@@ -7,7 +7,7 @@
 //! sampler registers point at palette slots chosen from texture import settings or inline
 //! sampler names.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -230,6 +230,8 @@ struct RendererGpu {
     bounds: ([f32; 3], [f32; 3]),
     visible: bool,
     props: HashMap<String, [Option<f32>; 4]>,
+    /// Bumped whenever `props` changes (invalidates cached constant buffer contents).
+    props_gen: u64,
     /// Per material slot: the submesh it draws and its current material (`None` = skipped).
     slots: Vec<Option<(usize, usize)>>,
 }
@@ -288,6 +290,9 @@ pub struct Scene {
     blit: Option<Blit>,
     /// Constant buffer bytes of a frame, copied from here into each draw's buffers.
     staging: Option<wgpu::Buffer>,
+    /// Per draw ([light map casters, camera depth casters, draws]): constant buffer bytes of
+    /// the material's values, so a frame only rewrites the per-frame/object/light variables.
+    fill_cache: [Vec<Option<StaticFill>>; 3],
     /// Draft rendering, made on first use.
     draft: Option<draft::Draft>,
     camera: CameraTarget,
@@ -298,6 +303,15 @@ pub struct Scene {
 }
 
 type CompileKey = (String, usize, Vec<String>);
+
+/// A draw's constant buffers filled with only the material's (static) values.
+struct StaticFill {
+    /// (dynamic-name signature, renderer `props_gen`) it was built for.
+    key: (u64, u64),
+    bytes: Vec<Vec<u8>>,
+    /// Per constant buffer: the variables written each frame.
+    dynamic: Vec<Vec<usize>>,
+}
 /// Key, source, pass index, material keywords, global keywords.
 type CompileJob = (
     CompileKey,
@@ -641,6 +655,7 @@ impl Scene {
             depth_copy: None,
             blit: None,
             staging: None,
+            fill_cache: Default::default(),
             draft: None,
             camera: opts.camera,
             warnings,
@@ -747,7 +762,10 @@ impl Scene {
             let ai = rg.avatar_index;
             let r = &av.renderers[ai];
             rg.visible = state.renderer_enabled[ai] && pose.active_in_hierarchy(av, r.node);
-            rg.props = state.material_props[ai].clone();
+            if rg.props != state.material_props[ai] {
+                rg.props = state.material_props[ai].clone();
+                rg.props_gen += 1;
+            }
             if !rg.visible {
                 continue;
             }
@@ -965,32 +983,100 @@ impl Scene {
         });
         // Constant buffer contents of every draw; only those that changed since the last frame
         // are uploaded (one staging write, then GPU copies), as most hold material values.
+        // Variables named by the per-frame, per-object and per-light values are rewritten each
+        // frame; the rest come from the material and are cached per draw (as Unity keeps
+        // material constant buffers between frames).
+        let light_values = shadow_view.map(|sv| sv.caster_values());
+        let draw_vals: Vec<HashMap<&'static str, Val>> = self
+            .renderers
+            .iter()
+            .map(|r| uniforms::draw_values(&r.object_to_world))
+            .collect();
+        let light_vals: Vec<HashMap<&'static str, Val>> =
+            light.lights.iter().map(|l| l.values()).collect();
+        let mut dynamic: HashSet<&'static str> = frame.keys().copied().collect();
+        dynamic.extend(uniforms::draw_values(&math::IDENTITY).keys().copied());
+        for m in light_vals.iter().chain(&light_values) {
+            dynamic.extend(m.keys().copied());
+        }
+        let sig = {
+            use std::hash::{Hash, Hasher};
+            let mut names: Vec<&str> = dynamic.iter().copied().collect();
+            names.sort_unstable();
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            names.hash(&mut h);
+            h.finish()
+        };
+        let mut cache = std::mem::take(&mut self.fill_cache);
+        cache[0].resize_with(self.casters[0].len(), || None);
+        cache[1].resize_with(self.casters[1].len(), || None);
+        cache[2].resize_with(self.draws.len(), || None);
         let mut fills: Vec<(usize, usize, Vec<Vec<u8>>)> = Vec::new();
-        let write = |d: &DrawItem, p: &PassGpu, view: Option<&HashMap<&'static str, Val>>| {
+        let write = |d: &DrawItem,
+                     p: &PassGpu,
+                     view: Option<&HashMap<&'static str, Val>>,
+                     cached: &mut Option<StaticFill>| {
             let r = &self.renderers[d.renderer];
             let m = &self.materials[d.material];
-            let per_draw = uniforms::draw_values(&r.object_to_world);
-            let per_light = d
-                .light
-                .map(|k| light.lights[k].values())
-                .unwrap_or_default();
+            let per_draw = &draw_vals[d.renderer];
+            let per_light = d.light.map(|k| &light_vals[k]);
+            let material = |name: &str| -> Option<Val> {
+                r.props
+                    .get(name)
+                    .map(|o| Val::V(m.values.animated(name, o)))
+                    .or_else(|| m.values.values.get(name).map(|v| Val::V(v.clone())))
+            };
             let look = |name: &str| -> Option<Val> {
                 per_light
-                    .get(name)
+                    .and_then(|l| l.get(name))
                     .or_else(|| view.and_then(|v| v.get(name)))
                     .or_else(|| per_draw.get(name))
                     .or_else(|| frame.get(name))
                     .cloned()
-                    .or_else(|| {
-                        r.props
-                            .get(name)
-                            .map(|o| Val::V(m.values.animated(name, o)))
-                    })
-                    .or_else(|| m.values.values.get(name).map(|v| Val::V(v.clone())))
+                    .or_else(|| material(name))
             };
+            let key = (sig, r.props_gen);
+            if cached.as_ref().is_none_or(|c| c.key != key) {
+                let fixed = |name: &str| {
+                    if dynamic.contains(name) {
+                        None
+                    } else {
+                        material(name)
+                    }
+                };
+                *cached = Some(StaticFill {
+                    key,
+                    bytes: p
+                        .cbuffers
+                        .iter()
+                        .map(|cb| uniforms::fill(cb, &fixed))
+                        .collect(),
+                    dynamic: p
+                        .cbuffers
+                        .iter()
+                        .map(|cb| {
+                            (0..cb.variables.len())
+                                .filter(|&i| dynamic.contains(cb.variables[i].name.as_str()))
+                                .collect()
+                        })
+                        .collect(),
+                });
+            }
+            let c = cached.as_ref().expect("filled above");
             p.cbuffers
                 .iter()
-                .map(|cb| uniforms::fill(cb, &look))
+                .zip(&c.bytes)
+                .zip(&c.dynamic)
+                .map(|((cb, bytes), dyn_vars)| {
+                    let mut out = bytes.clone();
+                    for &i in dyn_vars {
+                        let v = &cb.variables[i];
+                        if let Some(val) = look(&v.name) {
+                            uniforms::write(&mut out, v, &val);
+                        }
+                    }
+                    out
+                })
                 .collect::<Vec<_>>()
         };
         for &i in &order {
@@ -998,7 +1084,12 @@ impl Scene {
             fills.push((
                 2,
                 i,
-                write(d, &self.materials[d.material].passes[d.pass], None),
+                write(
+                    d,
+                    &self.materials[d.material].passes[d.pass],
+                    None,
+                    &mut cache[2][i],
+                ),
             ));
         }
         // Casters: every current one into the light's map; opaque ones into the camera depth.
@@ -1010,7 +1101,6 @@ impl Scene {
                 })
                 .collect()
         });
-        let light_values = shadow_view.map(|sv| sv.caster_values());
         for (v, list) in casters.iter().enumerate() {
             if (v == 0 && light_values.is_none()) || (v == 1 && !camera_depth) {
                 continue;
@@ -1021,10 +1111,16 @@ impl Scene {
                 fills.push((
                     v,
                     i,
-                    write(d, p, if v == 0 { light_values.as_ref() } else { None }),
+                    write(
+                        d,
+                        p,
+                        if v == 0 { light_values.as_ref() } else { None },
+                        &mut cache[v][i],
+                    ),
                 ));
             }
         }
+        self.fill_cache = cache;
 
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         self.upload(gpu, &mut enc, fills);
@@ -2739,6 +2835,7 @@ fn upload_mesh(
         bounds: ([0.0; 3], [0.0; 3]),
         visible: false,
         props: HashMap::new(),
+        props_gen: 0,
         slots: Vec::new(),
     }
 }
