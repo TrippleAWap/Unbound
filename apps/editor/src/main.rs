@@ -22,6 +22,8 @@ mod painter;
 #[cfg(windows)]
 mod perf;
 #[cfg(windows)]
+mod prebuild;
+#[cfg(windows)]
 mod project;
 #[cfg(windows)]
 mod settings;

@@ -145,6 +145,8 @@ pub struct Editor {
     page: Page,
     project: Option<Box<Loaded>>,
     loading: Option<Loading>,
+    /// The opened avatar's shaders building for upload in the background.
+    prebuild: Option<crate::prebuild::Prebuild>,
     scene: SceneState,
     viewport: Viewport,
     log: Vec<(LogLevel, String)>,
@@ -180,6 +182,7 @@ impl Editor {
             page: Page::Home,
             project: None,
             loading: None,
+            prebuild: None,
             scene: SceneState::default(),
             viewport: Viewport::default(),
             log: Vec::new(),
@@ -258,6 +261,9 @@ impl Editor {
                 return;
             }
         };
+        // The new avatar's preview compiles first; this one's prebuild stops after its current
+        // shader.
+        self.prebuild = None;
         let ctx = self.ctx.clone();
         let rx = project::spawn(
             path.clone(),
@@ -365,6 +371,13 @@ impl Editor {
                             if let Some(page) = self.start_page.take() {
                                 self.page = page;
                             }
+                            if !p.shader_jobs.is_empty() {
+                                self.prebuild = Some(crate::prebuild::spawn(
+                                    p.shader_jobs.clone(),
+                                    p.shader_dirs.clone(),
+                                    self.ctx.clone(),
+                                ));
+                            }
                             self.project = Some(p);
                         }
                         Err(e) => {
@@ -385,8 +398,32 @@ impl Editor {
         }
     }
 
+    fn poll_prebuild(&mut self) {
+        use crate::prebuild::Msg;
+        let Some(pb) = &mut self.prebuild else { return };
+        let Some(msgs) = pb.poll() else {
+            self.prebuild = None;
+            return;
+        };
+        let total = pb.total;
+        for m in msgs {
+            match m {
+                Msg::Started(_) => {}
+                Msg::Failed(e) => self.log.push((
+                    LogLevel::Warning,
+                    format!("Shader won't build for upload: {e}"),
+                )),
+                Msg::Done(t) => self.info(format!(
+                    "Shaders ready for upload: {total} in {:.0} s",
+                    t.as_secs_f32()
+                )),
+            }
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, painter: &mut Painter, maximized: bool) {
         self.poll_loading();
+        self.poll_prebuild();
         self.account.poll();
         if ui
             .ctx()
@@ -721,6 +758,21 @@ impl Editor {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(12.0);
                         ui.label(RichText::new(&self.gpu.adapter).size(12.0).color(p.mute));
+                        if let Some(pb) = &self.prebuild {
+                            ui.add_space(16.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "Building shaders for upload {} / {}",
+                                    pb.current + 1,
+                                    pb.total
+                                ))
+                                .size(12.0)
+                                .color(p.mute),
+                            )
+                            .on_hover_text(
+                                "Compiles in the background so building the avatar takes seconds",
+                            );
+                        }
                     });
                 });
             });

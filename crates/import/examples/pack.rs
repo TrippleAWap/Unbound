@@ -42,7 +42,11 @@ fn main() {
     let mut source = PackageSource::new(&mut project);
     if let Some((dir, inc)) = &shaders {
         source = source
-            .with_shaders(dir.as_ref(), inc.as_ref(), Some(cache.as_ref()))
+            .with_shaders(import::pack_source::ShaderDirs {
+                project_root: dir.into(),
+                cg_includes: inc.into(),
+                cache_dir: Some(cache.into()),
+            })
             .unwrap();
     }
     let (guid, root) = source.prefab_root(prefab).unwrap();

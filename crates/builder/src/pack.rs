@@ -159,10 +159,23 @@ fn build_fixups(class_id: i32, v: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-/// The enabled keywords of each packed material using shader `id`, byte-sorted (as Unity stores
-/// them), without duplicate sets.
-fn material_keywords(packed: &[(i64, Kind, Value)], id: i64) -> Vec<Vec<String>> {
+/// Materials' enabled keywords as [`Source::build_shader`] gets them: each set byte-sorted (as
+/// Unity stores them) without duplicates, and each set once, in first-seen order.
+pub fn keyword_sets(sets: impl IntoIterator<Item = Vec<String>>) -> Vec<Vec<String>> {
     let mut out: Vec<Vec<String>> = Vec::new();
+    for mut kw in sets {
+        kw.sort();
+        kw.dedup();
+        if !out.contains(&kw) {
+            out.push(kw);
+        }
+    }
+    out
+}
+
+/// The enabled keywords of each packed material using shader `id` ([`keyword_sets`]).
+fn material_keywords(packed: &[(i64, Kind, Value)], id: i64) -> Vec<Vec<String>> {
+    let mut sets = Vec::new();
     for (_, kind, v) in packed {
         if !matches!(kind, Kind::Class(class::MATERIAL)) {
             continue;
@@ -171,20 +184,15 @@ fn material_keywords(packed: &[(i64, Kind, Value)], id: i64) -> Vec<Vec<String>>
         if !uses {
             continue;
         }
-        let mut kw: Vec<String> = match v.get("m_ValidKeywords") {
+        sets.push(match v.get("m_ValidKeywords") {
             Some(Value::Array(a)) => a
                 .iter()
                 .filter_map(|k| k.as_str().map(str::to_owned))
                 .collect(),
             _ => Vec::new(),
-        };
-        kw.sort();
-        kw.dedup();
-        if !out.contains(&kw) {
-            out.push(kw);
-        }
+        });
     }
-    out
+    keyword_sets(sets)
 }
 
 /// ClassID of SkinnedMeshRenderer.

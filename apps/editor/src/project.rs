@@ -11,6 +11,7 @@ use import::controller::{
     Controller, Descriptor, ExpressionParameter, descriptor, expression_parameters,
 };
 use import::menu::{MenuTree, expressions_menu};
+use import::pack_source::{ShaderDirs, ShaderJob, shader_jobs};
 use import::project::Project;
 use renderer::animate::AnimState;
 use renderer::animator::layer_type_name;
@@ -55,6 +56,11 @@ pub struct Loaded {
     pub layers: Vec<LayerInfo>,
     pub stats: Stats,
     pub load_time: Duration,
+    /// The package shaders a bundle of this avatar builds, for [`crate::prebuild`].
+    pub shader_jobs: Vec<ShaderJob>,
+    /// Where they build from: the preview's sources and its variant cache, which a pack uses
+    /// too.
+    pub shader_dirs: ShaderDirs,
 }
 
 pub enum Msg {
@@ -94,7 +100,7 @@ pub fn spawn(
 }
 
 /// Keeps the UI (and the rest of the PC) responsive while shaders compile (PLAN §8).
-fn lower_priority() {
+pub fn lower_priority() {
     use windows::Win32::System::Threading::{
         GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
     };
@@ -198,6 +204,19 @@ fn load(
     )?;
     status("Uploading");
     scene.update(&avatar, &AnimState::rest(&avatar));
+    let shader_jobs = shader_jobs(
+        &project,
+        avatar
+            .materials
+            .values()
+            .filter_map(|m| Some((m.shader.as_deref()?, m.material.valid_keywords.as_slice()))),
+    );
+    let shader_dirs = ShaderDirs {
+        project_root: files.project_root.clone(),
+        cg_includes: compiler.env.cg_includes.clone(),
+        // `ShaderCompiler` keeps its per-variant cache here.
+        cache_dir: Some(compiler.cache_dir.join("variants")),
+    };
 
     let stats = stats(&avatar);
     let name = path
@@ -218,6 +237,8 @@ fn load(
         layers,
         stats,
         load_time: t0.elapsed(),
+        shader_jobs,
+        shader_dirs,
     })
 }
 

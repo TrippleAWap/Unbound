@@ -1,6 +1,8 @@
 //! [`builder::pack::Source`] over a [`Project`]: objects from the package's YAML assets, with
 //! MonoBehaviours typed by their script's tree when [`builder::typetrees::TypeTrees`] has it,
-//! and shaders built on Windows once [`PackageSource::with_shaders`] says where.
+//! and shaders built on Windows once [`PackageSource::with_shaders`] says where. [`shader_jobs`]
+//! and [`build_shader_job`] build the same shaders ahead of packing, so a later pack finds
+//! every variant in the compile cache.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -23,13 +25,56 @@ pub struct PackageSource<'p> {
 
 /// Where shaders are built from.
 #[derive(Debug, Clone)]
-struct ShaderDirs {
+pub struct ShaderDirs {
     /// The package's shader sources, written by [`Project::write_shader_sources`].
-    project_root: PathBuf,
+    pub project_root: PathBuf,
     /// Unity's built-in `CGIncludes`.
-    cg_includes: PathBuf,
+    pub cg_includes: PathBuf,
     /// Per-variant compile cache.
-    cache_dir: Option<PathBuf>,
+    pub cache_dir: Option<PathBuf>,
+}
+
+/// A package shader and the keyword sets of the materials using it.
+#[derive(Debug, Clone)]
+pub struct ShaderJob {
+    /// Asset path of the `.shader`.
+    pub path: String,
+    /// [`builder::pack::keyword_sets`] of its materials.
+    pub material_keywords: Vec<Vec<String>>,
+}
+
+/// The package shaders that `materials` (shader GUID, enabled keywords) use, in path order,
+/// with the keyword sets a pack of those materials would build them with. Built-in shaders and
+/// shaders missing from the package are skipped (a pack doesn't build them either).
+pub fn shader_jobs<'m>(
+    project: &Project,
+    materials: impl IntoIterator<Item = (&'m str, &'m [String])>,
+) -> Vec<ShaderJob> {
+    let mut by_path: std::collections::BTreeMap<String, Vec<Vec<String>>> = Default::default();
+    for (guid, keywords) in materials {
+        let Some(a) = project.assets.get(guid) else {
+            continue;
+        };
+        if a.path.to_ascii_lowercase().ends_with(".shader") {
+            by_path
+                .entry(a.path.clone())
+                .or_default()
+                .push(keywords.to_vec());
+        }
+    }
+    by_path
+        .into_iter()
+        .map(|(path, sets)| ShaderJob {
+            path,
+            material_keywords: builder::pack::keyword_sets(sets),
+        })
+        .collect()
+}
+
+/// Builds a [`ShaderJob`] as a pack does (filling `dirs.cache_dir`).
+pub fn build_shader_job(dirs: &ShaderDirs, job: &ShaderJob) -> Result<ShaderBuild, String> {
+    let file = dirs.project_root.join(&job.path);
+    build_shader_file(dirs, &file, &job.material_keywords).map_err(|e| format!("{}: {e}", job.path))
 }
 
 impl<'p> PackageSource<'p> {
@@ -42,21 +87,12 @@ impl<'p> PackageSource<'p> {
         }
     }
 
-    /// Builds the package's shaders (Windows only): writes their sources under `project_root`
-    /// so includes resolve, and compiles with Unity's built-in `cg_includes`, reusing compiled
-    /// variants from `cache_dir`.
-    pub fn with_shaders(
-        mut self,
-        project_root: &Path,
-        cg_includes: &Path,
-        cache_dir: Option<&Path>,
-    ) -> Result<Self, String> {
-        self.project.write_shader_sources(project_root)?;
-        self.shaders = Some(ShaderDirs {
-            project_root: project_root.to_path_buf(),
-            cg_includes: cg_includes.to_path_buf(),
-            cache_dir: cache_dir.map(Path::to_path_buf),
-        });
+    /// Builds the package's shaders (Windows only): writes their sources under
+    /// `dirs.project_root` so includes resolve, and compiles with Unity's built-in
+    /// `dirs.cg_includes`, reusing compiled variants from `dirs.cache_dir`.
+    pub fn with_shaders(mut self, dirs: ShaderDirs) -> Result<Self, String> {
+        self.project.write_shader_sources(&dirs.project_root)?;
+        self.shaders = Some(dirs);
         Ok(self)
     }
 
@@ -277,14 +313,20 @@ impl Source for PackageSource<'_> {
         material_keywords: &[Vec<String>],
     ) -> Result<ShaderBuild, String> {
         let dirs = self.shaders.as_ref().ok_or("shader building is off")?;
-        let path = &self
+        let path = self
             .project
             .assets
             .get(guid)
             .ok_or_else(|| format!("shader {guid} is not in the package"))?
-            .path;
-        let file = dirs.project_root.join(path);
-        build_shader_file(dirs, &file, material_keywords).map_err(|e| format!("{path}: {e}"))
+            .path
+            .clone();
+        build_shader_job(
+            dirs,
+            &ShaderJob {
+                path,
+                material_keywords: material_keywords.to_vec(),
+            },
+        )
     }
 }
 
@@ -316,4 +358,50 @@ fn build_shader_file(
 #[cfg(not(windows))]
 fn build_shader_file(_: &ShaderDirs, _: &Path, _: &[Vec<String>]) -> Result<ShaderBuild, String> {
     Err("building shaders needs Windows (d3dcompiler_47.dll)".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::unitypackage::PackageAsset;
+
+    #[test]
+    fn shader_jobs_group_materials_by_package_shader() {
+        let asset = |path: &str| PackageAsset {
+            path: path.into(),
+            data: Some(Vec::new()),
+            meta: None,
+        };
+        let project = Project::from_assets(
+            [
+                ("a".to_string(), asset("Assets/B.shader")),
+                ("b".to_string(), asset("Assets/A.shader")),
+                ("c".to_string(), asset("Assets/T.png")),
+            ]
+            .into(),
+        );
+        let kw = |k: &[&str]| k.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (k1, k2, k3, none) = (kw(&["Y", "X"]), kw(&["X", "Y"]), kw(&["Z"]), kw(&[]));
+        let mats: Vec<(&str, &[String])> = vec![
+            ("a", &k1),
+            ("a", &k2),
+            ("a", &k3),
+            ("b", &none),
+            // Not a shader, and a shader outside the package (e.g. built-in): skipped.
+            ("c", &none),
+            ("0000000000000000f000000000000000", &none),
+        ];
+        let jobs = shader_jobs(&project, mats);
+        let got: Vec<(&str, &Vec<Vec<String>>)> = jobs
+            .iter()
+            .map(|j| (j.path.as_str(), &j.material_keywords))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("Assets/A.shader", &vec![none.clone()]),
+                ("Assets/B.shader", &vec![kw(&["X", "Y"]), kw(&["Z"])]),
+            ]
+        );
+    }
 }
