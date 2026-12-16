@@ -3,6 +3,7 @@
 //! trees the bundle reader produces. See PLAN.md Phase 2.
 
 pub mod avatar;
+pub mod bc;
 pub mod clip;
 pub mod controller;
 pub mod humanoid;

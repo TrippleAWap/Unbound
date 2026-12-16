@@ -13,8 +13,6 @@ pub mod gpu;
 
 #[cfg(windows)]
 pub mod assets;
-#[cfg(windows)]
-mod bc;
 pub mod math;
 pub mod pose;
 pub mod profile;

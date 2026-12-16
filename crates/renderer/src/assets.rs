@@ -297,7 +297,7 @@ pub fn load_texture(project: &Project, guid: &str) -> Result<TextureData, String
 /// Bump when the compressed texture cache's contents or format change.
 const TEXTURE_CACHE_VERSION: &[u8] = b"unbound-tex-1";
 
-/// [`load_texture`], block-compressed (see [`crate::bc`]) when it is a 2D texture whose size
+/// [`load_texture`], block-compressed (see [`import::bc`]) when it is a 2D texture whose size
 /// allows it, and cached in `cache` (keyed by the texture's bytes and `.meta`) so later loads
 /// skip decoding, importing, mipmapping and compressing.
 pub fn load_texture_compressed(
@@ -341,7 +341,7 @@ pub fn load_texture_compressed(
     if t.is_cube() || base.width % 4 != 0 || base.height % 4 != 0 {
         return Ok(t);
     }
-    let alpha = mips.iter().any(|m| crate::bc::has_alpha(&m.rgba));
+    let alpha = mips.iter().any(|m| import::bc::has_alpha(&m.rgba));
     use wgpu::TextureFormat as F;
     let format = match (alpha, t.settings.srgb) {
         (false, false) => F::Bc1RgbaUnorm,
@@ -354,7 +354,7 @@ pub fn load_texture_compressed(
         size: (base.width, base.height),
         levels: mips
             .iter()
-            .map(|m| crate::bc::compress(&m.rgba, m.width, m.height, alpha))
+            .map(|m| import::bc::compress(&m.rgba, m.width, m.height, alpha))
             .collect(),
     };
     if let (Some(p), Some(dir)) = (&path, cache) {
