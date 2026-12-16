@@ -26,6 +26,18 @@ pub fn script_id(class_name: &str, namespace: &str, assembly: &str) -> [u8; 16] 
     h.finish()
 }
 
+/// The local file ID of a DLL MonoScript, as `m_Script: {fileID: …}` in YAML refers to it
+/// (Unity's `FileIDUtil`): the first four bytes of MD4(`"s\0\0\0"` + namespace + class name),
+/// little-endian.
+pub fn script_file_id(namespace: &str, class_name: &str) -> i32 {
+    let mut h = Md4::new();
+    h.update(b"s\0\0\0");
+    h.update(namespace.as_bytes());
+    h.update(class_name.as_bytes());
+    let d = h.finish();
+    i32::from_le_bytes([d[0], d[1], d[2], d[3]])
+}
+
 /// Unity's properties hash of a MonoBehaviour type (its `old_type_hash`).
 pub fn script_properties_hash(
     class_name: &str,
@@ -220,6 +232,16 @@ mod tests {
             h.update(chunk);
         }
         assert_eq!(hex(&h.finish()), md4(&data));
+    }
+
+    #[test]
+    fn script_file_ids_match_unity() {
+        // `m_Script` file IDs in a VRChat SDK 3.10 avatar prefab.
+        assert_eq!(
+            script_file_id("VRC.SDK3.Avatars.Components", "VRCAvatarDescriptor"),
+            542108242
+        );
+        assert_eq!(script_file_id("VRC.Core", "PipelineManager"), -1427037861);
     }
 
     #[test]
