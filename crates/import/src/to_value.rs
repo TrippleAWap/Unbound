@@ -11,9 +11,13 @@
 //! - `TypelessData` (vertex data) is the `_typelessdata` hex field.
 //! - A key whose type is a one-field class (`FastPropertyName`) is written as that field.
 //!
-//! Fields missing from the YAML get their zero value and a warning (assets saved by another
-//! Unity version may lack or rename fields).
+//! Fields missing from the YAML get a warning and the value the object is constructed with: a
+//! script's C# field initializer ([`Ctx::defaults`]) or else zero (assets saved by another Unity
+//! or SDK version may lack or rename fields).
 
+use std::collections::HashMap;
+
+use builder::typetrees::FieldDefault;
 use unity_assets::typetree::TypeTree;
 use unity_assets::value::{Object, Value};
 use unity_assets::write::default_value_at;
@@ -26,6 +30,8 @@ pub struct Ctx<'a> {
     pub file_index: &'a mut dyn FnMut(&str) -> i32,
     /// Paths of fields that were missing or unreadable.
     pub warnings: Vec<String>,
+    /// Constructor values of a script's leaf nodes, used for fields missing from the YAML.
+    pub defaults: Option<&'a HashMap<usize, FieldDefault>>,
 }
 
 const MAX_WARNINGS: usize = 64;
@@ -219,7 +225,7 @@ fn object(tree: &TypeTree, i: usize, yaml: &Node, path: &Path<'_>, ctx: &mut Ctx
                     Some(v) => node(tree, c, v, path, ctx),
                     None => {
                         ctx.warn(format!("{path}.{name}: missing"));
-                        default_value_at(tree, c)
+                        constructed(tree, c, ctx.defaults)
                     }
                 };
                 (name.clone(), v)
@@ -241,6 +247,44 @@ fn object(tree: &TypeTree, i: usize, yaml: &Node, path: &Path<'_>, ctx: &mut Ctx
         type_name: nodes[i].type_name.clone(),
         fields,
     })
+}
+
+/// A field's value as the object's constructor leaves it: [`default_value_at`] with the leaves
+/// that have a constructor value replaced by it.
+fn constructed(
+    tree: &TypeTree,
+    i: usize,
+    defaults: Option<&HashMap<usize, FieldDefault>>,
+) -> Value {
+    let Some(d) = defaults.filter(|d| (i..tree.subtree_end(i)).any(|n| d.contains_key(&n))) else {
+        return default_value_at(tree, i);
+    };
+    let nodes = tree.nodes();
+    let ty = nodes[i].type_name.as_str();
+    match d.get(&i) {
+        Some(FieldDefault::Number(x)) => {
+            let x = *x;
+            return match ty {
+                "float" => Value::Float(x as f32),
+                "double" => Value::Double(x),
+                "bool" => Value::Bool(x != 0.0),
+                "SInt8" | "short" | "SInt16" | "int" | "SInt32" | "long long" | "SInt64" => {
+                    Value::Int(x as i64)
+                }
+                // Unsigned fields store the C# bits (`uint x = -1` can't occur; enums are `int`).
+                _ => Value::UInt(x as i64 as u64),
+            };
+        }
+        Some(FieldDefault::Text(t)) if ty == "string" => return Value::String(t.clone()),
+        _ => {}
+    }
+    let mut v = default_value_at(tree, i);
+    if let Value::Object(o) = &mut v {
+        for (c, (_, f)) in tree.children(i).zip(o.fields.iter_mut()) {
+            *f = constructed(tree, c, Some(d));
+        }
+    }
+    v
 }
 
 fn pptr(tree: &TypeTree, i: usize, yaml: &Node, path: &Path<'_>, ctx: &mut Ctx<'_>) -> Value {
@@ -411,6 +455,33 @@ Mesh:
     }
 
     #[test]
+    fn missing_script_fields_get_constructor_values() {
+        let trees = TypeTrees::unity_2022_3_22f1();
+        let script = trees.script("VRCContactReceiver").unwrap();
+        // A receiver saved before `size` existed: only a few fields written.
+        let doc = &yaml::parse("--- !u!114 &1\nMonoBehaviour:\n  m_Enabled: 1\n  radius: 0.25\n")
+            .unwrap()[0];
+        let mut index = |_: &str| 1;
+        let mut ctx = Ctx {
+            file_index: &mut index,
+            warnings: Vec::new(),
+            defaults: Some(&script.defaults),
+        };
+        let v = value_from_yaml(&script.tree, &doc.body, &mut ctx);
+        let f = |p: &str| v.path(p).and_then(Value::as_f32);
+        assert_eq!(
+            (f("size.x"), f("size.y"), f("size.z")),
+            (Some(1.0), Some(1.0), Some(1.0))
+        );
+        assert_eq!(f("radius"), Some(0.25));
+        assert_eq!(v.path("allowSelf").and_then(Value::as_u64), Some(1));
+        // Without constructor values (built-in classes), missing fields are zero.
+        ctx.defaults = None;
+        let v = value_from_yaml(&script.tree, &doc.body, &mut ctx);
+        assert_eq!(v.path("size.x").and_then(Value::as_f32), Some(0.0));
+    }
+
+    #[test]
     fn mesh_yaml_decodes() {
         let trees = TypeTrees::unity_2022_3_22f1();
         // Position plus the 13 other (unused) channels of the 2018+ layout.
@@ -421,6 +492,7 @@ Mesh:
         let mut ctx = Ctx {
             file_index: &mut index,
             warnings: Vec::new(),
+            defaults: None,
         };
         let v = value_from_yaml(trees.class(43).unwrap(), &doc.body, &mut ctx);
         assert!(v.path("m_IndexBuffer").and_then(Value::as_bytes) == Some(&[0, 0, 1, 0, 2, 0][..]));

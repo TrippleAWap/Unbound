@@ -341,10 +341,14 @@ impl Source for PackageSource<'_> {
                     file_id.unwrap_or(0)
                 ))));
             };
-            let (name, tree) = (script.class_name.clone(), script.tree.clone());
-            let o = self.project.convert_with(&doc, &tree);
-            return Ok(o.value.map(|value| Loaded::Script {
-                script: name,
+            let script = script.clone();
+            let o = self.project.convert_script(&doc, &script);
+            let Some(mut value) = o.value else {
+                return Ok(None);
+            };
+            crate::sdk_hooks::load_and_save(&script.namespace, &script.class_name, &mut value)?;
+            return Ok(Some(Loaded::Script {
+                script: script.class_name,
                 value,
             }));
         }

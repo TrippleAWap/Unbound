@@ -146,6 +146,7 @@ impl Project {
         let mut ctx = Ctx {
             file_index: &mut file_index,
             warnings: Vec::new(),
+            defaults: None,
         };
         let value = self
             .trees
@@ -161,19 +162,21 @@ impl Project {
         }
     }
 
-    /// Converts a parsed document with `tree` (e.g. a MonoBehaviour with its script's tree).
-    pub fn convert_with(
+    /// Converts a MonoBehaviour document with its script's tree; fields missing from the YAML
+    /// get the script's constructor values.
+    pub fn convert_script(
         &mut self,
         doc: &Document,
-        tree: &unity_assets::typetree::TypeTree,
+        script: &builder::typetrees::Script,
     ) -> Object {
         let (guids, index) = (&mut self.guids, &mut self.guid_index);
         let mut file_index = |g: &str| Self::file_index(guids, index, g);
         let mut ctx = Ctx {
             file_index: &mut file_index,
             warnings: Vec::new(),
+            defaults: Some(&script.defaults),
         };
-        let value = value_from_yaml(tree, &doc.body, &mut ctx);
+        let value = value_from_yaml(&script.tree, &doc.body, &mut ctx);
         Object {
             class_id: doc.class_id,
             file_id: doc.file_id,

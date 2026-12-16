@@ -12,6 +12,7 @@ pub mod menu;
 mod mesh_cache;
 pub mod pack_source;
 pub mod project;
+pub mod sdk_hooks;
 pub mod texture;
 pub mod to_value;
 pub mod unitypackage;
