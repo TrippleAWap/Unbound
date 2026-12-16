@@ -311,6 +311,18 @@ impl PackageSource<'_> {
         }
     }
 
+    /// The MonoScript a DLL script's file ID names, when its class has a tree.
+    fn mono_script(&self, file_id: i64) -> Option<Loaded> {
+        self.project
+            .trees()
+            .scripts()
+            .iter()
+            .find(|s| file_id == i64::from(script_file_id(&s.namespace, &s.class_name)))
+            .map(|s| Loaded::MonoScript {
+                script: s.class_name.clone(),
+            })
+    }
+
     /// A PNG imported for PC as a Texture2D.
     fn texture(&self, guid: &str, path: &str) -> Result<Loaded, String> {
         let a = &self.project.assets[guid];
@@ -374,6 +386,10 @@ fn binary_kind(path: &str) -> &'static str {
 impl Source for PackageSource<'_> {
     fn load(&mut self, guid: &str, path_id: i64) -> Result<Option<Loaded>, String> {
         let Some(asset) = self.project.assets.get(guid) else {
+            // A script in a DLL (the SDK's, chiefly): its file ID names the class.
+            if let Some(script) = self.mono_script(path_id) {
+                return Ok(Some(script));
+            }
             return Ok(Some(Loaded::Unsupported(format!(
                 "asset {guid} is not in the package"
             ))));
@@ -393,6 +409,11 @@ impl Source for PackageSource<'_> {
             }
             if lower.ends_with(".shader") && path_id == SHADER_FILE_ID && self.shaders.is_some() {
                 return Ok(Some(Loaded::Shader));
+            }
+            if lower.ends_with(".dll")
+                && let Some(script) = self.mono_script(path_id)
+            {
+                return Ok(Some(script));
             }
             return Ok(Some(Loaded::Unsupported(format!(
                 "{}: {path}",
@@ -454,6 +475,15 @@ impl Source for PackageSource<'_> {
             return Ok(Some(Loaded::Script {
                 script: script.class_name,
                 value,
+            }));
+        }
+        if doc.class_id == 74 {
+            return Ok(Some(match crate::clip_build::build(self.project, guid) {
+                Ok(value) => Loaded::Object {
+                    class_id: 74,
+                    value,
+                },
+                Err(e) => Loaded::Unsupported(format!("clip not compiled: {path}: {e}")),
             }));
         }
         let o = self.project.convert(&doc);

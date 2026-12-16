@@ -119,6 +119,7 @@ impl<S: Source> Source for Timed<S> {
             Ok(Some(Loaded::Object { class_id, .. })) => format!("load class {class_id}"),
             Ok(Some(Loaded::Script { script, .. })) => format!("load {script}"),
             Ok(Some(Loaded::Shader)) => "load shader".into(),
+            Ok(Some(Loaded::MonoScript { .. })) => "load MonoScript".into(),
             Ok(Some(Loaded::Unsupported(_))) => "load unsupported".into(),
             Ok(Some(Loaded::Packed { class_id, .. })) => format!("load class {class_id} (cached)"),
             Ok(None) => "load missing".into(),

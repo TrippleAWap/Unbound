@@ -97,6 +97,8 @@ pub struct AssetBundleBuilder<'t> {
     objects: Vec<Obj>,
     externals: Vec<FileIdentifier>,
     external_refs: Vec<(i32, i64)>,
+    /// MonoScripts referenced directly (e.g. by a clip's script binding): name, path ID.
+    mono_scripts: Vec<(String, i64)>,
     next_path_id: i64,
 }
 
@@ -108,6 +110,7 @@ impl<'t> AssetBundleBuilder<'t> {
             objects: Vec::new(),
             externals: Vec::new(),
             external_refs: Vec::new(),
+            mono_scripts: Vec::new(),
             // Path ID 1 is the AssetBundle object.
             next_path_id: 2,
         }
@@ -190,6 +193,22 @@ impl<'t> AssetBundleBuilder<'t> {
         });
     }
 
+    /// Writes `script`'s MonoScript at `path_id`, so references to it can be made before
+    /// [`Self::build`]; MonoBehaviours of the script use the same one.
+    pub fn add_mono_script(&mut self, path_id: i64, script: &str) {
+        if !self.mono_scripts.iter().any(|(n, _)| n == script) {
+            self.mono_scripts.push((script.to_owned(), path_id));
+        }
+    }
+
+    /// The path ID [`Self::add_mono_script`] gave `script`.
+    pub fn mono_script(&self, script: &str) -> Option<i64> {
+        self.mono_scripts
+            .iter()
+            .find(|(n, _)| n == script)
+            .map(|&(_, id)| id)
+    }
+
     /// A PPtr into an external file, registering the file and the reference.
     pub fn external(&mut self, (path, guid): (&str, [u8; 16]), path_id: i64) -> Value {
         let idx = match self.externals.iter().position(|e| e.path == path) {
@@ -222,7 +241,7 @@ impl<'t> AssetBundleBuilder<'t> {
         let err = |e: unity_assets::Error| e.to_string();
 
         // MonoScripts, one per distinct script used.
-        let mut scripts: Vec<(String, i64)> = Vec::new();
+        let mut scripts: Vec<(String, i64)> = std::mem::take(&mut self.mono_scripts);
         for o in &self.objects {
             if let Some(s) = &o.script
                 && !scripts.iter().any(|(n, _)| n == s)

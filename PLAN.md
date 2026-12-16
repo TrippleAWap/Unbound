@@ -203,7 +203,11 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   matches Unity's bundles bit for bit on the `clip-weighted` and `clip-bindings` fixtures,
   except `m_AverageSpeed`/`m_AverageAngularSpeed` (a few ULP off: Unity's swing-twist and
   clip-setting paths aren't replayed; VRChat playback doesn't read them). All 1950 of
-  Manuka's clips compile. Not yet packed (class 74 stays out of PASSTHROUGH).
+  Manuka's clips compile. Packs compile clips (`PackageSource`) and point script bindings at
+  the bundle's MonoScript for SDK DLL scripts; bindings to a `.cs` script outside the package
+  (246 of Manuka's, constraint `GlobalWeight`/`m_Enabled` via an unknown GUID) lose their
+  script. Clips are reached only through AnimatorControllers, so none are packed until
+  `ControllerConstant` lands; Unity's Manuka reference build holds no clips to diff against.
 
 ### Phase 6: Editor-only tools (.NET compat layer, §9)
 - NDMF host → Modular Avatar → Avatar Optimizer → lilToon/Poiyomi lock-in → VRCFury.

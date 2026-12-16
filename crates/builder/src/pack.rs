@@ -6,7 +6,8 @@
 //! Classes the source gives in their build form ([`PASSTHROUGH`]) are copied; scripts are
 //! packed when [`TypeTrees`] has their tree. Shaders ([`Loaded::Shader`]) are built last, once
 //! every material using them is known, so each gets the `shader_feature` variants its materials
-//! enable. Everything else (animator controllers, clips, Avatar assets, scripts without trees,
+//! enable. A script reference ([`Loaded::MonoScript`]) becomes the bundle's MonoScript for it.
+//! Everything else (animator controllers, Avatar assets from models, scripts without trees,
 //! shaders that fail to build) is left out: references to it become null and a component that
 //! is left out is removed from its GameObject. Each such case is reported in
 //! [`Packed::warnings`].
@@ -25,9 +26,10 @@ pub const DEFAULT_RESOURCES_GUID: &str = "0000000000000000e000000000000000";
 pub const BUILTIN_EXTRA_GUID: &str = "0000000000000000f000000000000000";
 
 /// Classes a [`Source`] provides in their build form: GameObject, Transform, Material,
-/// MeshRenderer, Texture2D (imported by the source), MeshFilter, Mesh, Avatar (its
-/// AvatarConstant is stored in the asset), Animator, SkinnedMeshRenderer, AvatarMask.
-pub const PASSTHROUGH: &[i32] = &[1, 4, 21, 23, 28, 33, 43, 90, 95, 137, 319];
+/// MeshRenderer, Texture2D (imported by the source), MeshFilter, Mesh, AnimationClip (compiled
+/// by the source), Avatar (its AvatarConstant is stored in the asset), Animator,
+/// SkinnedMeshRenderer, AvatarMask.
+pub const PASSTHROUGH: &[i32] = &[1, 4, 21, 23, 28, 33, 43, 74, 90, 95, 137, 319];
 
 /// An object as a [`Source`] provides it.
 #[derive(Debug, Clone)]
@@ -46,6 +48,11 @@ pub enum Loaded {
         script: String,
         /// The object.
         value: Value,
+    },
+    /// A script asset (a MonoScript) whose class has a tree in the packer's [`TypeTrees`].
+    MonoScript {
+        /// Script class name.
+        script: String,
     },
     /// A shader the source builds with [`Source::build_shader`] after the walk, when the
     /// keywords of every material using it are known.
@@ -249,6 +256,8 @@ pub fn pack(
     let mut packed: Vec<(i64, Kind, Value)> = Vec::new();
     let mut shaders: Vec<(i64, String, i64)> = Vec::new();
     let mut dropped: HashSet<i64> = HashSet::new();
+    // Path IDs that turned out to be a MonoScript already written under another ID.
+    let mut alias: HashMap<i64, i64> = HashMap::new();
     let mut written = 0;
     while let Some((guid, path_id, id)) = queue.pop_front() {
         let (kind, mut value) = match source.load(&guid, path_id)? {
@@ -277,6 +286,18 @@ pub fn pack(
             }
             Some(Loaded::Shader) => {
                 shaders.push((id, guid, path_id));
+                continue;
+            }
+            Some(Loaded::MonoScript { script }) => {
+                if trees.script(&script).is_none() {
+                    return Err(format!("source returned script {script} without a tree"));
+                }
+                match b.mono_script(&script) {
+                    Some(other) => {
+                        alias.insert(id, other);
+                    }
+                    None => b.add_mono_script(id, &script),
+                }
                 continue;
             }
             Some(Loaded::Unsupported(why)) => {
@@ -384,6 +405,10 @@ pub fn pack(
             let (f, p) = get_pptr(o);
             if f == 0 && dropped.contains(&p) {
                 set_pptr(o, 0, 0);
+            } else if f == 0
+                && let Some(&to) = alias.get(&p)
+            {
+                set_pptr(o, 0, to);
             }
         });
         if matches!(kind, Kind::Class(class::GAME_OBJECT))
@@ -705,5 +730,107 @@ mod tests {
             };
             assert_eq!(get_pptr(s), (0, 0));
         }
+    }
+
+    /// A clip whose bindings name a script through two different references (as a DLL script
+    /// can be: by its DLL's GUID or another asset's) gets one MonoScript, also used by the
+    /// script's MonoBehaviours.
+    struct ClipSource {
+        trees: TypeTrees,
+    }
+
+    impl Source for ClipSource {
+        fn load(&mut self, guid: &str, path_id: i64) -> Result<Option<Loaded>, String> {
+            let set = |v: &mut Value, k: &str, x: Value| v.set(k, x).unwrap();
+            Ok(Some(match (guid, path_id) {
+                ("clip", 7400000) => {
+                    let mut c = default_value(self.trees.class(74).unwrap());
+                    let binding = |script: Value| {
+                        Value::Object(Object {
+                            type_name: "GenericBinding".into(),
+                            fields: vec![
+                                ("path".into(), Value::UInt(0)),
+                                ("attribute".into(), Value::UInt(0)),
+                                ("script".into(), script),
+                                ("typeID".into(), Value::Int(114)),
+                                ("customType".into(), Value::UInt(24)),
+                                ("isPPtrCurve".into(), Value::UInt(0)),
+                                ("isIntCurve".into(), Value::UInt(0)),
+                                ("isSerializeReferenceCurve".into(), Value::UInt(0)),
+                            ],
+                        })
+                    };
+                    let bindings = vec![binding(pptr(1, 99)), binding(pptr(2, 99))];
+                    set(
+                        &mut c,
+                        "m_ClipBindingConstant.genericBindings",
+                        Value::Array(bindings),
+                    );
+                    set(
+                        &mut c,
+                        "m_ClipBindingConstant.pptrCurveMapping",
+                        Value::Array(vec![pptr(3, 5)]),
+                    );
+                    Loaded::Object {
+                        class_id: 74,
+                        value: c,
+                    }
+                }
+                ("dll" | "other", 99) => Loaded::MonoScript {
+                    script: "VRCPhysBone".into(),
+                },
+                ("physbone", 5) => {
+                    let s = self.trees.script("VRCPhysBone").unwrap();
+                    Loaded::Script {
+                        script: "VRCPhysBone".into(),
+                        value: default_value(&s.tree),
+                    }
+                }
+                _ => return Ok(None),
+            }))
+        }
+
+        fn guid(&self, file_id: i64) -> Option<String> {
+            Some(
+                ["dll", "other", "physbone"]
+                    .get(file_id as usize - 1)?
+                    .to_string(),
+            )
+        }
+    }
+
+    #[test]
+    fn script_references_become_the_bundles_mono_script() {
+        let trees = TypeTrees::unity_2022_3_22f1();
+        let mut src = ClipSource {
+            trees: trees.clone(),
+        };
+        let packed = pack(&trees, &mut src, ("clip", 7400000), &PackOptions::default()).unwrap();
+        assert!(packed.warnings.is_empty(), "{:?}", packed.warnings);
+        let b = UnityFsBundle::parse(packed.bytes, &LoadOptions::default()).unwrap();
+        let f = SerializedFile::parse(b.read_node(&b.nodes()[0].clone()).unwrap()).unwrap();
+        let limits = ReadLimits::default();
+        let scripts: Vec<_> = f.objects.iter().filter(|o| o.class_id == 115).collect();
+        assert_eq!(scripts.len(), 1);
+        let ms = f.read_value(scripts[0], &limits).unwrap();
+        assert_eq!(ms.get("m_ClassName").unwrap().as_str(), Some("VRCPhysBone"));
+        let target = |v: &Value| {
+            let Value::Object(o) = v else { panic!() };
+            get_pptr(o)
+        };
+        let clip = f.objects.iter().find(|o| o.class_id == 74).unwrap();
+        let clip = f.read_value(clip, &limits).unwrap();
+        let bindings = clip
+            .get("m_ClipBindingConstant")
+            .and_then(|c| c.get("genericBindings"));
+        let Some(Value::Array(bs)) = bindings else {
+            panic!()
+        };
+        for b in bs {
+            assert_eq!(target(b.get("script").unwrap()), (0, scripts[0].path_id));
+        }
+        let pb = f.objects.iter().find(|o| o.class_id == 114).unwrap();
+        let pb = f.read_value(pb, &limits).unwrap();
+        assert_eq!(target(pb.get("m_Script").unwrap()), (0, scripts[0].path_id));
     }
 }
