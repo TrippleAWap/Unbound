@@ -206,15 +206,16 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   Manuka's clips compile. Packs compile clips (`PackageSource`) and point script bindings at
   the bundle's MonoScript for SDK DLL scripts; bindings to a `.cs` script outside the package
   (246 of Manuka's, constraint `GlobalWeight`/`m_Enabled` via an unknown GUID) lose their
-  script. Clips are reached only through AnimatorControllers, so none are packed until
-  `ControllerConstant` lands; Unity's Manuka reference build holds no clips to diff against.
+  script. Clips are reached through AnimatorControllers; Unity's Manuka reference build holds
+  no clips or controllers to diff against.
 - Controllers (2026-12-16): `import::controller_build` compiles an AnimatorController's
   `ControllerConstant` (layers, flattened state machines with selector transitions, blend
   trees with the freeform 2D precompute, values, masks, behaviour ranges) and `m_TOS`, and
   computes `m_ControllerSize` from Unity's in-memory blob layout. It matches Unity on all 8
   `controllers` fixtures field for field except `m_TOS` order (a hash map). All 11 of
-  Manuka's controllers compile (about 1 s for the largest). Not yet: packing them, synced
-  layers' behaviour overrides.
+  Manuka's controllers compile (about 1 s for the largest). Packs compile them too
+  (`PackageSource`), which brings in their clips and state behaviours: Manuka packs 9
+  controllers, 1776 clips and 998 MonoBehaviours. Not yet: synced layers' behaviour overrides.
 
 ### Phase 6: Editor-only tools (.NET compat layer, §9)
 - NDMF host → Modular Avatar → Avatar Optimizer → lilToon/Poiyomi lock-in → VRCFury.

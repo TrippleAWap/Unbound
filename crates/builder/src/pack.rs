@@ -28,8 +28,8 @@ pub const BUILTIN_EXTRA_GUID: &str = "0000000000000000f000000000000000";
 /// Classes a [`Source`] provides in their build form: GameObject, Transform, Material,
 /// MeshRenderer, Texture2D (imported by the source), MeshFilter, Mesh, AnimationClip (compiled
 /// by the source), Avatar (its AvatarConstant is stored in the asset), Animator,
-/// SkinnedMeshRenderer, AvatarMask.
-pub const PASSTHROUGH: &[i32] = &[1, 4, 21, 23, 28, 33, 43, 74, 90, 95, 137, 319];
+/// AnimatorController (compiled by the source), SkinnedMeshRenderer, AvatarMask.
+pub const PASSTHROUGH: &[i32] = &[1, 4, 21, 23, 28, 33, 43, 74, 90, 91, 95, 137, 319];
 
 /// An object as a [`Source`] provides it.
 #[derive(Debug, Clone)]

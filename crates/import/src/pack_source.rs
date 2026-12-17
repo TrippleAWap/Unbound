@@ -486,6 +486,17 @@ impl Source for PackageSource<'_> {
                 Err(e) => Loaded::Unsupported(format!("clip not compiled: {path}: {e}")),
             }));
         }
+        if doc.class_id == 91 {
+            return Ok(Some(
+                match crate::controller_build::build(self.project, guid) {
+                    Ok(value) => Loaded::Object {
+                        class_id: 91,
+                        value,
+                    },
+                    Err(e) => Loaded::Unsupported(format!("controller not compiled: {path}: {e}")),
+                },
+            ));
+        }
         let o = self.project.convert(&doc);
         Ok(Some(match o.value {
             Some(value) => Loaded::Object {
