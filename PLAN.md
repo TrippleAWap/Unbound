@@ -196,8 +196,8 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
 - Status (2026-12-16): an Avatar stored as a native `.asset` (VRCFury/exported avatars) and
   AvatarMasks are packed as stored; on Manuka they match Unity's bundle except `m_TOS` entry
   order (a hash map; lookups don't depend on it). Not yet: Avatars that are FBX importer
-  sub-assets (most rigs: needs our own AvatarConstant), AnimatorController
-  `ControllerConstant`, AudioSource/Light/ParticleSystem, cubemaps.
+  sub-assets (most rigs: needs our own AvatarConstant), AudioSource/Light/ParticleSystem,
+  cubemaps.
 - Clips (2026-12-16): `import::clip_build` compiles AnimationClips to the player form
   (streamed/dense/constant data, bindings, humanoid delta pose and start/stop roots) and
   matches Unity's bundles bit for bit on the `clip-weighted` and `clip-bindings` fixtures,
@@ -208,6 +208,13 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   (246 of Manuka's, constraint `GlobalWeight`/`m_Enabled` via an unknown GUID) lose their
   script. Clips are reached only through AnimatorControllers, so none are packed until
   `ControllerConstant` lands; Unity's Manuka reference build holds no clips to diff against.
+- Controllers (2026-12-16): `import::controller_build` compiles an AnimatorController's
+  `ControllerConstant` (layers, flattened state machines with selector transitions, blend
+  trees with the freeform 2D precompute, values, masks, behaviour ranges) and `m_TOS`, and
+  computes `m_ControllerSize` from Unity's in-memory blob layout. It matches Unity on all 8
+  `controllers` fixtures field for field except `m_TOS` order (a hash map). All 11 of
+  Manuka's controllers compile (about 1 s for the largest). Not yet: packing them, synced
+  layers' behaviour overrides.
 
 ### Phase 6: Editor-only tools (.NET compat layer, §9)
 - NDMF host → Modular Avatar → Avatar Optimizer → lilToon/Poiyomi lock-in → VRCFury.

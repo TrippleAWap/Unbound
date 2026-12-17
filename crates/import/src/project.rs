@@ -111,6 +111,16 @@ impl Project {
         self.guids.get(i).map(String::as_str)
     }
 
+    /// The PPtr `m_FileID` this project gives references to asset `guid`
+    /// ([`Self::guid_for_file_id`] maps it back).
+    pub fn file_id_of(&mut self, guid: &str) -> i64 {
+        i64::from(Self::file_index(
+            &mut self.guids,
+            &mut self.guid_index,
+            guid,
+        ))
+    }
+
     fn file_index(guids: &mut Vec<String>, index: &mut HashMap<String, i32>, guid: &str) -> i32 {
         if let Some(&i) = index.get(guid) {
             return i;

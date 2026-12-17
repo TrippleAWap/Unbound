@@ -65,6 +65,18 @@ the same way) to check all twelve.
 `fixtures/unity-ref/clip-bindings/` holds those clips and the bundle (as `compiled.unity3d`);
 `crates/import/tests/clip_build.rs` compiles them and compares every field with Unity's.
 
+```powershell
+# AnimatorControllers (RefControllers.Run): layers (override/additive, synced, masks), nested
+# state machines with entry/exit/AnyState transitions, 1D/2D/direct blend trees, VRC state
+# behaviours and an empty controller, built into controllers.unity3d, plus each
+# .controller/.anim/.mask with its .meta.
+./run-ref.ps1 ... -Method RefControllers.Run -Out <dir>
+```
+
+`fixtures/unity-ref/controllers/` holds those assets and the bundle (as `compiled.unity3d`);
+`crates/import/tests/controller_build.rs` compiles each controller and compares every field
+of the `ControllerConstant` (including `m_ControllerSize`) with Unity's.
+
 Compare our renders with a capture (SSIM per shot, side-by-side `cmp-*.png`) and our humanoid
 solver with its poses (per-bone rotation and hips position error):
 

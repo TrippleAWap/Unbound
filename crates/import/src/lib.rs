@@ -5,10 +5,13 @@
 pub mod avatar;
 pub mod bc;
 pub mod bc7;
+mod blend2d;
 pub mod clip;
 pub mod clip_build;
 mod clip_pose;
 pub mod controller;
+pub mod controller_build;
+mod controller_size;
 pub mod humanoid;
 pub mod menu;
 mod mesh_cache;
