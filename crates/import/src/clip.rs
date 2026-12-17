@@ -627,21 +627,30 @@ impl Clip {
     /// editor-only `m_AnimationClipSettings` (range, looping, root transform), which the
     /// runtime type tree [`Self::from_value`] decodes against does not carry.
     pub fn load(project: &mut crate::project::Project, guid: &str) -> Result<Clip, String> {
-        let objs = project.objects(guid)?;
-        let v = objs
+        let docs = project.documents(guid)?.unwrap_or_default();
+        let doc = docs
             .iter()
-            .find(|o| o.class_id == 74)
-            .and_then(|o| o.value.as_ref())
+            .find(|d| d.class_id == 74)
             .ok_or_else(|| format!("{guid}: no AnimationClip"))?;
+        let v = project
+            .convert(doc)
+            .value
+            .ok_or_else(|| format!("{guid}: AnimationClip has no type tree"))?;
+        Self::from_document(project, doc, &v)
+    }
+
+    /// [`Self::load`] for a clip document already parsed, and `v`, its conversion.
+    pub fn from_document(
+        project: &mut crate::project::Project,
+        doc: &crate::yaml::Document,
+        v: &Value,
+    ) -> Result<Clip, String> {
         let mut c = Clip::from_value(v)?;
         c.resolve(project);
-        let docs = project.documents(guid)?.unwrap_or_default();
-        if let Some(body) = docs.iter().find(|d| d.class_id == 74).map(|d| &d.body) {
-            if let Some(s) = body.get("m_AnimationClipSettings") {
-                c.apply_settings(s);
-            }
-            c.apply_quality(body);
+        if let Some(s) = doc.body.get("m_AnimationClipSettings") {
+            c.apply_settings(s);
         }
+        c.apply_quality(&doc.body);
         Ok(c)
     }
 

@@ -478,13 +478,15 @@ impl Source for PackageSource<'_> {
             }));
         }
         if doc.class_id == 74 {
-            return Ok(Some(match crate::clip_build::build(self.project, guid) {
-                Ok(value) => Loaded::Object {
-                    class_id: 74,
-                    value,
+            return Ok(Some(
+                match crate::clip_build::build_document(self.project, &doc) {
+                    Ok(value) => Loaded::Object {
+                        class_id: 74,
+                        value,
+                    },
+                    Err(e) => Loaded::Unsupported(format!("clip not compiled: {path}: {e}")),
                 },
-                Err(e) => Loaded::Unsupported(format!("clip not compiled: {path}: {e}")),
-            }));
+            ));
         }
         if doc.class_id == 91 {
             return Ok(Some(

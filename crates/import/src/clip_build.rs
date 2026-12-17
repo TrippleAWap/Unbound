@@ -411,19 +411,22 @@ fn yaml_flag(s: Option<&crate::yaml::Node>, k: &str, default: bool) -> bool {
 
 /// Clip `guid` of `project` as a player build stores it.
 pub fn build(project: &mut Project, guid: &str) -> Result<Value, String> {
-    let clip = Clip::load(project, guid)?;
-    let mut v = project
-        .objects(guid)?
-        .iter()
-        .find(|o| o.class_id == 74)
-        .and_then(|o| o.value.clone())
-        .ok_or_else(|| format!("{guid}: no AnimationClip"))?;
     let docs = project.documents(guid)?.unwrap_or_default();
-    let settings = docs
+    let doc = docs
         .iter()
         .find(|d| d.class_id == 74)
-        .and_then(|d| d.body.get("m_AnimationClipSettings"));
-    compile(&mut v, &clip, settings)?;
+        .ok_or_else(|| format!("{guid}: no AnimationClip"))?;
+    build_document(project, doc)
+}
+
+/// [`build`] for a clip document already parsed.
+pub fn build_document(project: &mut Project, doc: &crate::yaml::Document) -> Result<Value, String> {
+    let mut v = project
+        .convert(doc)
+        .value
+        .ok_or("AnimationClip has no type tree")?;
+    let clip = Clip::from_document(project, doc, &v)?;
+    compile(&mut v, &clip, doc.body.get("m_AnimationClipSettings"))?;
     Ok(v)
 }
 
