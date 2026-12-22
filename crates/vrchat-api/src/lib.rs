@@ -8,6 +8,8 @@
 
 pub mod cookies;
 pub mod digest;
+#[cfg(any(test, feature = "fake"))]
+pub mod fake;
 #[cfg(windows)]
 pub mod http;
 pub mod signature;

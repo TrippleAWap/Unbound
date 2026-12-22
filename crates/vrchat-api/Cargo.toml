@@ -19,6 +19,8 @@ windows = { version = "0.62", features = [
 # requests on the user's account). The uploader logic itself, the dry-run planner and reads
 # (login, listing avatars) are always available.
 upload = []
+# A fake API for the tests of other crates.
+fake = []
 
 [[example]]
 name = "upload_avatar"
