@@ -172,6 +172,22 @@ fn saved_property<'n>(list: &'n mut Node, name: &str) -> &'n mut Node {
     items[i].entry(name)
 }
 
+/// A property's label without rich text tags and Thry's `--{options}`.
+fn plain_label(s: &str) -> String {
+    let s = s.split("--{").next().unwrap_or(s);
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('<') {
+        let Some(len) = rest[i..].find('>') else {
+            break;
+        };
+        out.push_str(&rest[..i]);
+        rest = &rest[i + len + 1..];
+    }
+    out.push_str(rest);
+    out.trim().to_string()
+}
+
 /// The keyword a Unity shader attribute like `[Toggle(_EMISSION)]` ties to the property.
 fn toggle_keyword(p: &Property) -> Option<String> {
     p.attributes.iter().find_map(|a| {
@@ -1260,16 +1276,22 @@ impl Session {
             .collect();
         let vectors: HashMap<&str, [f32; 4]> =
             mat.colors.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        // Thry's editor (Poiyomi) lays its sections out with dummy properties, which have no
+        // leading underscore.
+        let thry = declared
+            .iter()
+            .any(|p| p.name.starts_with("shader_master_label"));
         Ok(declared
             .iter()
             .map(|p| MaterialProperty {
                 name: p.name.clone(),
-                label: p.description.clone(),
+                label: plain_label(&p.description),
                 kind: p.kind,
                 hidden: p
                     .attributes
                     .iter()
-                    .any(|a| a.eq_ignore_ascii_case("HideInInspector")),
+                    .any(|a| a.eq_ignore_ascii_case("HideInInspector"))
+                    || (thry && !p.name.starts_with('_')),
                 value: match p.kind {
                     PropertyKind::Color | PropertyKind::Vector => {
                         vectors.get(p.name.as_str()).copied().unwrap_or(p.default)
@@ -1486,5 +1508,23 @@ fn clear_references(n: &mut Node, ids: &HashSet<i64>) {
         }
         Node::Seq(s) => s.iter_mut().for_each(|v| clear_references(v, ids)),
         Node::Scalar(_) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_lose_their_markup() {
+        assert_eq!(
+            plain_label("Color & Alpha--{reference_property:_X}"),
+            "Color & Alpha"
+        );
+        assert_eq!(
+            plain_label("<color=#E75898ff>Poiyomi 9</color>"),
+            "Poiyomi 9"
+        );
+        assert_eq!(plain_label("Fade < 1"), "Fade < 1");
     }
 }

@@ -22,6 +22,7 @@ pub use op::{Op, PropertyValue, Toggle, ToggleShape};
 pub use session::{
     ADDABLE, Changes, Component, MaterialProperty, Session, avatar_prefabs, export, param_bits,
 };
+pub use shaderlab::PropertyKind;
 
 /// VRChat's limit on the synced expression parameters, in bits.
 pub const MAX_PARAMETER_BITS: u32 = 256;
