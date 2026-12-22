@@ -7,7 +7,7 @@ use super::widgets::short_count;
 use super::{Editor, LogLevel, dock, inspector};
 use crate::icons;
 use crate::project::node_triangles;
-use crate::theme::semibold;
+use crate::theme::{semibold, size};
 
 impl Editor {
     /// Shown instead of a workspace while an avatar opens (or when none is).
@@ -54,12 +54,12 @@ impl Editor {
         let Some(pr) = &self.project else { return };
         let (s, av) = (&pr.session, pr.avatar());
         let mut toggle = None;
-        Frame::new().inner_margin(Margin::same(8)).show(ui, |ui| {
+        Frame::new().inner_margin(Margin::same(6)).show(ui, |ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.scene.filter)
                     .hint_text(format!("Filter {} objects…", av.nodes.len()))
                     .desired_width(f32::INFINITY)
-                    .margin(Margin::symmetric(8, 5)),
+                    .margin(Margin::symmetric(6, 3)),
             );
         });
         let reveal = std::mem::take(&mut self.scene.reveal);
@@ -71,14 +71,14 @@ impl Editor {
         let mut area = egui::ScrollArea::vertical().auto_shrink(false);
         let at = rows.iter().position(|r| Some(r.0) == self.scene.selected);
         if let Some(i) = at.filter(|_| reveal) {
-            let above = i as f32 * 24.0 - ui.available_height() / 2.0;
+            let above = i as f32 * size::LINE - ui.available_height() / 2.0;
             area = area.vertical_scroll_offset(above.max(0.0));
         }
-        area.show_rows(ui, 24.0, rows.len(), |ui, range| {
+        area.show_rows(ui, size::LINE, rows.len(), |ui, range| {
             for &(n, depth) in &rows[range] {
                 let node = &av.nodes[n];
                 let (rect, resp) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+                    ui.allocate_exact_size(vec2(ui.available_width(), size::LINE), Sense::click());
                 let rect = rect.shrink2(vec2(6.0, 0.0));
                 let on = self.scene.selected == Some(n);
                 if on {
@@ -86,7 +86,7 @@ impl Editor {
                 } else if resp.hovered() {
                     ui.painter().rect_filled(rect, CornerRadius::same(4), p.bg4);
                 }
-                let x = rect.left() + 6.0 + depth as f32 * 14.0;
+                let x = rect.left() + 6.0 + depth as f32 * 12.0;
                 let open = self.scene.open.contains(&n);
                 let chevron = Rect::from_center_size(
                     egui::pos2(x + 5.0, rect.center().y),
@@ -177,7 +177,7 @@ impl Editor {
         let area = egui::ScrollArea::both().auto_shrink(false);
         area.stick_to_bottom(true).show(ui, |ui| {
             Frame::new()
-                .inner_margin(Margin::symmetric(12, 8))
+                .inner_margin(Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     for (level, line) in &self.log {
@@ -205,7 +205,7 @@ impl Editor {
         let area = egui::ScrollArea::both().auto_shrink(false);
         area.show(ui, |ui| {
             Frame::new()
-                .inner_margin(Margin::symmetric(12, 8))
+                .inner_margin(Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     let grid = egui::Grid::new("materials").num_columns(3);
                     grid.spacing(vec2(24.0, 4.0)).show(ui, |ui| {

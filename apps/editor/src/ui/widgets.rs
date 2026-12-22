@@ -7,7 +7,7 @@ use egui::{
 };
 
 use crate::icons::Icon;
-use crate::theme::{Palette, semibold};
+use crate::theme::{Palette, semibold, size};
 
 /// A key/value row: key on the left in the secondary color, value right-aligned.
 pub fn kv(ui: &mut Ui, p: &Palette, key: &str, value: impl Into<WidgetText>) {
@@ -19,21 +19,21 @@ pub fn kv(ui: &mut Ui, p: &Palette, key: &str, value: impl Into<WidgetText>) {
     });
 }
 
-/// A secondary button (28 px, bordered).
+/// A secondary button.
 pub fn button(ui: &mut Ui, p: &Palette, text: &str) -> Response {
     ui.add(
         egui::Button::new(RichText::new(text).size(12.0).color(p.fg))
             .fill(p.bg4)
-            .stroke(Stroke::new(1.0, p.line2))
-            .corner_radius(CornerRadius::same(6))
-            .min_size(vec2(0.0, 28.0)),
+            .stroke(Stroke::new(1.0, p.line))
+            .corner_radius(CornerRadius::same(size::ROUNDING))
+            .min_size(vec2(0.0, size::CONTROL)),
     )
 }
 
 /// A button without a box.
 pub fn flat(ui: &mut Ui, p: &Palette, text: &str) -> Response {
     ui.add(
-        egui::Button::new(RichText::new(text).size(13.0).color(p.mute))
+        egui::Button::new(RichText::new(text).color(p.fg2))
             .fill(Color32::TRANSPARENT)
             .stroke(Stroke::NONE),
     )
@@ -51,8 +51,8 @@ pub fn primary(ui: &mut Ui, p: &Palette, text: &str, enabled: bool) -> Response 
         )
         .fill(p.accent)
         .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(6))
-        .min_size(vec2(0.0, 28.0)),
+        .corner_radius(CornerRadius::same(size::ROUNDING))
+        .min_size(vec2(0.0, size::CONTROL)),
     )
 }
 
@@ -65,23 +65,23 @@ pub fn status_segment(
     value: &str,
     attn: bool,
 ) -> Response {
-    let font = egui::FontId::proportional(12.0);
+    let font = egui::FontId::proportional(11.0);
     let label_w = text_width(ui, label, &font);
     let value_w = text_width(ui, value, &font);
-    let icon_w = if icon.is_some() { 20.0 } else { 0.0 };
+    let icon_w = if icon.is_some() { 16.0 } else { 0.0 };
     let gap = if label.is_empty() || value.is_empty() {
         0.0
     } else {
-        6.0
+        4.0
     };
-    let w = 24.0 + icon_w + label_w + gap + value_w;
+    let w = 20.0 + icon_w + label_w + gap + value_w;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, ui.available_height()), Sense::click());
     let painter = ui.painter();
-    let mut x = rect.left() + 12.0;
+    let mut x = rect.left() + 10.0;
     if let Some((ic, c)) = icon {
         ic.paint(
             painter,
-            Rect::from_center_size(egui::pos2(x + 7.0, rect.center().y), Vec2::splat(14.0)),
+            Rect::from_center_size(egui::pos2(x + 6.0, rect.center().y), Vec2::splat(12.0)),
             c,
         );
         x += icon_w;
@@ -113,9 +113,9 @@ pub fn text_width(ui: &Ui, text: &str, font: &egui::FontId) -> f32 {
     })
 }
 
-/// A switch drawn like the mockups' toggles (34 × 20).
+/// A switch drawn like the mockups' toggles (26 × 14).
 pub fn switch(ui: &mut Ui, p: &Palette, on: &mut bool) -> Response {
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(34.0, 20.0), Sense::click());
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(26.0, 14.0), Sense::click());
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
@@ -123,17 +123,17 @@ pub fn switch(ui: &mut Ui, p: &Palette, on: &mut bool) -> Response {
     let painter = ui.painter();
     painter.rect_filled(
         rect,
-        CornerRadius::same(10),
+        CornerRadius::same(7),
         if *on { p.accent } else { p.line2 },
     );
     let x = if *on {
-        rect.left() + 24.0
+        rect.right() - 7.0
     } else {
-        rect.left() + 10.0
+        rect.left() + 7.0
     };
     painter.circle_filled(
         egui::pos2(x, rect.center().y),
-        7.0,
+        5.0,
         if *on { Color32::WHITE } else { p.fg2 },
     );
     resp

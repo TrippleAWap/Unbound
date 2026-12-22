@@ -7,7 +7,7 @@ use egui::{Align2, CornerRadius, FontId, Frame, Margin, RichText, Sense, vec2};
 use super::Editor;
 use super::inspector::title;
 use super::widgets::elide;
-use crate::theme::semibold;
+use crate::theme::{semibold, size};
 
 fn listed(c: &Component) -> bool {
     c.kind.starts_with("VRCPhysBone")
@@ -28,13 +28,13 @@ impl Editor {
         let selected = self.scene.selected;
         let filter = &mut self.physics_filter;
         let all = s.components().iter().filter(|c| listed(c)).count();
-        Frame::new().inner_margin(Margin::same(8)).show(ui, |ui| {
+        Frame::new().inner_margin(Margin::same(6)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.add(
                 egui::TextEdit::singleline(filter)
                     .hint_text(format!("Filter {all} components…"))
                     .desired_width(f32::INFINITY)
-                    .margin(Margin::symmetric(8, 5)),
+                    .margin(Margin::symmetric(6, 3)),
             );
             match selected {
                 Some(n) => {
@@ -74,22 +74,24 @@ impl Editor {
             .collect();
         rows.sort_by_key(|c| (rank(&c.kind), c.node));
         if rows.is_empty() {
-            Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {
-                let text = if all == 0 {
-                    "This avatar has no PhysBones or contacts."
-                } else {
-                    "Nothing matches."
-                };
-                ui.label(RichText::new(text).size(12.0).color(p.mute));
-            });
+            Frame::new()
+                .inner_margin(Margin::same(size::PAD))
+                .show(ui, |ui| {
+                    let text = if all == 0 {
+                        "This avatar has no PhysBones or contacts."
+                    } else {
+                        "Nothing matches."
+                    };
+                    ui.label(RichText::new(text).size(12.0).color(p.mute));
+                });
         }
         egui::ScrollArea::vertical().auto_shrink(false).show_rows(
             ui,
-            38.0,
+            32.0,
             rows.len(),
             |ui, range| {
                 for c in &rows[range] {
-                    let size = vec2(ui.available_width(), 38.0);
+                    let size = vec2(ui.available_width(), 32.0);
                     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
                     let on = selected == Some(c.node);
                     if on || resp.hovered() {
@@ -99,7 +101,7 @@ impl Editor {
                     }
                     let shown = c.enabled && av.active_in_hierarchy(c.node);
                     let dim = if shown { 1.0 } else { 0.5 };
-                    let at = rect.left_center() + vec2(14.0, -8.0);
+                    let at = rect.left_center() + vec2(12.0, -7.0);
                     ui.painter().text(
                         at,
                         Align2::LEFT_CENTER,
@@ -108,7 +110,7 @@ impl Editor {
                         if on { p.white } else { p.fg }.gamma_multiply(dim),
                     );
                     ui.painter().text(
-                        at + vec2(0.0, 15.0),
+                        at + vec2(0.0, 13.0),
                         Align2::LEFT_CENTER,
                         title(&c.kind),
                         FontId::proportional(11.0),

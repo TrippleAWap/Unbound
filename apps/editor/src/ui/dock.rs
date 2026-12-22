@@ -12,10 +12,10 @@ use crate::dock::{self, Node, Panel, Part, Pin, Pins, Place, SHARE, Side, Space}
 use crate::icons;
 use crate::painter::Painter;
 use crate::project::Loaded;
-use crate::theme::{Palette, semibold};
+use crate::theme::{Palette, semibold, size};
 
 /// Height of a group's tab bar.
-const BAR: f32 = 30.0;
+const BAR: f32 = size::TABS;
 /// This close to the workspace's edge a panel docks along the whole side.
 const EDGE: f32 = 16.0;
 
@@ -413,9 +413,9 @@ impl Editor {
         let names: Vec<String> = panels.iter().map(|x| elide(&name(pr, x), 34)).collect();
         let natural: Vec<f32> = names
             .iter()
-            .map(|n| text_width(ui, n, &font) + 36.0)
+            .map(|n| text_width(ui, n, &font) + 30.0)
             .collect();
-        let squeeze = ((bar.width() - 28.0) / natural.iter().sum::<f32>()).min(1.0);
+        let squeeze = ((bar.width() - BAR) / natural.iter().sum::<f32>()).min(1.0);
         let mut x = bar.left();
         let mut rects = Vec::new();
         for (i, (panel, text)) in panels.iter().zip(&names).enumerate() {
@@ -426,14 +426,12 @@ impl Editor {
             let id = egui::Id::unique(("dock tab", panel));
             let resp = ui.interact(tab, id, Sense::click_and_drag());
             let cross =
-                Rect::from_center_size(pos2(tab.right() - 13.0, tab.center().y), Vec2::splat(16.0));
+                Rect::from_center_size(pos2(tab.right() - 11.0, tab.center().y), Vec2::splat(14.0));
             let close = ui.interact(cross, id.with("close"), Sense::click());
             let hot = resp.hovered() || close.hovered();
             let paint = ui.painter_at(tab);
             if i == on {
                 paint.rect_filled(tab.expand2(vec2(0.0, 1.0)), CornerRadius::ZERO, p.bg2);
-                let top = tab.with_max_y(tab.top() + 2.0);
-                paint.rect_filled(top, CornerRadius::ZERO, p.accent);
             }
             paint.vline(tab.right() - 0.5, tab.y_range(), line);
             let color = if i == on {
@@ -444,7 +442,7 @@ impl Editor {
                 p.mute
             };
             paint.with_clip_rect(tab.with_max_x(cross.left())).text(
-                pos2(tab.left() + 11.0, tab.center().y),
+                pos2(tab.left() + 9.0, tab.center().y),
                 Align2::LEFT_CENTER,
                 text,
                 font.clone(),
@@ -452,7 +450,7 @@ impl Editor {
             );
             if hot || i == on {
                 let c = if close.hovered() { p.fg } else { p.mute };
-                let mark = Rect::from_center_size(cross.center(), Vec2::splat(7.0));
+                let mark = Rect::from_center_size(cross.center(), Vec2::splat(6.0));
                 icons::CLOSE.paint(&paint, mark, c);
             }
             if resp.drag_started_by(egui::PointerButton::Primary) {
@@ -485,7 +483,7 @@ impl Editor {
         }
         let plus = Rect::from_min_size(pos2(x + 2.0, bar.top() + 3.0), Vec2::splat(BAR - 6.0));
         let mut child = ui.new_child(UiBuilder::new().id_salt(("dock add", path)).max_rect(plus));
-        let add = egui::Button::new(RichText::new("+").size(14.0).color(p.mute))
+        let add = egui::Button::new(RichText::new("+").color(p.mute))
             .fill(Color32::TRANSPARENT)
             .stroke(Stroke::NONE)
             .min_size(plus.size());
@@ -552,12 +550,12 @@ impl Editor {
                 "" => "Untitled".to_owned(),
                 name => elide(name, 18),
             };
-            let w = text_width(ui, &label, &font) + 24.0;
-            let (r, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
-            if on {
-                ui.painter().rect_filled(r, CornerRadius::ZERO, p.bg1);
-                let top = r.with_max_y(r.top() + 2.0);
-                ui.painter().rect_filled(top, CornerRadius::ZERO, p.accent);
+            let w = text_width(ui, &label, &font) + 18.0;
+            let (r, resp) = ui.allocate_exact_size(vec2(w, 22.0), Sense::click());
+            if on || resp.hovered() {
+                let fill = if on { p.sel } else { p.bg4 };
+                let rounding = CornerRadius::same(size::ROUNDING);
+                ui.painter().rect_filled(r, rounding, fill);
             }
             let color = match (on, resp.hovered()) {
                 (true, _) => p.white,

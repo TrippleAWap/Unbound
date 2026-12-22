@@ -14,7 +14,7 @@ use super::inspector::{Picker, row};
 use super::menu::{self, Asked, Params};
 use super::widgets::{button, elide, primary, switch, text_field};
 use super::{Editor, Edits};
-use crate::theme::{Palette, semibold};
+use crate::theme::{Palette, semibold, size};
 
 /// Column widths of the parameter table; the names take what is left.
 const COLS: [f32; 7] = [130.0, 72.0, 76.0, 64.0, 48.0, 48.0, 28.0];
@@ -135,11 +135,11 @@ impl Editor {
         let (mut create, mut close) = (false, false);
         let modal = egui::Modal::new(egui::Id::unique("new toggle")).show(ctx, |ui| {
             ui.set_width(420.0);
-            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.spacing_mut().item_spacing.y = 6.0;
             ui.label(
                 RichText::new("New toggle")
                     .family(semibold())
-                    .size(15.0)
+                    .size(13.0)
                     .color(p.fg),
             );
             ui.label(
@@ -200,7 +200,7 @@ impl Editor {
 /// avatar's own is asked for.
 fn as_built_note(ui: &mut Ui, p: &Palette) -> bool {
     Frame::new()
-        .inner_margin(Margin::symmetric(12, 10))
+        .inner_margin(Margin::symmetric(size::PAD, 8))
         .show(ui, |ui| {
             let note = "This is the menu as a build makes it, with what Modular Avatar and \
                         VRCFury add.";
@@ -232,7 +232,10 @@ fn objects(
             let mut gone = None;
             for (i, o) in list.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    if ui.small_button("×").on_hover_text("Remove").clicked() {
+                    if super::widgets::flat(ui, p, "×")
+                        .on_hover_text("Remove")
+                        .clicked()
+                    {
                         gone = Some(i);
                     }
                     let name = o.rsplit('/').next().unwrap_or(o);
@@ -260,7 +263,10 @@ fn shapes(ui: &mut Ui, p: &Palette, s: &Session, picker: &mut Picker, list: &mut
             let mut gone = None;
             for (i, x) in list.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
-                    if ui.small_button("×").on_hover_text("Remove").clicked() {
+                    if super::widgets::flat(ui, p, "×")
+                        .on_hover_text("Remove")
+                        .clicked()
+                    {
                         gone = Some(i);
                     }
                     let mesh = x.object.rsplit('/').next().unwrap_or(&x.object);
@@ -307,7 +313,7 @@ fn shapes(ui: &mut Ui, p: &Palette, s: &Session, picker: &mut Picker, list: &mut
 
 fn columns(width: f32) -> [f32; 7] {
     let mut cols = COLS;
-    cols[0] += (width - 24.0 - COLS.iter().sum::<f32>()).max(0.0);
+    cols[0] += (width - 2.0 * f32::from(size::PAD) - COLS.iter().sum::<f32>()).max(0.0);
     cols
 }
 
@@ -322,7 +328,7 @@ fn parameters(
 ) -> bool {
     let mut form = false;
     Frame::new()
-        .inner_margin(Margin::symmetric(12, 10))
+        .inner_margin(Margin::symmetric(size::PAD, 8))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 form = primary(ui, p, "+ Toggle", true)
@@ -351,8 +357,8 @@ fn parameters(
             });
         });
     let w = ui.available_width();
-    let (head, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
-    let mut x = head.left() + 12.0;
+    let (head, _) = ui.allocate_exact_size(vec2(w, size::ROW), Sense::hover());
+    let mut x = head.left() + f32::from(size::PAD);
     let titles = ["Name", "Type", "Now", "Default", "Saved", "Synced", ""];
     let cols = columns(w);
     for (t, c) in titles.iter().zip(cols) {
@@ -369,17 +375,19 @@ fn parameters(
     ui.painter()
         .hline(head.x_range(), head.bottom() - 0.5, line);
     if list.is_empty() && added.is_empty() {
-        Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {
-            ui.label(RichText::new("This avatar has no expression parameters.").color(p.mute));
-        });
+        Frame::new()
+            .inner_margin(Margin::same(size::PAD))
+            .show(ui, |ui| {
+                ui.label(RichText::new("This avatar has no expression parameters.").color(p.mute));
+            });
     }
     egui::ScrollArea::vertical().auto_shrink(false).show_rows(
         ui,
-        34.0,
+        size::ROW,
         list.len() + added.len(),
         |ui, range| {
             for i in range {
-                let (rect, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(vec2(w, size::ROW), Sense::hover());
                 ui.painter()
                     .hline(rect.x_range(), rect.bottom() - 0.5, line);
                 match added.get(i.wrapping_sub(list.len())) {
@@ -409,9 +417,9 @@ fn parameter(
     let mut new = old.clone();
     let mut removed = false;
     let cols = columns(rect.width());
-    let mut x = rect.left() + 12.0;
+    let mut x = rect.left() + f32::from(size::PAD);
     let mut cell = |ui: &mut Ui, c: usize, add: &mut dyn FnMut(&mut Ui)| {
-        let r = Rect::from_min_size(egui::pos2(x, rect.top()), vec2(cols[c] - 8.0, 34.0));
+        let r = Rect::from_min_size(egui::pos2(x, rect.top()), vec2(cols[c] - 8.0, size::ROW));
         x += cols[c];
         let mut ui = ui.new_child(
             UiBuilder::new()
@@ -457,7 +465,9 @@ fn parameter(
     });
     cell(ui, 6, &mut |ui| {
         let help = "Remove the parameter (its animator layers and menu controls stay)";
-        removed = ui.small_button("×").on_hover_text(help).clicked();
+        removed = super::widgets::flat(ui, p, "×")
+            .on_hover_text(help)
+            .clicked();
     });
     if removed || new != *old {
         let mut all = list.to_vec();
@@ -473,16 +483,16 @@ fn parameter(
 /// A row for a parameter the avatar's tools add: only its value can be tried.
 fn added_parameter(ui: &mut Ui, p: &Palette, rect: Rect, x: &ExpressionParameter, v: &mut f32) {
     let cols = columns(rect.width());
-    let mut left = rect.left() + 12.0;
+    let mut left = rect.left() + f32::from(size::PAD);
     let texts = [&x.name, TYPES[x.value_type.clamp(0, 2) as usize]];
     for (text, width) in texts.into_iter().zip(cols) {
         let at = egui::pos2(left, rect.center().y);
-        let font = FontId::proportional(12.5);
+        let font = FontId::proportional(12.0);
         ui.painter()
             .text(at, Align2::LEFT_CENTER, elide(text, 40), font, p.mute);
         left += width;
     }
-    let cell = Rect::from_min_size(egui::pos2(left, rect.top()), vec2(cols[2] - 8.0, 34.0));
+    let cell = Rect::from_min_size(egui::pos2(left, rect.top()), vec2(cols[2] - 8.0, size::ROW));
     let mut now = ui.new_child(
         UiBuilder::new()
             .id_salt(("added", &x.name))
@@ -521,7 +531,7 @@ fn memory(ui: &mut Ui, p: &Palette, list: &[ExpressionParameter]) {
     let bits: u32 = list.iter().map(param_bits).sum();
     let over = bits > MAX_PARAMETER_BITS;
     Frame::new()
-        .inner_margin(Margin::symmetric(12, 10))
+        .inner_margin(Margin::symmetric(size::PAD, 8))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.label(

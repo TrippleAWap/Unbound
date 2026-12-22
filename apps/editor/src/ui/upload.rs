@@ -69,7 +69,7 @@ impl Editor {
             ui.label(
                 RichText::new("Upload to VRChat")
                     .family(semibold())
-                    .size(14.0)
+                    .size(13.0)
                     .color(p.fg),
             );
             ui.add_space(8.0);
@@ -117,24 +117,19 @@ impl Editor {
             }
             let building = self.bundle.is_some() || self.upload.is_some();
             ui.add_space(8.0);
-            ui.with_layout(Layout::top_down(Align::Center), |ui| {
-                ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
                 if primary(ui, &p, "Upload…", !building).clicked() {
                     self.upload_form = self.project.as_deref().map(Form::new);
                     if !matches!(self.account, Account::SignedIn(_)) {
                         self.account.start(ui.ctx());
                     }
                 }
-                ui.add_space(6.0);
                 ui.add_enabled_ui(!building, |ui| {
-                    ui.set_width(ui.available_width());
                     if button(ui, &p, "Save .vrca only").clicked() {
                         self.cmds.push(WindowCmd::SaveBundle);
                     }
                 });
-                ui.add_space(6.0);
                 ui.add_enabled_ui(self.export.is_none(), |ui| {
-                    ui.set_width(ui.available_width());
                     if button(ui, &p, "Export .unitypackage").clicked() {
                         self.cmds.push(WindowCmd::ExportPackage);
                     }
@@ -170,11 +165,11 @@ impl Editor {
         let (mut send, mut close, mut again) = (false, false, false);
         let modal = egui::Modal::new(egui::Id::unique("upload")).show(ctx, |ui| {
             ui.set_width(440.0);
-            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.spacing_mut().item_spacing.y = 6.0;
             ui.label(
                 RichText::new("Upload to VRChat")
                     .family(semibold())
-                    .size(15.0)
+                    .size(13.0)
                     .color(p.fg),
             );
             let ready = match &self.account {

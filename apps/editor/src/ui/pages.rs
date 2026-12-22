@@ -9,15 +9,19 @@ use avatar::perf;
 use super::widgets::{button, primary, switch, thousands};
 use super::{Editor, Folder, LogLevel, Page, WindowCmd};
 use crate::icons;
-use crate::theme::{Palette, semibold};
+use crate::theme::{Palette, semibold, size};
 
 impl Editor {
     pub(super) fn home(&mut self, ui: &mut egui::Ui) {
         let p = self.pal;
         egui::Panel::right("start")
-            .exact_size(300.0)
+            .exact_size(260.0)
             .resizable(false)
-            .frame(Frame::new().fill(p.bg2).inner_margin(Margin::same(16)))
+            .frame(
+                Frame::new()
+                    .fill(p.bg2)
+                    .inner_margin(Margin::same(size::PAD)),
+            )
             .show_separator_line(false)
             .show(ui, |ui| {
                 let full = ui.max_rect().expand(16.0);
@@ -36,7 +40,7 @@ impl Editor {
                 {
                     self.cmds.push(WindowCmd::OpenDialog);
                 }
-                let model = "Made into an avatar with a face, eyes and swaying hair";
+                let model = "Set up with a face, eyes and hair physics";
                 if card(ui, &p, "VRM, FBX, glTF or PMX", model, true).clicked() {
                     self.cmds.push(WindowCmd::OpenDialog);
                 }
@@ -46,14 +50,14 @@ impl Editor {
             .frame(
                 Frame::new()
                     .fill(p.bg1)
-                    .inner_margin(Margin::symmetric(24, 20)),
+                    .inner_margin(Margin::symmetric(20, 16)),
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("Avatars")
                             .family(semibold())
-                            .size(20.0)
+                            .size(16.0)
                             .color(p.fg),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -65,7 +69,7 @@ impl Editor {
                 ui.add_space(16.0);
                 // Drop zone.
                 let (rect, resp) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::click());
+                    ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
                 let hovered_file = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
                 let fill = if hovered_file {
                     p.sel
@@ -74,7 +78,7 @@ impl Editor {
                 } else {
                     p.bg2
                 };
-                ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+                ui.painter().rect_filled(rect, CornerRadius::same(size::ROUNDING), fill);
                 dashed_rect(ui, rect, if hovered_file { p.accent } else { p.line2 });
                 icons::BUILD.paint(
                     ui.painter(),
@@ -88,7 +92,7 @@ impl Editor {
                     rect.left_center() + vec2(60.0, -9.0),
                     Align2::LEFT_CENTER,
                     "Drop an avatar to open it",
-                    FontId::new(13.0, semibold()),
+                    FontId::new(12.0, semibold()),
                     p.fg,
                 );
                 ui.painter().text(
@@ -127,7 +131,7 @@ impl Editor {
                         for (i, path) in self.settings.recent.iter().enumerate() {
                             let exists = path.exists();
                             let (rect, resp) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 52.0),
+                                vec2(ui.available_width(), 42.0),
                                 Sense::click(),
                             );
                             let fill = if resp.hovered() && exists {
@@ -137,7 +141,7 @@ impl Editor {
                             };
                             ui.painter().rect(
                                 rect,
-                                CornerRadius::same(8),
+                                CornerRadius::same(size::ROUNDING),
                                 fill,
                                 Stroke::new(1.0, p.line),
                                 egui::StrokeKind::Inside,
@@ -154,7 +158,7 @@ impl Editor {
                                 rect.left_center() + vec2(14.0, -9.0),
                                 Align2::LEFT_CENTER,
                                 name,
-                                FontId::new(13.0, semibold()),
+                                FontId::new(12.0, semibold()),
                                 p.fg,
                             );
                             ui.painter().text(
@@ -226,10 +230,12 @@ impl Editor {
                 }
 
                 if layers.is_empty() {
-                    Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {
-                        let text = "This avatar has no VRC Avatar Descriptor layers.";
-                        ui.label(RichText::new(text).color(p.mute));
-                    });
+                    Frame::new()
+                        .inner_margin(Margin::same(size::PAD))
+                        .show(ui, |ui| {
+                            let text = "This avatar has no VRC Avatar Descriptor layers.";
+                            ui.label(RichText::new(text).color(p.mute));
+                        });
                 }
             });
     }
@@ -287,50 +293,53 @@ impl Editor {
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
-                Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 8.0;
-                    ui.label(
-                        RichText::new(format!("ISSUES · {}", issues.len()))
-                            .size(11.0)
-                            .family(semibold())
-                            .color(p.mute),
-                    );
-                    for (level, msg) in &issues {
-                        ui.horizontal_top(|ui| {
-                            let (r, _) =
-                                ui.allocate_exact_size(egui::Vec2::splat(14.0), Sense::hover());
-                            if *level == LogLevel::Error {
-                                icons::ERROR.paint(ui.painter(), r, p.bad);
-                            } else {
-                                icons::WARN.paint(ui.painter(), r, p.warn);
-                            }
-                            ui.add(
-                                egui::Label::new(RichText::new(msg).size(12.0).color(p.fg)).wrap(),
-                            );
-                        });
-                    }
-                    if issues.is_empty() {
-                        ui.label(RichText::new("None").size(12.0).color(p.mute));
-                    }
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new("PASSED")
-                            .size(11.0)
-                            .family(semibold())
-                            .color(p.mute),
-                    );
-                    for (name, fact) in passed {
-                        ui.horizontal(|ui| {
-                            let (r, _) =
-                                ui.allocate_exact_size(egui::Vec2::splat(14.0), Sense::hover());
-                            icons::CHECK.paint(ui.painter(), r, p.mute);
-                            ui.label(RichText::new(name).size(12.0).color(p.fg2));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(RichText::new(fact).size(12.0).color(p.mute));
+                Frame::new()
+                    .inner_margin(Margin::same(size::PAD))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        ui.label(
+                            RichText::new(format!("ISSUES · {}", issues.len()))
+                                .size(11.0)
+                                .family(semibold())
+                                .color(p.mute),
+                        );
+                        for (level, msg) in &issues {
+                            ui.horizontal_top(|ui| {
+                                let (r, _) =
+                                    ui.allocate_exact_size(egui::Vec2::splat(14.0), Sense::hover());
+                                if *level == LogLevel::Error {
+                                    icons::ERROR.paint(ui.painter(), r, p.bad);
+                                } else {
+                                    icons::WARN.paint(ui.painter(), r, p.warn);
+                                }
+                                ui.add(
+                                    egui::Label::new(RichText::new(msg).size(12.0).color(p.fg))
+                                        .wrap(),
+                                );
                             });
-                        });
-                    }
-                });
+                        }
+                        if issues.is_empty() {
+                            ui.label(RichText::new("None").size(12.0).color(p.mute));
+                        }
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new("PASSED")
+                                .size(11.0)
+                                .family(semibold())
+                                .color(p.mute),
+                        );
+                        for (name, fact) in passed {
+                            ui.horizontal(|ui| {
+                                let (r, _) =
+                                    ui.allocate_exact_size(egui::Vec2::splat(14.0), Sense::hover());
+                                icons::CHECK.paint(ui.painter(), r, p.mute);
+                                ui.label(RichText::new(name).size(12.0).color(p.fg2));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(RichText::new(fact).size(12.0).color(p.mute));
+                                });
+                            });
+                        }
+                    });
             });
     }
 
@@ -350,7 +359,7 @@ impl Editor {
                 ui.label(
                     RichText::new("Performance")
                         .family(semibold())
-                        .size(14.0)
+                        .size(13.0)
                         .color(p.fg),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -368,7 +377,7 @@ impl Editor {
             Frame::new()
                 .fill(p.bg3)
                 .stroke(Stroke::new(1.0, p.line))
-                .corner_radius(CornerRadius::same(8))
+                .corner_radius(CornerRadius::same(size::ROUNDING))
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let w = ui.available_width();
@@ -403,11 +412,11 @@ impl Editor {
         let cache = self.settings.cache_dir();
         let mut light = self.settings.light;
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(p.bg1).inner_margin(Margin::symmetric(24, 20)))
+            .frame(Frame::new().fill(p.bg1).inner_margin(Margin::symmetric(20, 16)))
             .show(ui, |ui| {
                 ui.set_max_width(720.0);
-                ui.spacing_mut().item_spacing.y = 10.0;
-                ui.label(RichText::new("Settings").family(semibold()).size(20.0).color(p.fg));
+                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.label(RichText::new("Settings").family(semibold()).size(16.0).color(p.fg));
                 ui.add_space(6.0);
                 {
                     use crate::account::Account;
@@ -497,7 +506,7 @@ impl Editor {
 
 fn card(ui: &mut egui::Ui, p: &Palette, title: &str, sub: &str, enabled: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(
-        vec2(ui.available_width(), 52.0),
+        vec2(ui.available_width(), 42.0),
         if enabled {
             Sense::click()
         } else {
@@ -511,21 +520,21 @@ fn card(ui: &mut egui::Ui, p: &Palette, title: &str, sub: &str, enabled: bool) -
     };
     ui.painter().rect(
         rect,
-        CornerRadius::same(8),
+        CornerRadius::same(size::ROUNDING),
         fill,
         Stroke::new(1.0, p.line),
         egui::StrokeKind::Inside,
     );
     let fg = if enabled { p.fg } else { p.mute };
     ui.painter().text(
-        rect.left_center() + vec2(12.0, -9.0),
+        rect.left_center() + vec2(10.0, -8.0),
         Align2::LEFT_CENTER,
         title,
-        FontId::new(13.0, semibold()),
+        FontId::new(12.0, semibold()),
         fg,
     );
     ui.painter().text(
-        rect.left_center() + vec2(12.0, 10.0),
+        rect.left_center() + vec2(10.0, 8.0),
         Align2::LEFT_CENTER,
         sub,
         FontId::proportional(12.0),
@@ -538,7 +547,7 @@ fn card(ui: &mut egui::Ui, p: &Palette, title: &str, sub: &str, enabled: bool) -
 pub(super) fn padded(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     let area = egui::ScrollArea::vertical().auto_shrink(false);
     area.show(ui, |ui| {
-        let frame = Frame::new().inner_margin(Margin::same(16));
+        let frame = Frame::new().inner_margin(Margin::same(size::PAD));
         frame.show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.set_width(ui.available_width());
@@ -549,14 +558,13 @@ pub(super) fn padded(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 
 fn table_row(ui: &mut egui::Ui, p: &Palette, cols: &[f32], cells: &[&str], header: bool) {
     let w: f32 = cols.iter().sum();
-    let (rect, _) =
-        ui.allocate_exact_size(vec2(w, if header { 32.0 } else { 34.0 }), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(w, size::ROW), Sense::hover());
     ui.painter().hline(
         rect.x_range(),
         rect.bottom() - 0.5,
         Stroke::new(1.0, p.line),
     );
-    let mut x = rect.left() + 12.0;
+    let mut x = rect.left() + f32::from(size::PAD);
     for (i, (c, cw)) in cells.iter().zip(cols).enumerate() {
         let (font, color) = if header {
             (FontId::new(12.0, semibold()), p.mute)
@@ -586,8 +594,8 @@ fn setting(
     Frame::new()
         .fill(p.bg2)
         .stroke(Stroke::new(1.0, p.line))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(14))
+        .corner_radius(CornerRadius::same(size::ROUNDING))
+        .inner_margin(Margin::same(size::PAD))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 6.0;

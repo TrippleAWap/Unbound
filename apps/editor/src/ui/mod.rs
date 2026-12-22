@@ -32,7 +32,7 @@ use crate::icons::{self, Icon};
 use crate::painter::Painter;
 use crate::project::{self, Loaded, Msg};
 use crate::settings::Settings;
-use crate::theme::{self, Palette, semibold};
+use crate::theme::{self, Palette, semibold, size};
 use crate::viewport::Viewport;
 use edits::{Edits, Leave};
 use widgets::status_segment;
@@ -592,9 +592,9 @@ impl Editor {
     fn title_bar(&mut self, ui: &mut egui::Ui, maximized: bool) {
         let p = self.pal;
         egui::Panel::top("title")
-            .exact_size(40.0)
+            .exact_size(size::TITLE_BAR)
             .frame(Frame::new().fill(p.bg3).inner_margin(Margin {
-                left: 12,
+                left: 6,
                 right: 0,
                 top: 0,
                 bottom: 0,
@@ -620,11 +620,11 @@ impl Editor {
                     Stroke::new(1.0, p.line),
                 );
                 ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     if self.page_button(ui, &icons::HOME, Page::Home, "Home") {
                         self.page = Page::Home;
                     }
-                    let (r, _) = ui.allocate_exact_size(vec2(24.0, 14.0), Sense::hover());
+                    let (r, _) = ui.allocate_exact_size(vec2(20.0, 12.0), Sense::hover());
                     icons::MARK.paint(ui.painter(), r.expand2(vec2(0.0, 5.0)), p.fg);
                     let title = self.project.as_ref().map_or("Unbound".to_string(), |pr| {
                         let mark = if pr.session.dirty() { " •" } else { "" };
@@ -633,7 +633,7 @@ impl Editor {
                     ui.label(
                         RichText::new(title)
                             .family(semibold())
-                            .size(13.0)
+                            .size(12.0)
                             .color(p.fg),
                     );
                     let mut switch_to = None;
@@ -680,14 +680,14 @@ impl Editor {
                     }
                     ui.add_space(8.0);
                     ui.scope(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.spacing_mut().item_spacing.x = 2.0;
                         self.workspace_tabs(ui);
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         self.caption_buttons(ui, maximized);
-                        ui.add_space(10.0);
-                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.add_space(6.0);
+                        ui.spacing_mut().item_spacing.x = 4.0;
                         if self.page_button(ui, &icons::SETTINGS, Page::Settings, "Settings") {
                             self.page = Page::Settings;
                         }
@@ -708,20 +708,20 @@ impl Editor {
     /// An icon in the title bar that opens a page.
     fn page_button(&self, ui: &mut egui::Ui, icon: &Icon, page: Page, tip: &str) -> bool {
         let p = &self.pal;
-        let (r, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+        let (r, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
         let on = self.page == page;
         if on || resp.hovered() {
             let fill = if on { p.sel } else { p.bg4 };
-            ui.painter().rect_filled(r, CornerRadius::same(6), fill);
+            ui.painter()
+                .rect_filled(r, CornerRadius::same(size::ROUNDING), fill);
         }
         let color = if on { p.white } else { p.mute };
-        icon.paint(ui.painter(), r.shrink(6.0), color);
+        icon.paint(ui.painter(), r.shrink(4.0), color);
         resp.on_hover_text(tip).clicked()
     }
 
     fn caption_buttons(&mut self, ui: &mut egui::Ui, maximized: bool) {
         let p = self.pal;
-        let h = ui.available_height().max(40.0);
         let buttons: [(&Icon, WindowCmd, bool); 3] = [
             (&icons::CLOSE, WindowCmd::Close, true),
             (
@@ -736,7 +736,7 @@ impl Editor {
             (&icons::MINIMIZE, WindowCmd::Minimize, false),
         ];
         for (icon, cmd, close) in buttons {
-            let (rect, resp) = ui.allocate_exact_size(vec2(46.0, h), Sense::click());
+            let (rect, resp) = ui.allocate_exact_size(vec2(42.0, size::TITLE_BAR), Sense::click());
             let hot = resp.hovered();
             if hot {
                 let fill = if close {
@@ -744,7 +744,10 @@ impl Editor {
                 } else {
                     p.bg4
                 };
-                ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
+                // The bar's bottom line stays whole.
+                let above_line = rect.with_max_y(rect.bottom() - 1.0);
+                ui.painter()
+                    .rect_filled(above_line, CornerRadius::ZERO, fill);
             }
             let color = if hot && close {
                 egui::Color32::WHITE
@@ -766,7 +769,7 @@ impl Editor {
         let p = self.pal;
         let mut reveal = None;
         egui::Panel::bottom("status")
-            .exact_size(28.0)
+            .exact_size(size::STATUS_BAR)
             .frame(Frame::new().fill(p.bg3))
             .show_separator_line(false)
             .show(ui, |ui| {
@@ -776,8 +779,8 @@ impl Editor {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     if let Some(l) = &self.loading {
-                        ui.add_space(12.0);
-                        ui.add(egui::Spinner::new().size(12.0).color(p.mute));
+                        ui.add_space(10.0);
+                        ui.add(egui::Spinner::new().size(10.0).color(p.mute));
                         ui.add_space(8.0);
                         ui.label(
                             RichText::new(format!(
@@ -785,14 +788,14 @@ impl Editor {
                                 l.status,
                                 l.started.elapsed().as_secs_f32()
                             ))
-                            .size(12.0)
+                            .size(11.0)
                             .color(p.mute),
                         );
                         return;
                     }
                     let Some(pr) = &self.project else {
-                        ui.add_space(12.0);
-                        ui.label(RichText::new("No avatar open").size(12.0).color(p.mute));
+                        ui.add_space(10.0);
+                        ui.label(RichText::new("No avatar open").size(11.0).color(p.mute));
                         return;
                     };
                     let rank = perf::overall(&pr.stats);
@@ -859,8 +862,8 @@ impl Editor {
                         );
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(12.0);
-                        ui.label(RichText::new(&self.gpu.adapter).size(12.0).color(p.mute));
+                        ui.add_space(10.0);
+                        ui.label(RichText::new(&self.gpu.adapter).size(11.0).color(p.mute));
                         if let Some(pb) = &self.prebuild {
                             ui.add_space(16.0);
                             ui.label(
@@ -869,7 +872,7 @@ impl Editor {
                                     pb.current + 1,
                                     pb.total
                                 ))
-                                .size(12.0)
+                                .size(11.0)
                                 .color(p.mute),
                             )
                             .on_hover_text(

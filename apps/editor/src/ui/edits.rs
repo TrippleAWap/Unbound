@@ -276,7 +276,7 @@ impl Editor {
         };
         let save = tip("Keep the edits beside the package", None, "Ctrl+S");
         let mut clicked = |label: &str, on: bool, help: String| {
-            ui.add_enabled_ui(on, |ui| widgets::button(ui, &p, label))
+            ui.add_enabled_ui(on, |ui| widgets::flat(ui, &p, label))
                 .inner
                 .on_hover_text(help)
                 .clicked()
@@ -302,11 +302,11 @@ impl Editor {
         let (mut save, mut discard, mut cancel) = (false, false, false);
         let modal = egui::Modal::new(egui::Id::unique("unsaved")).show(ctx, |ui| {
             ui.set_width(360.0);
-            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.spacing_mut().item_spacing.y = 6.0;
             ui.label(
                 RichText::new("Save your edits?")
                     .family(semibold())
-                    .size(15.0)
+                    .size(13.0)
                     .color(p.fg),
             );
             ui.label(

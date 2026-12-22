@@ -70,6 +70,23 @@ pub const LIGHT: Palette = Palette {
     viewport: hex(0xe3e6eb),
 };
 
+/// Heights and margins, in points.
+pub mod size {
+    pub const TITLE_BAR: f32 = 34.0;
+    pub const STATUS_BAR: f32 = 22.0;
+    /// The tabs above a panel.
+    pub const TABS: f32 = 26.0;
+    /// Buttons, fields and the like.
+    pub const CONTROL: f32 = 20.0;
+    /// A table row with controls in it, or a header.
+    pub const ROW: f32 = 26.0;
+    /// A line of a list or tree.
+    pub const LINE: f32 = 20.0;
+    pub const ROUNDING: u8 = 4;
+    /// Around a panel's content.
+    pub const PAD: i8 = 10;
+}
+
 /// Semibold UI text (Segoe UI Semibold when installed).
 pub fn semibold() -> FontFamily {
     FontFamily::Name("semibold".into())
@@ -125,15 +142,19 @@ pub fn apply(ctx: &egui::Context, p: &Palette, dark: bool) {
     ctx.all_styles_mut(|s| {
         s.text_styles = [
             (TextStyle::Small, FontId::proportional(11.0)),
-            (TextStyle::Body, FontId::proportional(13.0)),
+            (TextStyle::Body, FontId::proportional(12.0)),
             (TextStyle::Button, FontId::proportional(12.0)),
-            (TextStyle::Heading, FontId::new(20.0, semibold())),
+            (TextStyle::Heading, FontId::new(16.0, semibold())),
             (TextStyle::Monospace, FontId::monospace(11.0)),
         ]
         .into();
-        s.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        s.spacing.button_padding = egui::vec2(12.0, 5.0);
-        s.spacing.interact_size.y = 26.0;
+        s.spacing.item_spacing = egui::vec2(6.0, 4.0);
+        s.spacing.button_padding = egui::vec2(8.0, 2.0);
+        s.spacing.interact_size = egui::vec2(32.0, size::CONTROL);
+        s.spacing.icon_width = 12.0;
+        s.spacing.icon_width_inner = 6.0;
+        s.spacing.slider_rail_height = 4.0;
+        s.spacing.menu_margin = egui::Margin::same(4);
         s.spacing.scroll.floating = true;
 
         let v = &mut s.visuals;
@@ -153,9 +174,9 @@ pub fn apply(ctx: &egui::Context, p: &Palette, dark: bool) {
         v.hyperlink_color = p.accent;
         v.warn_fg_color = p.warn;
         v.error_fg_color = p.bad;
-        v.window_corner_radius = CornerRadius::same(8);
-        v.menu_corner_radius = CornerRadius::same(6);
-        let r = CornerRadius::same(6);
+        v.window_corner_radius = CornerRadius::same(6);
+        v.menu_corner_radius = CornerRadius::same(size::ROUNDING);
+        let r = CornerRadius::same(size::ROUNDING);
         let w = &mut v.widgets;
         w.noninteractive.bg_fill = p.bg2;
         w.noninteractive.weak_bg_fill = p.bg2;
@@ -163,10 +184,10 @@ pub fn apply(ctx: &egui::Context, p: &Palette, dark: bool) {
         w.noninteractive.fg_stroke = Stroke::new(1.0, p.fg2);
         w.noninteractive.corner_radius = r;
         for (st, bg, stroke) in [
-            (&mut w.inactive, p.bg4, p.line2),
+            (&mut w.inactive, p.bg4, p.line),
             (&mut w.hovered, p.sel, p.line2),
             (&mut w.active, p.sel, p.accent),
-            (&mut w.open, p.bg4, p.line2),
+            (&mut w.open, p.bg4, p.line),
         ] {
             st.bg_fill = bg;
             st.weak_bg_fill = bg;

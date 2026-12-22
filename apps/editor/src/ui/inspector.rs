@@ -16,7 +16,7 @@ use super::{Editor, Edits, dock};
 use crate::dock::Pin;
 use crate::icons;
 use crate::project::Loaded;
-use crate::theme::{Palette, semibold};
+use crate::theme::{Palette, semibold, size};
 
 /// Width of the row labels.
 const LABEL: f32 = 104.0;
@@ -63,7 +63,7 @@ impl Picker {
         ui.push_id(id, |ui| {
             let w = ui.available_width();
             let b = egui::Button::new(RichText::new(elide(text, (w / 7.0) as usize)).size(12.0))
-                .min_size(vec2(w, 22.0));
+                .min_size(vec2(w, size::CONTROL));
             let config =
                 MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
             let (r, _) = MenuButton::from_button(b).config(config).ui(ui, |ui| {
@@ -177,12 +177,14 @@ impl Editor {
             return;
         };
         let Some(n) = scene.selected else {
-            Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {
-                ui.label(
-                    RichText::new("Select an object in the hierarchy or click it in the view.")
-                        .color(p.mute),
-                );
-            });
+            Frame::new()
+                .inner_margin(Margin::same(size::PAD))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new("Select an object in the hierarchy or click it in the view.")
+                            .color(p.mute),
+                    );
+                });
             return;
         };
         st.refresh(&pr.session, n);
@@ -296,7 +298,7 @@ fn object_section(
             ui.label(
                 RichText::new(elide(&node.name, 26))
                     .family(semibold())
-                    .size(14.0)
+                    .size(13.0)
                     .color(p.fg),
             )
             .on_hover_text(&node.name);
@@ -308,9 +310,12 @@ fn object_section(
         };
         let count = s.components().iter().filter(|c| c.node == n).count();
         ui.label(
-            RichText::new(format!("{count} components{hidden}"))
-                .size(12.0)
-                .color(p.mute),
+            RichText::new(format!(
+                "{count} component{}{hidden}",
+                if count == 1 { "" } else { "s" }
+            ))
+            .size(12.0)
+            .color(p.mute),
         );
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
@@ -414,7 +419,7 @@ fn drags(ui: &mut Ui, p: &Palette, label: &str, v: &mut [f32; 3], speed: f64) ->
         for x in v {
             changed |= ui
                 .add_sized(
-                    vec2(w, 22.0),
+                    vec2(w, size::CONTROL),
                     DragValue::new(x)
                         .speed(speed)
                         .max_decimals(3)
@@ -715,7 +720,7 @@ fn property(
                     .speed(0.01)
                     .max_decimals(3)
                     .update_while_editing(false);
-                changed |= ui.add_sized(vec2(w, 22.0), d).changed();
+                changed |= ui.add_sized(vec2(w, size::CONTROL), d).changed();
             }
             if changed {
                 set(PropertyValue::Vector(v));
@@ -1092,7 +1097,7 @@ fn numbers(ui: &mut Ui, v: &mut [f32], speed: f64) -> bool {
             .speed(speed)
             .max_decimals(3)
             .update_while_editing(false);
-        changed |= ui.add_sized(vec2(w, 22.0), d).changed();
+        changed |= ui.add_sized(vec2(w, size::CONTROL), d).changed();
     }
     changed
 }
@@ -1154,7 +1159,7 @@ fn search(ui: &mut Ui, text: &mut String) {
         egui::TextEdit::singleline(text)
             .hint_text("Search…")
             .desired_width(f32::INFINITY)
-            .margin(Margin::symmetric(8, 4)),
+            .margin(Margin::symmetric(6, 3)),
     );
 }
 
@@ -1168,7 +1173,7 @@ pub(super) fn row<R>(
 ) -> R {
     ui.horizontal(|ui| {
         let w = LABEL.min(ui.available_width() * 0.45);
-        let (r, resp) = ui.allocate_exact_size(vec2(w, 22.0), Sense::hover());
+        let (r, resp) = ui.allocate_exact_size(vec2(w, size::CONTROL), Sense::hover());
         if !hover.is_empty() {
             resp.on_hover_text(hover);
         }
@@ -1187,11 +1192,13 @@ pub(super) fn row<R>(
 }
 
 fn section(ui: &mut Ui, p: &Palette, add: impl FnOnce(&mut Ui)) {
-    let r = Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 4.0;
-        add(ui);
-    });
+    let r = Frame::new()
+        .inner_margin(Margin::same(size::PAD))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            add(ui);
+        });
     let rect = r.response.rect;
     ui.painter().hline(
         rect.x_range(),
@@ -1200,7 +1207,7 @@ fn section(ui: &mut Ui, p: &Palette, add: impl FnOnce(&mut Ui)) {
     );
 }
 
-/// A component header (34 px); returns whether it is expanded. With a `pin` it can be dragged
+/// A component header ([`size::ROW`]); returns whether it is expanded. With a `pin` it can be dragged
 /// out to a panel.
 fn component(
     ui: &mut Ui,
@@ -1215,7 +1222,7 @@ fn component(
     } else {
         Sense::click()
     };
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), sense);
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), size::ROW), sense);
     if let Some(pin) = &pin {
         if resp.drag_started_by(egui::PointerButton::Primary) {
             dock::offer(ui, pin, true);
@@ -1235,7 +1242,7 @@ fn component(
         Stroke::new(1.0, p.line),
     );
     let chev = Rect::from_center_size(
-        egui::pos2(rect.left() + 17.0, rect.center().y),
+        egui::pos2(rect.left() + 14.0, rect.center().y),
         egui::Vec2::splat(10.0),
     );
     (if open {
@@ -1245,14 +1252,14 @@ fn component(
     })
     .paint(ui.painter(), chev, p.mute);
     ui.painter().text(
-        egui::pos2(rect.left() + 30.0, rect.center().y),
+        egui::pos2(rect.left() + 25.0, rect.center().y),
         Align2::LEFT_CENTER,
         elide(title, 34),
-        FontId::new(13.0, semibold()),
+        FontId::new(12.0, semibold()),
         p.fg,
     );
     ui.painter().text(
-        rect.right_center() - vec2(12.0, 0.0),
+        rect.right_center() - vec2(f32::from(size::PAD), 0.0),
         Align2::RIGHT_CENTER,
         right,
         FontId::proportional(12.0),
@@ -1271,15 +1278,15 @@ fn component(
 fn body(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     Frame::new()
         .inner_margin(Margin {
-            left: 12,
-            right: 12,
-            top: 10,
-            bottom: 12,
+            left: size::PAD,
+            right: size::PAD,
+            top: 7,
+            bottom: 9,
         })
         .show(ui, |ui| {
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
                 ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.spacing_mut().item_spacing.y = 5.0;
                 add(ui);
             });
         });

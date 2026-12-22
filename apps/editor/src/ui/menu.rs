@@ -18,7 +18,7 @@ use super::inspector::{Picker, asset_name};
 use super::menu_icons::{Icon, MenuIcons};
 use super::toggles::picked_asset;
 use super::widgets::{button, elide};
-use crate::theme::{Palette, semibold};
+use crate::theme::{Palette, semibold, size};
 
 /// Menu UI state: the open menu, the selected control and decoded icons.
 #[derive(Default)]
@@ -400,7 +400,7 @@ pub fn preview(
 
     // Header row: hint on the left, add button and count on the right.
     let n = tree.menus[st.at].controls.len();
-    ui.scope_builder(egui::UiBuilder::new().max_rect(full.shrink(12.0)), |ui| {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(full.shrink(8.0)), |ui| {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("Click a control to try it on the avatar")
@@ -435,8 +435,8 @@ pub fn preview(
         });
     });
 
-    const HEADER: f32 = 48.0;
-    const BREADCRUMB: f32 = 40.0;
+    const HEADER: f32 = 36.0;
+    const BREADCRUMB: f32 = 32.0;
     let height = full.height() - HEADER - BREADCRUMB;
     let size = (full.width() - 24.0).min(height).clamp(240.0, 540.0);
     let c = full.center() + vec2(0.0, (HEADER - BREADCRUMB) / 2.0);
@@ -591,7 +591,7 @@ pub fn preview(
     }
 
     // Breadcrumb under the menu.
-    let crumb_y = c.y + r_out + 24.0;
+    let crumb_y = c.y + r_out + 17.0;
     let mut parts: Vec<(String, usize)> = path
         .iter()
         .map(|&m| (tree.menus[m].name.clone(), m))
@@ -781,10 +781,10 @@ fn axis_puppet(dial: &mut Dial, ctl: &MenuControl, params: &mut Params, held: Op
 
 fn section(ui: &mut Ui, p: &Palette, title: &str, add: impl FnOnce(&mut Ui)) {
     Frame::new()
-        .inner_margin(Margin::symmetric(12, 10))
+        .inner_margin(Margin::symmetric(size::PAD, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.spacing_mut().item_spacing.y = 4.0;
             ui.label(
                 RichText::new(title.to_uppercase())
                     .size(11.0)
@@ -804,7 +804,7 @@ fn section(ui: &mut Ui, p: &Palette, title: &str, add: impl FnOnce(&mut Ui)) {
 /// A label on the left, a widget filling the rest of the row.
 fn row<R>(ui: &mut Ui, p: &Palette, key: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.horizontal(|ui| {
-        let (r, _) = ui.allocate_exact_size(vec2(84.0, 22.0), Sense::hover());
+        let (r, _) = ui.allocate_exact_size(vec2(84.0, size::CONTROL), Sense::hover());
         ui.painter().text(
             r.left_center(),
             Align2::LEFT_CENTER,

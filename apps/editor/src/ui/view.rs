@@ -16,7 +16,7 @@ use super::widgets::{text_width, thousands};
 use crate::gizmo::{Change, Tool};
 use crate::painter::Painter;
 use crate::project::Loaded;
-use crate::theme::Palette;
+use crate::theme::{Palette, size};
 use crate::viewport::Orbit;
 
 type V3 = [f32; 3];
@@ -158,10 +158,10 @@ impl Editor {
             "The selection, or everything · F",
         ));
         let font = FontId::proportional(12.0);
-        let (mut x, y) = (rect.left() + 12.0, rect.top() + 12.0);
+        let (mut x, y) = (rect.left() + 8.0, rect.top() + 8.0);
         for (i, (chip, label, on, help)) in chips.into_iter().enumerate() {
-            let w = text_width(ui, label, &font) + 16.0;
-            let r = Rect::from_min_size(pos2(x, y), vec2(w, 24.0));
+            let w = text_width(ui, label, &font) + 14.0;
+            let r = Rect::from_min_size(pos2(x, y), vec2(w, size::CONTROL));
             let id = egui::Id::unique(("viewport chip", i));
             let mut resp = ui.interact(r, id, Sense::click());
             let fill = match (on, resp.hovered()) {
@@ -196,7 +196,7 @@ impl Editor {
                     Chip::Frame => self.viewport.frame_all(&pr.scene),
                 }
             }
-            x += w + 6.0;
+            x += w + 4.0;
         }
         let facts = match pr.live.status() {
             Some(s) => s.to_string(),
@@ -208,7 +208,7 @@ impl Editor {
         };
         let mono = FontId::monospace(11.0);
         let w = text_width(ui, &facts, &mono) + 16.0;
-        let r = Rect::from_min_size(pos2(rect.right() - 12.0 - w, y), vec2(w, 24.0));
+        let r = Rect::from_min_size(pos2(rect.right() - 8.0 - w, y), vec2(w, size::CONTROL));
         if r.left() > x {
             chip_box(ui, &p, r, p.bg1.gamma_multiply(0.85));
             ui.painter()
@@ -217,7 +217,7 @@ impl Editor {
         let help = "Click to select · Drag to orbit · Shift or middle drag to pan · Scroll to zoom · Double-click to frame";
         let font = FontId::proportional(11.0);
         if text_width(ui, help, &font) + 24.0 < rect.width() {
-            let at = rect.left_bottom() + vec2(12.0, -10.0);
+            let at = rect.left_bottom() + vec2(8.0, -7.0);
             ui.painter()
                 .text(at, Align2::LEFT_BOTTOM, help, font, p.mute);
         }
