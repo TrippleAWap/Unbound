@@ -570,6 +570,20 @@ pub struct Imported2D {
     pub levels: Vec<Vec<u8>>,
 }
 
+/// Rows in the opposite order: Unity stores 2D textures bottom to top (v = 0 is an image file's
+/// last row).
+pub(crate) fn rows_flipped(img: Image) -> Image {
+    let row = img.width as usize * 4;
+    let rgba = img
+        .rgba
+        .chunks_exact(row)
+        .rev()
+        .flatten()
+        .copied()
+        .collect();
+    Image { rgba, ..img }
+}
+
 /// Decodes a texture file ([`decode`]) and applies the importer's texel steps (rows flipped to Unity's bottom-to-top
 /// order, [`apply_import`], [`mip_chain`]): one mip chain per layer (six cubemap faces +X, −X,
 /// +Y, −Y, +Z, −Z, or one 2D layer).
@@ -578,16 +592,7 @@ pub fn import_layers(file: &[u8], settings: &ImportSettings) -> Result<Vec<Vec<I
     let faces = if settings.cubemap {
         cube_faces(&img)?
     } else {
-        // Unity stores 2D texture rows bottom to top (v = 0 is the image's last PNG row).
-        let row = img.width as usize * 4;
-        let rgba = img
-            .rgba
-            .chunks_exact(row)
-            .rev()
-            .flatten()
-            .copied()
-            .collect();
-        vec![Image { rgba, ..img }]
+        vec![rows_flipped(img)]
     };
     Ok(faces
         .into_iter()

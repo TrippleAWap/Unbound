@@ -212,8 +212,8 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   built-in meshes and materials, and shader passes with geometry and tessellation stages are
   packed. Unity 6000.0.67f1 (VRChat's player version) loads Manuka's bundle with every clip's
   sound and no unsupported shader. Uploads use LZMA. Fixed-function passes
-  (written out as programs) and HDR/EXR textures are packed too. Not packed: the Sprite objects
-  that particle systems in Sprites mode use.
+  (written out as programs) and HDR/EXR textures are packed too. The sprites that particle
+  systems in Sprites mode use are packed from the texture's sprite settings.
 - Clips (2026-12-16): `import::clip_build` compiles AnimationClips to the player form
   (streamed/dense/constant data, bindings, humanoid delta pose and start/stop roots) and
   matches Unity's bundles bit for bit on the `clip-weighted` and `clip-bindings` fixtures,

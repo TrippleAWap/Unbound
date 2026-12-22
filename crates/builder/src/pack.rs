@@ -51,6 +51,7 @@ pub const PASSTHROUGH: &[i32] = &[
     84,         // RenderTexture
     86,         // CustomRenderTexture
     89,         // Cubemap
+    213,        // Sprite
     90,         // Avatar
     91,         // AnimatorController
     95,         // Animator

@@ -32,6 +32,7 @@ pub mod project;
 pub mod psd;
 pub mod sdk;
 pub mod sdk_hooks;
+pub mod sprite;
 pub mod texture;
 pub mod to_value;
 pub mod unitypackage;

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use builder::pack::{BUILTIN_EXTRA_GUID, Loaded, PACKED_VERSION, ShaderBuild, Source};
 use builder::shader_library::{ShaderLibrary, shader_name};
 use unity_assets::typehash::{Md4, script_file_id, type_tree_hash};
+use unity_assets::value::{Object, Value};
 
 use crate::clip::{Clip, Keyframes};
 use crate::project::Project;
@@ -403,6 +404,24 @@ impl PackageSource<'_> {
         })
     }
 
+    /// Sprite `path_id` of a texture file.
+    fn sprite(&mut self, guid: &str, path: &str, path_id: i64) -> Result<Option<Value>, String> {
+        let texture = Value::Object(Object {
+            type_name: "PPtr<Texture2D>".into(),
+            fields: vec![
+                ("m_FileID".into(), Value::Int(self.project.file_id_of(guid))),
+                ("m_PathID".into(), Value::Int(TEXTURE_FILE_ID)),
+            ],
+        });
+        let a = &self.project.assets[guid];
+        let (Some(file), Some(meta)) = (a.data.as_deref(), a.meta.as_deref()) else {
+            return Err(format!("{path}: no data or .meta"));
+        };
+        let id = (guid, path_id);
+        crate::sprite::sprite(self.project.trees(), (file, meta), id, stem(path), texture)
+            .map_err(|e| format!("{path}: {e}"))
+    }
+
     /// A sound file as an AudioClip.
     fn audio(&self, guid: &str, path: &str) -> Result<Loaded, String> {
         let a = &self.project.assets[guid];
@@ -511,6 +530,16 @@ impl Source for PackageSource<'_> {
                 return Ok(Some(match self.texture(guid, &path) {
                     Ok(t) => t,
                     Err(e) => Loaded::Unsupported(format!("texture not packed: {e}")),
+                }));
+            }
+            if crate::texture::is_texture(&lower) {
+                return Ok(Some(match self.sprite(guid, &path, path_id) {
+                    Ok(Some(value)) => Loaded::Object {
+                        class_id: crate::sprite::SPRITE,
+                        value,
+                    },
+                    Ok(None) => Loaded::Unsupported(format!("{path} has no object {path_id}")),
+                    Err(e) => Loaded::Unsupported(format!("sprite not packed: {e}")),
                 }));
             }
             let ext = lower.rsplit('.').next().unwrap_or("");
