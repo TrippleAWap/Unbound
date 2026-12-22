@@ -113,6 +113,7 @@ pub struct MenuControl {
     /// Texture GUID.
     #[serde(default)]
     pub icon: Option<String>,
+    #[serde(rename = "type")]
     pub ty: ControlType,
     /// The parameter set while the control is active (may be empty).
     #[serde(default)]
