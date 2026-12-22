@@ -14,8 +14,8 @@ use shader_compiler::patch::{self, Register};
 
 use super::{
     CAMERA_DEPTH, CHANNEL_STRIDE, CHANNELS, COLLECTOR_INDICES, CameraTarget, Core, DEPTH_CASTERS,
-    DYN_STRIDE, DraftFrame, Draw, FORWARD, Frame, LIGHT_CASTERS, LightTex, MeshData, PassLayout,
-    PassTarget, SHADOW_MAP, SamplerUse, Step, TexDim, TexSource, layout,
+    DYN_STRIDE, DraftFrame, Draw, FORWARD, Frame, IntegerKind, LIGHT_CASTERS, LightTex, MeshData,
+    PassLayout, PassTarget, SHADOW_MAP, SamplerUse, Step, TexDim, TexSource, layout,
 };
 use crate::assets::TextureData;
 use crate::gpu::Gpu;
@@ -245,7 +245,13 @@ impl Dx12 {
                     .clone()
             }
             TexSource::Default(rgba) => self.defaults.get(gpu, *rgba, view_dimension(dim)),
-            TexSource::NoDepth => self.defaults.depth(gpu),
+            TexSource::NoDepth => (self.defaults).empty(gpu, wgpu::TextureFormat::Depth32Float),
+            TexSource::NoIntegers(IntegerKind::Signed) => {
+                self.defaults.empty(gpu, wgpu::TextureFormat::R32Sint)
+            }
+            TexSource::NoIntegers(IntegerKind::Unsigned) => {
+                self.defaults.empty(gpu, wgpu::TextureFormat::R32Uint)
+            }
         }
     }
 
@@ -395,10 +401,13 @@ impl Dx12 {
                 binding: (ncb + j) as u32,
                 visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Texture {
-                    sample_type: if t.depth {
-                        wgpu::TextureSampleType::Depth
-                    } else {
-                        wgpu::TextureSampleType::Float { filterable: true }
+                    sample_type: match t.source {
+                        TexSource::NoIntegers(IntegerKind::Signed) => wgpu::TextureSampleType::Sint,
+                        TexSource::NoIntegers(IntegerKind::Unsigned) => {
+                            wgpu::TextureSampleType::Uint
+                        }
+                        _ if t.depth => wgpu::TextureSampleType::Depth,
+                        _ => wgpu::TextureSampleType::Float { filterable: true },
                     },
                     view_dimension: view_dimension(t.dim),
                     multisampled: false,
@@ -1604,17 +1613,18 @@ fn upload_rgba(gpu: &Gpu, (w, h): (u32, u32), data: &[u8]) -> GpuTexture {
 #[derive(Default)]
 struct Defaults {
     made: HashMap<([u8; 4], TexDim), (wgpu::Texture, wgpu::TextureView)>,
-    depth: Option<(wgpu::Texture, wgpu::TextureView)>,
+    empty: HashMap<wgpu::TextureFormat, (wgpu::Texture, wgpu::TextureView)>,
 }
 
 impl Defaults {
-    /// A 1×1 depth texture: what `_CameraDepthTexture` is when the camera renders no depth
-    /// (shaders test its size to tell).
-    fn depth(&mut self, gpu: &Gpu) -> wgpu::TextureView {
-        self.depth
-            .get_or_insert_with(|| {
+    /// A 1×1 texture of zeros. Shaders test the size of `_CameraDepthTexture` to tell whether
+    /// the camera renders depth.
+    fn empty(&mut self, gpu: &Gpu, format: wgpu::TextureFormat) -> wgpu::TextureView {
+        self.empty
+            .entry(format)
+            .or_insert_with(|| {
                 let t = gpu.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("no camera depth"),
+                    label: Some("empty"),
                     size: wgpu::Extent3d {
                         width: 1,
                         height: 1,
@@ -1623,7 +1633,7 @@ impl Defaults {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Depth32Float,
+                    format,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
                     texture_binding_view_dimension: None,

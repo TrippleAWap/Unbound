@@ -17,8 +17,8 @@ use windows::core::{Interface, PCSTR, s};
 
 use super::{
     CAMERA_DEPTH, CHANNEL_STRIDE, CHANNELS, COLLECTOR_INDICES, CameraTarget, Core, DEPTH_CASTERS,
-    DYN_STRIDE, DraftFrame, DraftMode, Draw, FORWARD, Frame, LIGHT_CASTERS, LightTex, MeshData,
-    PassLayout, PassTarget, SHADOW_MAP, SamplerUse, Step, TexDim, TexSource, layout,
+    DYN_STRIDE, DraftFrame, DraftMode, Draw, FORWARD, Frame, IntegerKind, LIGHT_CASTERS, LightTex,
+    MeshData, PassLayout, PassTarget, SHADOW_MAP, SamplerUse, Step, TexDim, TexSource, layout,
 };
 use crate::assets::TextureData;
 use crate::gpu::{Filter, SamplerKey, Wrap};
@@ -290,7 +290,8 @@ pub(crate) struct Dx11 {
     textures: HashMap<String, Texture>,
     light: [Option<Texture>; 2],
     defaults: HashMap<([u8; 4], TexDim), Texture>,
-    no_depth: Option<Texture>,
+    /// 1×1 textures of zeros, by `DXGI_FORMAT`.
+    empty: HashMap<i32, Texture>,
     samplers: HashMap<SamplerKey, ID3D11SamplerState>,
     comparison: ID3D11SamplerState,
     passes: Vec<PassDx>,
@@ -339,7 +340,7 @@ impl Dx11 {
             textures: HashMap::new(),
             light: [None, None],
             defaults: HashMap::new(),
-            no_depth: None,
+            empty: HashMap::new(),
             samplers: HashMap::new(),
             comparison,
             passes: Vec::new(),
@@ -490,24 +491,31 @@ impl Dx11 {
                 self.defaults[&(*rgba, dim)].srv.clone()
             }
             TexSource::NoDepth => {
-                if self.no_depth.is_none() {
-                    // A 1×1 depth texture (0, the far plane with reversed Z).
-                    let t = texture2d(
-                        d,
-                        (1, 1),
-                        DXGI_FORMAT_R32_FLOAT,
-                        1,
-                        D3D11_BIND_SHADER_RESOURCE,
-                        Some(&[0; 4]),
-                    )?;
-                    self.no_depth = Some(Texture {
-                        srv: srv(d, &t, None)?,
-                        _texture: t.cast().map_err(err("texture"))?,
-                    });
-                }
-                self.no_depth.as_ref().expect("made above").srv.clone()
+                // 0 is the far plane with reversed Z.
+                self.empty_view(DXGI_FORMAT_R32_FLOAT)?
+            }
+            TexSource::NoIntegers(IntegerKind::Signed) => self.empty_view(DXGI_FORMAT_R32_SINT)?,
+            TexSource::NoIntegers(IntegerKind::Unsigned) => {
+                self.empty_view(DXGI_FORMAT_R32_UINT)?
             }
         })
+    }
+
+    /// A 1×1 texture of zeros in a format with four bytes per texel.
+    fn empty_view(&mut self, format: DXGI_FORMAT) -> Result<ID3D11ShaderResourceView, String> {
+        if let Some(t) = self.empty.get(&format.0) {
+            return Ok(t.srv.clone());
+        }
+        let d = &self.dev.device;
+        let bind = D3D11_BIND_SHADER_RESOURCE;
+        let t = texture2d(d, (1, 1), format, 1, bind, Some(&[0; 4]))?;
+        let srv = srv(d, &t, None)?;
+        let made = Texture {
+            srv: srv.clone(),
+            _texture: t.cast().map_err(err("texture"))?,
+        };
+        self.empty.insert(format.0, made);
+        Ok(srv)
     }
 
     /// Creates the shaders and state objects of one laid-out pass; returns its id.

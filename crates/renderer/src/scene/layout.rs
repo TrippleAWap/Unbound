@@ -70,6 +70,33 @@ pub(crate) enum TexSource {
     Default([u8; 4]),
     /// A 1×1 depth texture: what `_CameraDepthTexture` is when the camera renders no depth.
     NoDepth,
+    /// A 1×1 texture of zeros for `Texture2D<int>` and `<uint>`, which only worlds fill.
+    NoIntegers(IntegerKind),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IntegerKind {
+    Signed,
+    Unsigned,
+}
+
+/// `D3D_RESOURCE_RETURN_TYPE`.
+const RETURN_UNORM: u32 = 1;
+const RETURN_SINT: u32 = 3;
+const RETURN_UINT: u32 = 4;
+const RETURN_FLOAT: u32 = 5;
+
+/// The integers a texture holds; `None` when it holds colors.
+fn integers_of(b: &Binding) -> Result<Option<IntegerKind>, String> {
+    match (b.return_type, TexDim::of(b)?) {
+        (RETURN_UNORM | RETURN_FLOAT, _) => Ok(None),
+        (RETURN_SINT, TexDim::D2) => Ok(Some(IntegerKind::Signed)),
+        (RETURN_UINT, TexDim::D2) => Ok(Some(IntegerKind::Unsigned)),
+        (other, dim) => Err(format!(
+            "texture {}: return type {other} of a {dim:?} texture is not supported",
+            b.name
+        )),
+    }
 }
 
 /// One texture a pass reads.
@@ -286,7 +313,7 @@ pub(crate) fn layout_pass(
         .chain(v.extra.iter().map(|(_, p)| p))
         .collect();
     let mut cbuffers: Vec<ConstantBuffer> = Vec::new();
-    let mut tex_names: Vec<(String, TexDim)> = Vec::new();
+    let mut tex_names: Vec<(String, TexDim, Option<IntegerKind>)> = Vec::new();
     let mut stages: Vec<StageMap> = programs.iter().map(|_| StageMap::default()).collect();
     for (si, p) in programs.iter().enumerate() {
         for b in &p.reflection.bindings {
@@ -311,17 +338,14 @@ pub(crate) fn layout_pass(
                     stages[si].cbuffers.push((b.bind_point, i as u32));
                 }
                 SIT_TEXTURE => {
-                    if b.return_type != 5 && b.return_type != 1 {
-                        return Err(format!(
-                            "texture {}: return type {} not supported",
-                            b.name, b.return_type
-                        ));
-                    }
-                    let dim = TexDim::of(b)?;
-                    let i = match tex_names.iter().position(|t| t.0 == b.name && t.1 == dim) {
+                    let (dim, integers) = (TexDim::of(b)?, integers_of(b)?);
+                    let known = |t: &(String, TexDim, Option<IntegerKind>)| {
+                        t.0 == b.name && t.1 == dim && t.2 == integers
+                    };
+                    let i = match tex_names.iter().position(known) {
                         Some(i) => i,
                         None => {
-                            tex_names.push((b.name.clone(), dim));
+                            tex_names.push((b.name.clone(), dim, integers));
                             tex_names.len() - 1
                         }
                     };
@@ -335,9 +359,11 @@ pub(crate) fn layout_pass(
     // Resolve textures (and their sampler settings).
     let mut textures = Vec::new();
     let mut tex_sampler: Vec<(String, SamplerKey)> = Vec::new();
-    for (name, dim) in &tex_names {
+    for (name, dim, integers) in &tex_names {
         let depth = is_depth(name, *dim);
-        let source = if depth {
+        let source = if let Some(kind) = integers {
+            TexSource::NoIntegers(*kind)
+        } else if depth {
             TexSource::NoDepth
         } else if let Some((source, info)) = texture(name, *dim) {
             tex_sampler.push((name.clone(), info.sampler));
