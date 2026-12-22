@@ -156,6 +156,7 @@ dependencies = [
  "serde_json",
  "shaderlab",
  "unity-format",
+ "vrchat-api",
 ]
 
 [[package]]

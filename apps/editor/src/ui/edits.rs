@@ -65,7 +65,7 @@ impl Editor {
         let r = pr.session.save_recipe();
         let saved = r.is_ok();
         match r {
-            Ok(f) => self.info(format!("Saved the edits to {}", f.display())),
+            Ok((f, _)) => self.info(format!("Saved the edits to {}", f.display())),
             Err(e) => self.error(format!("Saving the edits failed: {e}")),
         }
         saved

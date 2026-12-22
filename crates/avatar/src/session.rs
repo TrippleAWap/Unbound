@@ -126,6 +126,10 @@ pub struct Session {
     pub(crate) saved: Vec<Arc<Op>>,
     /// The recipe file's bytes as last read or written.
     pub(crate) recipe_seen: Option<Vec<u8>>,
+    /// The avatar ID its uploads go to, when it isn't the prefab's own.
+    pub(crate) uploads_to: Option<String>,
+    /// Takes back the edits older than the undo history.
+    base: Option<State>,
     undo: VecDeque<State>,
     redo: Vec<State>,
     /// The last step still takes ops with the same target ([`Self::apply_live`]).
@@ -284,6 +288,8 @@ impl Session {
             ops: Vec::new(),
             saved: Vec::new(),
             recipe_seen: None,
+            uploads_to: None,
+            base: None,
             undo: VecDeque::new(),
             redo: Vec::new(),
             open: false,
@@ -473,9 +479,38 @@ impl Session {
 
     /// Forgets the undo history (after a recipe was replayed: opening isn't an edit).
     pub(crate) fn forget_history(&mut self) {
-        self.undo.clear();
+        while let Some(s) = self.undo.pop_front() {
+            self.keep(s);
+        }
         self.redo.clear();
         self.open = false;
+    }
+
+    /// Folds a step that can't be undone any more into [`Self::base`].
+    fn keep(&mut self, step: State) {
+        let Some(base) = &mut self.base else {
+            self.base = Some(step);
+            return;
+        };
+        for (g, a) in step.assets {
+            base.assets.entry(g).or_insert(a);
+        }
+        for (g, m) in step.materials {
+            base.materials.entry(g).or_insert(m);
+        }
+    }
+
+    /// Takes edits back, past the undo history if need be, until the ones left in force begin
+    /// `ops`.
+    pub(crate) fn rewind_to(&mut self, ops: &[Arc<Op>]) {
+        self.open = false;
+        self.redo.clear();
+        while !ops.starts_with(&self.ops) {
+            let Some(s) = self.undo.pop_back().or_else(|| self.base.take()) else {
+                break;
+            };
+            self.swap(s);
+        }
     }
 
     // ---- Applying ----
@@ -521,7 +556,8 @@ impl Session {
         } else {
             self.undo.push_back(before);
             if self.undo.len() > MAX_UNDO {
-                self.undo.pop_front();
+                let old = self.undo.pop_front().expect("over the limit");
+                self.keep(old);
             }
         }
         self.ops.push(Arc::new(op));
@@ -643,8 +679,15 @@ impl Session {
                 object,
                 kind,
                 fields,
+                id,
             } => {
-                self.add_component(object, kind, fields)?;
+                let id = Some(self.add_component(object, kind, fields, *id)?);
+                return Ok(Op::AddComponent {
+                    object: object.clone(),
+                    kind: kind.clone(),
+                    fields: fields.clone(),
+                    id,
+                });
             }
             Op::RemoveComponent { component } => self.remove_component(*component)?,
             Op::RemoveObject { object } => self.remove_object(object, notes)?,
@@ -1154,6 +1197,7 @@ impl Session {
         object: &str,
         kind: &str,
         fields: &serde_json::Map<String, Value>,
+        id: Option<i64>,
     ) -> Result<i64, String> {
         let n = self.find_object(object)?;
         let Some((class, assembly)) = ADDABLE.iter().find(|(k, _)| *k == kind) else {
@@ -1183,7 +1227,11 @@ impl Session {
         }
         let guid = self.prefab_guid.clone();
         let id = self.edit_asset(&guid, |y| {
-            let id = assets::file_id(&["component", kind, &go.to_string()], |id| y.contains(id));
+            let id = id
+                .filter(|&id| id != 0 && !y.contains(id))
+                .unwrap_or_else(|| {
+                    assets::file_id(&["component", kind, &go.to_string()], |id| y.contains(id))
+                });
             y.push(114, id, "MonoBehaviour", &body)?;
             y.edit(go, |b| {
                 b.entry("m_Component")

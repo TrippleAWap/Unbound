@@ -324,6 +324,7 @@ fn object_section(
                             object: s.address(n),
                             kind: kind.into(),
                             fields: Default::default(),
+                            id: None,
                         });
                     }
                 }

@@ -72,7 +72,7 @@ fn build(job: &Job, status: &dyn Fn(&str)) -> Result<Built, String> {
         textures: job.folders.cache.join(TEXTURES),
         objects: job.folders.cache.join("bundle-objects"),
     };
-    let packed = save(&job.project, &job.prefab, &dirs, &job.out)?;
+    let packed = save(&job.project, &job.prefab, &dirs, None, &job.out)?;
     Ok(Built {
         path: job.out.clone(),
         bytes: packed.bytes.len(),

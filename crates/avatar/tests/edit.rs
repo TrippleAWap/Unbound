@@ -260,6 +260,7 @@ fn components_are_added_linked_and_removed() {
             .as_object()
             .unwrap()
             .clone(),
+        id: None,
     })
     .unwrap();
     let collider = s
@@ -483,7 +484,7 @@ fn a_toggle_compiles_and_replays() {
     assert!(!again.dirty());
     assert!(again.project().assets == s.project().assets);
 
-    // Saving over someone else's save is refused.
+    // Someone else's save is picked up under the edits here, and undone like them.
     again
         .apply(Op::SetActive {
             object: "Hair".into(),
@@ -491,8 +492,144 @@ fn a_toggle_compiles_and_replays() {
         })
         .unwrap();
     again.save_recipe().unwrap();
-    assert!(s.save_recipe().is_err());
+    s.apply(Op::SetActive {
+        object: "Armature".into(),
+        active: false,
+    })
+    .unwrap();
+    assert_eq!(s.save_recipe().unwrap().1, Vec::<String>::new());
+    assert_eq!(s.ops().len(), again.ops().len() + 1);
+    assert_eq!(again.sync_recipe().unwrap(), Some(Vec::new()));
+    assert!(again.project().assets == s.project().assets);
+    assert!(!s.dirty() && !again.dirty());
     while s.undo() {}
     assert_eq!(s.project().assets.len(), 3);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Two sessions on one package, as the editor and an MCP client are.
+#[test]
+fn unsaved_edits_survive_someone_elses_save() {
+    let dir = std::env::temp_dir().join(format!("unbound-merge-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let package = dir.join("Bot.unitypackage");
+    let show = |object: &str, active| Op::SetActive {
+        object: object.into(),
+        active,
+    };
+    let collider = || Op::AddComponent {
+        object: "Hat".into(),
+        kind: "VRCPhysBoneCollider".into(),
+        fields: Default::default(),
+        id: None,
+    };
+    let radius = |s: &Session, id: i64| {
+        let c = s.component(id).unwrap();
+        c.body
+            .get("radius")
+            .map(|r| r.as_str().unwrap().to_string())
+    };
+    let new_collider = |s: &Session| {
+        let c = s.components().iter();
+        c.filter(|c| c.kind == "VRCPhysBoneCollider")
+            .map(|c| c.id)
+            .collect::<Vec<_>>()
+    };
+
+    // Saved and reopened, so the first edit is older than any undo step.
+    let mut a = open_at(&package);
+    a.apply(show("Hair", false)).unwrap();
+    a.save_recipe().unwrap();
+    let (mut a, mut b) = (open_at(&package), open_at(&package));
+    a.load_recipe().unwrap();
+    b.load_recipe().unwrap();
+    assert_eq!(b.sync_recipe().unwrap(), None);
+
+    // Both add the same kind of component to the same object, and both hide the hat.
+    a.apply(collider()).unwrap();
+    let id = new_collider(&a)[0];
+    let set = |id, v: f32| Op::SetField {
+        component: id,
+        field: "radius".into(),
+        value: json!(v),
+    };
+    a.apply(set(id, 0.25)).unwrap();
+    a.apply(show("Hat", false)).unwrap();
+    b.apply(collider()).unwrap();
+    assert_eq!(new_collider(&b), [id]);
+    b.apply(set(id, 0.75)).unwrap();
+    b.apply(show("Hat", true)).unwrap();
+    a.save_recipe().unwrap();
+    let notes = b.sync_recipe().unwrap().unwrap();
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(b.dirty());
+    let ids = new_collider(&b);
+    assert_eq!(ids.len(), 2);
+    let radii: Vec<_> = ids.iter().map(|&i| radius(&b, i)).collect();
+    assert_eq!(radii, [Some("0.25".into()), Some("0.75".into())]);
+
+    // A menu rewritten here keeps the toggle made there.
+    b.save_recipe().unwrap();
+    a.sync_recipe().unwrap();
+    a.apply(Op::AddToggle(Toggle {
+        name: "Hat".into(),
+        objects: vec!["Hat".into()],
+        ..Toggle::default()
+    }))
+    .unwrap();
+    a.save_recipe().unwrap();
+    let mut menus = b.menu().clone();
+    menus.menus[0]
+        .controls
+        .push(MenuControl::new(ControlType::Button, "Wave"));
+    b.apply(Op::SetMenus { menus }).unwrap();
+    b.save_recipe().unwrap();
+    let names: Vec<&str> = b.menu().menus[0]
+        .controls
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(names, ["Wave", "Hat"]);
+    a.sync_recipe().unwrap();
+    assert!(a.project().assets == b.project().assets);
+
+    // Taking back an edit from before the package was opened reaches the others too.
+    let first = a.ops()[0].clone();
+    assert_eq!(*first, show("Hair", false));
+    let file = std::fs::read_to_string(a.recipe_path()).unwrap();
+    let mut v: Value = serde_json::from_str(&file).unwrap();
+    v["prefabs"][PREFAB].as_array_mut().unwrap().remove(0);
+    std::fs::write(a.recipe_path(), v.to_string()).unwrap();
+    a.sync_recipe().unwrap();
+    let hair = a.find_object("Hair").unwrap();
+    assert!(a.avatar().nodes[hair].active);
+    assert!(!a.dirty());
+
+    // The avatar ID an upload got is kept at once, without the unsaved edits.
+    a.apply(show("Hair", false)).unwrap();
+    assert_eq!(a.blueprint(), None);
+    a.set_blueprint("avtr_1").unwrap();
+    assert!(a.dirty());
+    assert_eq!(b.blueprint(), None);
+    b.sync_recipe().unwrap();
+    assert_eq!(b.blueprint(), Some("avtr_1"));
+    let hair = b.find_object("Hair").unwrap();
+    assert!(b.avatar().nodes[hair].active);
+
+    // A file from before added components had IDs opens unchanged.
+    let file = std::fs::read_to_string(a.recipe_path()).unwrap();
+    let mut v: Value = serde_json::from_str(&file).unwrap();
+    for op in v["prefabs"][PREFAB].as_array_mut().unwrap() {
+        op.as_object_mut().unwrap().remove("id");
+    }
+    std::fs::write(a.recipe_path(), v.to_string()).unwrap();
+    let mut old = open_at(&package);
+    assert_eq!(old.load_recipe().unwrap(), Vec::<String>::new());
+    assert!(!old.dirty());
+
+    // Deleting the file leaves what is open as it is, unsaved.
+    std::fs::remove_file(b.recipe_path()).unwrap();
+    assert_eq!(b.sync_recipe().unwrap(), None);
+    assert!(b.dirty());
     std::fs::remove_dir_all(&dir).unwrap();
 }

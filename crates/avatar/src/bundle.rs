@@ -2,7 +2,8 @@
 
 use std::path::Path;
 
-use builder::pack::{PackOptions, Packed, pack};
+use builder::pack::pack;
+pub use builder::pack::{Compression, PackOptions, Packed};
 use import::pack_source::{PackageSource, ShaderDirs};
 use import::project::Project;
 
@@ -15,7 +16,12 @@ pub struct Dirs {
 }
 
 /// Packs `prefab` of `project` (a copy is converted; the caller's is left alone).
-pub fn build(project: &Project, prefab: &str, dirs: &Dirs) -> Result<Packed, String> {
+pub fn build(
+    project: &Project,
+    prefab: &str,
+    dirs: &Dirs,
+    options: &PackOptions,
+) -> Result<Packed, String> {
     let mut project = project.clone();
     let trees = project.trees().clone();
     let mut source = PackageSource::new(&mut project)
@@ -23,13 +29,22 @@ pub fn build(project: &Project, prefab: &str, dirs: &Dirs) -> Result<Packed, Str
         .with_texture_cache(&dirs.textures)
         .with_object_cache(&dirs.objects);
     let (guid, root) = source.prefab_root(prefab)?;
-    // The prefab's own blueprint ID; the upload step will set the one it reserves.
-    pack(&trees, &mut source, (&guid, root), &PackOptions::default())
+    pack(&trees, &mut source, (&guid, root), options)
 }
 
-/// [`build`], saved to `out`.
-pub fn save(project: &Project, prefab: &str, dirs: &Dirs, out: &Path) -> Result<Packed, String> {
-    let packed = build(project, prefab, dirs)?;
+/// [`build`], saved to `out`. `id`: the avatar ID it carries, when not the prefab's own.
+pub fn save(
+    project: &Project,
+    prefab: &str,
+    dirs: &Dirs,
+    id: Option<&str>,
+    out: &Path,
+) -> Result<Packed, String> {
+    let options = PackOptions {
+        blueprint_id: id.map(str::to_string),
+        ..PackOptions::default()
+    };
+    let packed = build(project, prefab, dirs, &options)?;
     std::fs::write(out, &packed.bytes).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok(packed)
 }

@@ -127,6 +127,9 @@ pub enum Op {
         kind: String,
         #[serde(default)]
         fields: Map<String, Value>,
+        /// Its file ID, filled in when the edit is made: later edits name the component by it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<i64>,
     },
     RemoveComponent {
         component: i64,

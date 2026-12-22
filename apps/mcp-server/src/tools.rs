@@ -219,7 +219,7 @@ impl Server {
         match name {
             "get_project" => json_reply(&view::summary(s)),
             "save_project" => {
-                let path = s.save_recipe()?;
+                let (path, _) = s.save_recipe()?;
                 Ok(vec![text(format!(
                     "Saved {} edits to {}",
                     s.ops().len(),
@@ -439,6 +439,7 @@ fn edits(s: &Session, name: &str, a: Value) -> Result<Vec<Op>, String> {
                 object: a.object,
                 kind: a.kind,
                 fields: a.fields,
+                id: None,
             }]
         }
         "remove_component" => {
@@ -562,7 +563,7 @@ impl Open {
             textures: self.folders.cache.join("bundle-textures"),
             objects: self.folders.cache.join("bundle-objects"),
         };
-        let packed = bundle::save(s.project(), s.prefab(), &dirs, &a.path)?;
+        let packed = bundle::save(s.project(), s.prefab(), &dirs, None, &a.path)?;
         let mut out = format!(
             "Wrote {} ({:.1} MB, {} objects)",
             a.path.display(),

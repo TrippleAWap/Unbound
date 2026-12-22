@@ -12,3 +12,7 @@ builder = { path = "../builder" }
 import = { path = "../import" }
 shaderlab = { path = "../shaderlab" }
 unity-format = { path = "../unity-format" }
+vrchat-api = { path = "../vrchat-api", features = ["upload"] }
+
+[dev-dependencies]
+vrchat-api = { path = "../vrchat-api", features = ["fake"] }
