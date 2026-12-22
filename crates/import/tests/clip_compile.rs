@@ -28,7 +28,7 @@ fn load(anim: &Path) -> Clip {
         guid.clone(),
         PackageAsset {
             path: format!("Assets/{}", anim.file_name().unwrap().to_string_lossy()),
-            data: Some(std::fs::read(anim).unwrap()),
+            data: Some(std::fs::read(anim).unwrap().into()),
             meta: None,
         },
     );

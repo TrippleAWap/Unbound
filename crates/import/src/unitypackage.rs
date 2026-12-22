@@ -4,6 +4,10 @@
 
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::sync::Arc;
+
+/// File contents, shared: cloning an asset (or a whole project) copies no bytes.
+pub type Bytes = Arc<[u8]>;
 
 /// One asset of a package.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -11,9 +15,9 @@ pub struct PackageAsset {
     /// Project path, e.g. `Assets/Avatar/Body.mat`.
     pub path: String,
     /// File contents; `None` for folders.
-    pub data: Option<Vec<u8>>,
+    pub data: Option<Bytes>,
     /// `.meta` file contents.
-    pub meta: Option<Vec<u8>>,
+    pub meta: Option<Bytes>,
 }
 
 /// Reads a `.unitypackage` into assets keyed by GUID (32 lowercase hex digits).
@@ -34,8 +38,8 @@ pub fn read(gz: impl Read) -> Result<BTreeMap<String, PackageAsset>, String> {
                 let text = String::from_utf8_lossy(&data);
                 a.path = text.lines().next().unwrap_or_default().trim().to_string();
             }
-            "asset" => a.data = Some(data),
-            "asset.meta" => a.meta = Some(data),
+            "asset" => a.data = Some(data.into()),
+            "asset.meta" => a.meta = Some(data.into()),
             // `preview.png` thumbnails and anything else.
             _ => {}
         }

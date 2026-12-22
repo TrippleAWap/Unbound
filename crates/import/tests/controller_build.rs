@@ -106,8 +106,8 @@ fn project(dir: &Path) -> (Project, BTreeMap<String, String>) {
             guid,
             PackageAsset {
                 path: format!("Assets/RefControllers/{name}"),
-                data: Some(std::fs::read(&p).unwrap()),
-                meta: Some(meta.into_bytes()),
+                data: Some(std::fs::read(&p).unwrap().into()),
+                meta: Some(meta.into_bytes().into()),
             },
         );
     }

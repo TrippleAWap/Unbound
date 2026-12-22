@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::Arc;
 
 use builder::typetrees::TypeTrees;
 use unity_assets::value::Value;
@@ -19,7 +20,7 @@ pub struct Project {
     /// `m_FileID` − 1 → GUID, for references converted so far.
     guids: Vec<String>,
     guid_index: HashMap<String, i32>,
-    trees: TypeTrees,
+    trees: Arc<TypeTrees>,
 }
 
 /// A converted object.
@@ -56,7 +57,7 @@ impl Project {
             assets,
             guids: Vec::new(),
             guid_index: HashMap::new(),
-            trees: TypeTrees::unity_2022_3_22f1(),
+            trees: Arc::new(TypeTrees::unity_2022_3_22f1()),
         }
     }
 
@@ -81,7 +82,7 @@ impl Project {
                 return Err(format!("{}: asset path leaves the project", a.path));
             }
             let dst = root.join(rel);
-            if std::fs::read(&dst).is_ok_and(|old| old == *data) {
+            if std::fs::read(&dst).is_ok_and(|old| old == data[..]) {
                 continue;
             }
             if let Some(d) = dst.parent() {

@@ -80,7 +80,7 @@ pub fn shader_jobs<'m>(
 pub struct TextureJob {
     /// Asset path of the `.png`.
     pub path: String,
-    pub png: Vec<u8>,
+    pub png: crate::unitypackage::Bytes,
     pub settings: crate::texture::ImportSettings,
 }
 
@@ -592,7 +592,7 @@ mod tests {
         );
         let asset = PackageAsset {
             path: "Assets/Big.asset".into(),
-            data: Some(yaml.into_bytes()),
+            data: Some(yaml.into_bytes().into()),
             meta: None,
         };
         let mut project = Project::from_assets([("m".to_string(), asset)].into());
@@ -623,7 +623,7 @@ mod tests {
     fn shader_jobs_group_materials_by_package_shader() {
         let asset = |path: &str| PackageAsset {
             path: path.into(),
-            data: Some(Vec::new()),
+            data: Some([].into()),
             meta: None,
         };
         let project = Project::from_assets(

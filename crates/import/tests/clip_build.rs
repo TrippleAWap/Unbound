@@ -82,7 +82,7 @@ fn check(fixture: &str, count: usize) {
             guid.clone(),
             PackageAsset {
                 path: format!("Assets/{name}.anim"),
-                data: Some(std::fs::read(dir.join(format!("{name}.anim"))).unwrap()),
+                data: Some(std::fs::read(dir.join(format!("{name}.anim"))).unwrap().into()),
                 meta: None,
             },
         );
