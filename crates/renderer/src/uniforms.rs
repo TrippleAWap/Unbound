@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use import::avatar::MaterialAsset;
 use shader_compiler::dxbc::{ConstantBuffer, Variable};
-use shaderlab::{PropertyKind, Shader};
+use shaderlab::{Property, PropertyKind, Shader};
 
 use crate::math::{self, Mat4};
 
@@ -90,12 +90,14 @@ pub fn write(out: &mut [u8], v: &Variable, val: &Val) {
     }
 }
 
-/// sRGB → linear for one channel.
+/// sRGB → linear for one channel, with Unity's plain power above 1.
 pub fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.04045 {
         c / 12.92
-    } else {
+    } else if c < 1.0 {
         ((c + 0.055) / 1.055).powf(2.4)
+    } else {
+        c.powf(2.2)
     }
 }
 
@@ -104,8 +106,20 @@ pub fn srgb_to_linear(c: f32) -> f32 {
 pub struct MaterialValues {
     /// By variable name: floats, colors (linearized), vectors, `_ST`, `_TexelSize`, `_HDR`.
     pub values: HashMap<String, Vec<f32>>,
-    /// Color properties converted to linear (animated values need the same conversion).
-    pub linear_colors: std::collections::HashSet<String>,
+    /// How many components of a property are converted to linear (animated values need the same).
+    linearized: HashMap<String, usize>,
+}
+
+/// Measured in Unity: colors are converted unless they are `[HDR]`, other numbers only when they
+/// are `[Gamma]`, and alpha never.
+fn linearized_components(p: &Property) -> usize {
+    let has = |name: &str| p.attributes.iter().any(|a| a.eq_ignore_ascii_case(name));
+    match p.kind {
+        PropertyKind::Color if !has("HDR") => 3,
+        PropertyKind::Vector if has("Gamma") => 3,
+        PropertyKind::Float | PropertyKind::Range(..) if has("Gamma") => 1,
+        _ => 0,
+    }
 }
 
 impl MaterialValues {
@@ -118,7 +132,7 @@ impl MaterialValues {
     ) -> Self {
         let mat = &m.material;
         let mut values: HashMap<String, Vec<f32>> = HashMap::new();
-        let mut linear_colors = std::collections::HashSet::new();
+        let mut linearized = HashMap::new();
         for (n, f) in &mat.floats {
             values.insert(n.clone(), vec![*f]);
         }
@@ -147,27 +161,20 @@ impl MaterialValues {
                     );
                     values.insert(format!("{}_HDR", p.name), vec![1.0, 1.0, 0.0, 0.0]);
                 }
-                PropertyKind::Color => {
-                    let c = values
+                _ => {
+                    let size = match p.kind {
+                        PropertyKind::Color | PropertyKind::Vector => 4,
+                        _ => 1,
+                    };
+                    let value = values
                         .entry(p.name.clone())
-                        .or_insert_with(|| p.default.to_vec());
-                    let gamma = p.attributes.iter().any(|a| a.eq_ignore_ascii_case("Gamma"));
-                    if !gamma {
-                        for x in c.iter_mut().take(3) {
+                        .or_insert_with(|| p.default[..size].to_vec());
+                    let converted = linearized_components(p);
+                    if converted > 0 && linearized.insert(p.name.clone(), converted).is_none() {
+                        for x in value.iter_mut().take(converted) {
                             *x = srgb_to_linear(*x);
                         }
-                        linear_colors.insert(p.name.clone());
                     }
-                }
-                PropertyKind::Vector => {
-                    values
-                        .entry(p.name.clone())
-                        .or_insert_with(|| p.default.to_vec());
-                }
-                _ => {
-                    values
-                        .entry(p.name.clone())
-                        .or_insert_with(|| vec![p.default[0]]);
                 }
             }
         }
@@ -175,10 +182,7 @@ impl MaterialValues {
         for k in &mat.valid_keywords {
             values.entry(k.clone()).or_insert_with(|| vec![1.0]);
         }
-        MaterialValues {
-            values,
-            linear_colors,
-        }
+        MaterialValues { values, linearized }
     }
 
     /// A property with animated components applied over it.
@@ -188,13 +192,13 @@ impl MaterialValues {
             .get(name)
             .cloned()
             .unwrap_or_else(|| vec![0.0; 4]);
-        let linear = self.linear_colors.contains(name);
+        let linearized = self.linearized.get(name).copied().unwrap_or(0);
         for (i, o) in over.iter().enumerate() {
             if let Some(x) = o {
                 if v.len() <= i {
                     v.resize(i + 1, 0.0);
                 }
-                v[i] = if linear && i < 3 {
+                v[i] = if i < linearized {
                     srgb_to_linear(*x)
                 } else {
                     *x
@@ -610,6 +614,41 @@ pub fn draw_values(object_to_world: &Mat4) -> HashMap<&'static str, Val> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn values_are_converted_as_in_unity() {
+        let source = r#"Shader "T" { Properties {
+            _Plain ("", Color) = (0.5, 0.5, 2, 0.5)
+            [HDR] _Hdr ("", Color) = (0.5, 0.5, 0.5, 0.5)
+            [Gamma] _Marked ("", Color) = (0.5, 0.5, 0.5, 0.5)
+            _Vector ("", Vector) = (0.5, 0.5, 0.5, 0.5)
+            [Gamma] _GammaVector ("", Vector) = (0.5, 0.5, 0.5, 0.5)
+            _Float ("", Float) = 0.5
+            [Gamma] _GammaFloat ("", Float) = 0.5
+            [Gamma] _GammaRange ("", Range(0, 1)) = 0.5
+        } SubShader { Pass { } } }"#;
+        let shader = shaderlab::parse(source).expect("parses");
+        let made = MaterialValues::new(&shader, &MaterialAsset::default(), &|_| None);
+        // Read back from Unity 6 with these defaults.
+        for (name, want) in [
+            ("_Plain", &[0.2140, 0.2140, 4.5948, 0.5][..]),
+            ("_Hdr", &[0.5; 4]),
+            ("_Marked", &[0.2140, 0.2140, 0.2140, 0.5]),
+            ("_Vector", &[0.5; 4]),
+            ("_GammaVector", &[0.2140, 0.2140, 0.2140, 0.5]),
+            ("_Float", &[0.5]),
+            ("_GammaFloat", &[0.2140]),
+            ("_GammaRange", &[0.2140]),
+        ] {
+            let got = &made.values[name];
+            assert_eq!(got.len(), want.len(), "{name}");
+            for (g, w) in got.iter().zip(want) {
+                assert!((g - w).abs() < 1e-4, "{name}: {got:?}");
+            }
+        }
+        let animated = made.animated("_GammaFloat", &[Some(0.5), None, None, None]);
+        assert!((animated[0] - 0.2140).abs() < 1e-4);
+    }
 
     #[test]
     fn euler_round_trips() {

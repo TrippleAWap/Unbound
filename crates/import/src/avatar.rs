@@ -65,7 +65,7 @@ pub struct Renderer {
 }
 
 /// A material with its references resolved to GUIDs.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct MaterialAsset {
     /// The decoded material.
     pub material: Material,
