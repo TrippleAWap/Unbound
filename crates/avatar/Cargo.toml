@@ -16,3 +16,5 @@ vrchat-api = { path = "../vrchat-api", features = ["upload"] }
 
 [dev-dependencies]
 vrchat-api = { path = "../vrchat-api", features = ["fake"] }
+# Plays built avatars' animators in tests.
+renderer = { path = "../renderer" }

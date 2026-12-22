@@ -16,6 +16,7 @@ pub mod perf;
 mod recipe;
 mod session;
 mod toggle;
+pub mod tools;
 pub mod upload;
 
 pub use fields::{Field, FieldKind};

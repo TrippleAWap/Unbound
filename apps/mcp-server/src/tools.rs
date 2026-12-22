@@ -632,6 +632,7 @@ fn dirs(folders: &Folders, s: &Session) -> Result<bundle::Dirs, String> {
         shaders: folders.shaders(s.project()),
         textures: folders.cache.join("bundle-textures"),
         objects: folders.cache.join("bundle-objects"),
+        meshes: folders.meshes(),
     })
 }
 

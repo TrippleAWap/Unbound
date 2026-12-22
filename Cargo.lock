@@ -152,6 +152,7 @@ version = "0.0.1"
 dependencies = [
  "builder",
  "import",
+ "renderer",
  "serde",
  "serde_json",
  "shaderlab",

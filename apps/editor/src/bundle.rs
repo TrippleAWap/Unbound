@@ -72,6 +72,7 @@ pub fn dirs(folders: &Folders, project: &Project) -> Result<Dirs, String> {
         shaders: folders.shaders(project),
         textures: folders.cache.join(TEXTURES),
         objects: folders.cache.join("bundle-objects"),
+        meshes: folders.meshes(),
     })
 }
 

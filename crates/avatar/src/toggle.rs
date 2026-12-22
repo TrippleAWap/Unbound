@@ -10,10 +10,10 @@ use crate::{Session, Toggle};
 
 /// `AnimLayerType` of the FX playable layer.
 const FX: i32 = 5;
-const CONTROLLER: i64 = 9_100_000;
-const CLIP: i64 = 7_400_000;
+pub(crate) const CONTROLLER: i64 = 9_100_000;
+pub(crate) const CLIP: i64 = 7_400_000;
 
-const CLIP_BODY: &str = "m_ObjectHideFlags: 0
+pub(crate) const CLIP_BODY: &str = "m_ObjectHideFlags: 0
 m_CorrespondingSourceObject: {fileID: 0}
 m_PrefabInstance: {fileID: 0}
 m_PrefabAsset: {fileID: 0}
@@ -64,7 +64,7 @@ m_HasMotionFloatCurves: 0
 m_Events: []
 ";
 
-const CONTROLLER_BODY: &str = "m_ObjectHideFlags: 0
+pub(crate) const CONTROLLER_BODY: &str = "m_ObjectHideFlags: 0
 m_CorrespondingSourceObject: {fileID: 0}
 m_PrefabInstance: {fileID: 0}
 m_PrefabAsset: {fileID: 0}
@@ -74,7 +74,7 @@ m_AnimatorParameters: []
 m_AnimatorLayers: []
 ";
 
-const STATE_BODY: &str = "serializedVersion: 6
+pub(crate) const STATE_BODY: &str = "serializedVersion: 6
 m_ObjectHideFlags: 1
 m_CorrespondingSourceObject: {fileID: 0}
 m_PrefabInstance: {fileID: 0}
@@ -100,7 +100,7 @@ m_CycleOffsetParameter:
 m_TimeParameter:
 ";
 
-const TRANSITION_BODY: &str = "m_ObjectHideFlags: 1
+pub(crate) const TRANSITION_BODY: &str = "m_ObjectHideFlags: 1
 m_CorrespondingSourceObject: {fileID: 0}
 m_PrefabInstance: {fileID: 0}
 m_PrefabAsset: {fileID: 0}
@@ -122,7 +122,7 @@ m_OrderedInterruption: 1
 m_CanTransitionToSelf: 0
 ";
 
-const MACHINE_BODY: &str = "serializedVersion: 6
+pub(crate) const MACHINE_BODY: &str = "serializedVersion: 6
 m_ObjectHideFlags: 1
 m_CorrespondingSourceObject: {fileID: 0}
 m_PrefabInstance: {fileID: 0}
@@ -142,25 +142,31 @@ m_DefaultState: {fileID: 0}
 ";
 
 /// One animated value of a clip.
-struct Curve {
+pub(crate) struct Curve {
     /// Path below the avatar's root.
-    path: String,
-    class_id: i32,
-    attribute: String,
-    value: f32,
+    pub path: String,
+    pub class_id: i32,
+    pub attribute: String,
+    pub value: f32,
+    /// Its value on the clip's last frame, the second.
+    pub end: f32,
 }
 
 impl Curve {
-    /// Held over one frame, as Unity records a toggle.
-    fn node(&self) -> Node {
+    /// Runs over one frame, as Unity records a toggle.
+    pub fn node(&self) -> Node {
         // Active states are stepped: they have no value between on and off.
         let step = self.class_id == 1;
-        let slope = float(if step { f32::INFINITY } else { 0.0 });
-        let key = |time: f32| {
+        let slope = float(if step {
+            f32::INFINITY
+        } else {
+            (self.end - self.value) * 60.0
+        });
+        let key = |time: f32, value: f32| {
             map_of([
                 ("serializedVersion", text(3)),
                 ("time", float(time)),
-                ("value", float(self.value)),
+                ("value", float(value)),
                 ("inSlope", slope.clone()),
                 ("outSlope", slope.clone()),
                 ("tangentMode", text(if step { 103 } else { 136 })),
@@ -171,7 +177,10 @@ impl Curve {
         };
         let curve = map_of([
             ("serializedVersion", text(2)),
-            ("m_Curve", Node::Seq(vec![key(0.0), key(1.0 / 60.0)])),
+            (
+                "m_Curve",
+                Node::Seq(vec![key(0.0, self.value), key(1.0 / 60.0, self.end)]),
+            ),
             ("m_PreInfinity", text(2)),
             ("m_PostInfinity", text(2)),
             ("m_RotationOrder", text(4)),
@@ -239,6 +248,24 @@ fn child_state(id: i64, y: f32) -> Node {
     ])
 }
 
+/// A layer of the controller `main` that plays `machine`.
+pub(crate) fn layer(name: &str, machine: i64, main: i64) -> Node {
+    map_of([
+        ("serializedVersion", text(5)),
+        ("m_Name", text(name)),
+        ("m_StateMachine", local_ref(machine)),
+        ("m_Mask", local_ref(0)),
+        ("m_Motions", Node::Seq(Vec::new())),
+        ("m_Behaviours", Node::Seq(Vec::new())),
+        ("m_BlendingMode", text(0)),
+        ("m_SyncedLayerIndex", text(-1)),
+        ("m_DefaultWeight", text(1)),
+        ("m_IKPass", text(0)),
+        ("m_SyncedLayerAffectsTiming", text(0)),
+        ("m_Controller", local_ref(main)),
+    ])
+}
+
 /// Adds the toggle's layer to a controller's file.
 fn add_layer(
     y: &mut YamlFile,
@@ -287,20 +314,9 @@ fn add_layer(
                 ("m_Controller", local_ref(0)),
             ]));
         }
-        b.entry("m_AnimatorLayers").items_mut().push(map_of([
-            ("serializedVersion", text(5)),
-            ("m_Name", text(layer)),
-            ("m_StateMachine", local_ref(machine)),
-            ("m_Mask", local_ref(0)),
-            ("m_Motions", Node::Seq(Vec::new())),
-            ("m_Behaviours", Node::Seq(Vec::new())),
-            ("m_BlendingMode", text(0)),
-            ("m_SyncedLayerIndex", text(-1)),
-            ("m_DefaultWeight", text(1)),
-            ("m_IKPass", text(0)),
-            ("m_SyncedLayerAffectsTiming", text(0)),
-            ("m_Controller", local_ref(main)),
-        ]));
+        b.entry("m_AnimatorLayers")
+            .items_mut()
+            .push(self::layer(layer, machine, main));
         Ok(())
     })
 }
@@ -373,6 +389,7 @@ impl Session {
                     class_id: 1,
                     attribute: "m_IsActive".into(),
                     value: f32::from(u8::from(active)),
+                    end: f32::from(u8::from(active)),
                 });
             }
         }
@@ -390,6 +407,7 @@ impl Session {
                     class_id: 137,
                     attribute: format!("blendShape.{}", s.shape),
                     value,
+                    end: value,
                 });
             }
         }

@@ -19,6 +19,7 @@ use unity_assets::typehash::script_file_id;
 use crate::assets;
 use crate::fields::{Field, Schema};
 use crate::op::{Op, PropertyValue};
+use crate::tools;
 
 /// Undo steps kept.
 const MAX_UNDO: usize = 100;
@@ -56,7 +57,8 @@ pub struct Component {
     /// Its object, an index into [`Avatar::nodes`].
     pub node: usize,
     pub class_id: i32,
-    /// Class name; for scripts the C# class (`VRCPhysBone`), or `Unknown script`.
+    /// Class name; for scripts the C# class (`VRCPhysBone`), a tool's component
+    /// (`Modular Avatar Merge Armature`, `VRCFury Toggle`) or `Unknown script`.
     pub kind: String,
     pub enabled: bool,
     pub body: Node,
@@ -139,7 +141,7 @@ pub struct Session {
 }
 
 /// The script a `m_Script` reference names.
-fn script_of<'t>(trees: &'t TypeTrees, body: &Node) -> Option<&'t Script> {
+pub(crate) fn script_of<'t>(trees: &'t TypeTrees, body: &Node) -> Option<&'t Script> {
     let id = body.get("m_Script")?.get("fileID")?.as_i64()?;
     trees
         .scripts()
@@ -217,7 +219,9 @@ fn component(trees: &TypeTrees, node: usize, d: &Document) -> Component {
         class_id: d.class_id,
         kind: match d.class_id {
             114 => script_of(trees, &d.body)
-                .map_or_else(|| "Unknown script".into(), |s| s.class_name.clone()),
+                .map(|s| s.class_name.clone())
+                .or_else(|| tools::component_name(&d.body))
+                .unwrap_or_else(|| "Unknown script".into()),
             _ => d.type_name.clone(),
         },
         enabled: d
