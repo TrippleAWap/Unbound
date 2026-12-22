@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use avatar::{Op, PropertyKind, PropertyValue, Session, Toggle, bundle};
+use avatar::bundle::{self, Compression, PackOptions, Packed};
+use avatar::upload::{self, Request, Steps};
+use avatar::{Op, PropertyKind, PropertyValue, Session, Toggle};
 use import::controller::ExpressionParameter;
 use import::menu::{ControlType, Menu, MenuControl};
 use import::project::Project;
@@ -71,7 +73,7 @@ struct MaterialArgs {
     limit: Option<usize>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct RenderArgs {
     focus: Option<String>,
     #[serde(default)]
@@ -82,6 +84,24 @@ struct RenderArgs {
     parameters: Option<Map<String, Value>>,
     width: Option<u32>,
     height: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct UploadArgs {
+    #[serde(default)]
+    confirm: bool,
+    #[serde(default)]
+    new: bool,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    public: bool,
+    #[serde(default)]
+    content_warnings: Vec<String>,
+    thumbnail: Option<PathBuf>,
+    thumbnail_view: Option<RenderArgs>,
 }
 
 #[derive(Deserialize)]
@@ -204,12 +224,39 @@ fn writable(a: &FileArgs, ext: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Picks up edits the editor saved since the last call, under the unsaved ones here.
+fn sync(s: &mut Session) -> Option<String> {
+    match s.sync_recipe() {
+        Ok(None) => None,
+        Ok(Some(notes)) => {
+            let mut out = "Edits saved elsewhere since the last call were picked up.".to_string();
+            for n in notes {
+                out.push_str(&format!("\nNote: {n}"));
+            }
+            Some(out)
+        }
+        Err(e) => Some(format!("Edits saved elsewhere can't be read: {e}")),
+    }
+}
+
 impl Server {
     pub fn call(&mut self, name: &str, mut a: Value) -> Reply {
         view::ids_to_numbers(&mut a);
         if name == "open_project" {
             return self.open(args(a)?);
         }
+        let news = self.open.as_mut().and_then(|o| sync(&mut o.session));
+        match (self.run(name, a), news) {
+            (Ok(mut content), Some(n)) => {
+                content.push(text(n));
+                Ok(content)
+            }
+            (Err(e), Some(n)) => Err(format!("{e}\n{n}")),
+            (r, None) => r,
+        }
+    }
+
+    fn run(&mut self, name: &str, a: Value) -> Reply {
         let device = &mut self.device;
         let o = self
             .open
@@ -219,12 +266,12 @@ impl Server {
         match name {
             "get_project" => json_reply(&view::summary(s)),
             "save_project" => {
-                let (path, _) = s.save_recipe()?;
-                Ok(vec![text(format!(
-                    "Saved {} edits to {}",
-                    s.ops().len(),
-                    path.display()
-                ))])
+                let (path, notes) = s.save_recipe()?;
+                let mut out = format!("Saved {} edits to {}", s.ops().len(), path.display());
+                for n in notes {
+                    out.push_str(&format!("\nNote: {n}"));
+                }
+                Ok(vec![text(out)])
             }
             "export_package" => {
                 let a: FileArgs = args(a)?;
@@ -233,6 +280,7 @@ impl Server {
                 Ok(vec![text(format!("Wrote {}", a.path.display()))])
             }
             "build_avatar" => o.build(&args(a)?),
+            "upload_avatar" => o.upload(device, args(a)?),
             "list_objects" => {
                 let a: ListArgs = args(a)?;
                 let limit = a.limit.unwrap_or(200);
@@ -553,17 +601,113 @@ fn parameters(
     Ok(list)
 }
 
+/// Keeps the ID an upload reserves, and builds for it.
+struct Uploading<'a> {
+    session: &'a mut Session,
+    folders: &'a Folders,
+}
+
+impl Steps for Uploading<'_> {
+    fn reserved(&mut self, id: &str) -> Result<(), String> {
+        self.session.set_blueprint(id)
+    }
+
+    fn build(&mut self, id: &str) -> Result<Packed, String> {
+        let s = &self.session;
+        let options = PackOptions {
+            blueprint_id: Some(id.to_string()),
+            compression: Compression::Lzma,
+            ..PackOptions::default()
+        };
+        let dirs = dirs(self.folders, s)?;
+        bundle::build(s.project(), s.prefab(), &dirs, &options)
+    }
+
+    fn progress(&mut self, _: &str, _: f32) {}
+}
+
+fn dirs(folders: &Folders, s: &Session) -> Result<bundle::Dirs, String> {
+    folders.write_shaders(s.project())?;
+    Ok(bundle::Dirs {
+        shaders: folders.shaders(s.project()),
+        textures: folders.cache.join("bundle-textures"),
+        objects: folders.cache.join("bundle-objects"),
+    })
+}
+
 impl Open {
+    fn upload(&mut self, device: &mut Option<Device>, a: UploadArgs) -> Reply {
+        let id = match a.new {
+            true => None,
+            false => self.session.blueprint().map(str::to_string),
+        };
+        if !a.confirm {
+            let what = match &id {
+                Some(id) => format!("replace the build of the avatar {id}"),
+                None => format!(
+                    "make a new {} avatar {:?}",
+                    if a.public { "public" } else { "private" },
+                    a.name
+                ),
+            };
+            return Err(format!(
+                "Nothing was uploaded. This would {what} on the user's VRChat account. Ask them \
+                 whether to do that and whether they have the rights to everything in it, then \
+                 pass confirm."
+            ));
+        }
+        let image = match (&a.thumbnail, a.thumbnail_view) {
+            (Some(p), _) => {
+                let b = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
+                if !b.starts_with(b"\x89PNG") {
+                    return Err(format!("{}: not a PNG", p.display()));
+                }
+                Some(b)
+            }
+            // An update keeps its picture unless asked.
+            (None, None) if id.is_some() => None,
+            (None, view) => {
+                let view = RenderArgs {
+                    width: Some(1200),
+                    height: Some(900),
+                    ..view.unwrap_or_default()
+                };
+                let (size, px) = self.picture(device, view, &mut Vec::new())?;
+                Some(png(size, &px)?)
+            }
+        };
+        let request = Request {
+            id,
+            name: a.name,
+            description: a.description,
+            public: a.public,
+            warnings: a.content_warnings,
+            image,
+        };
+        let mut steps = Uploading {
+            session: &mut self.session,
+            folders: &self.folders,
+        };
+        let done = upload::upload_live(&request, &mut steps)?;
+        self.session.set_blueprint(&done.id)?;
+        let mut out = format!(
+            "{} {:?} ({}, {:.1} MB)",
+            if done.new { "Uploaded" } else { "Updated" },
+            done.name,
+            done.id,
+            done.bytes as f64 / 1e6
+        );
+        for w in &done.warnings {
+            out.push_str(&format!("\nLeft out: {w}"));
+        }
+        Ok(vec![text(out)])
+    }
+
     fn build(&self, a: &FileArgs) -> Reply {
         writable(a, "vrca")?;
         let s = &self.session;
-        self.folders.write_shaders(s.project())?;
-        let dirs = bundle::Dirs {
-            shaders: self.folders.shaders(s.project()),
-            textures: self.folders.cache.join("bundle-textures"),
-            objects: self.folders.cache.join("bundle-objects"),
-        };
-        let packed = bundle::save(s.project(), s.prefab(), &dirs, None, &a.path)?;
+        let dirs = dirs(&self.folders, s)?;
+        let packed = bundle::save(s.project(), s.prefab(), &dirs, s.blueprint(), &a.path)?;
         let mut out = format!(
             "Wrote {} ({:.1} MB, {} objects)",
             a.path.display(),
@@ -638,9 +782,22 @@ impl Open {
 
     fn render(&mut self, device: &mut Option<Device>, a: RenderArgs) -> Reply {
         let mut remarks = Vec::new();
+        let (size, px) = self.picture(device, a, &mut remarks)?;
+        let data = base64(&png(size, &px)?);
+        let image = json!({ "type": "image", "mimeType": "image/png", "data": data });
+        Ok(vec![image, text(remarks.join("\n"))])
+    }
+
+    /// Renders the avatar as `a` asks: size and RGBA pixels.
+    fn picture(
+        &mut self,
+        device: &mut Option<Device>,
+        a: RenderArgs,
+        remarks: &mut Vec<String>,
+    ) -> Result<((u32, u32), Vec<u8>), String> {
         let state = match &a.parameters {
             None => AnimState::rest(self.session.avatar()),
-            Some(values) => self.play(values, &mut remarks)?,
+            Some(values) => self.play(values, remarks)?,
         };
         let focus = match &a.focus {
             Some(f) => Some(self.session.find_object(f)?),
@@ -671,9 +828,7 @@ impl Open {
         let mb = scene.memory.textures as f64 / f64::from(1 << 20);
         remarks.push(format!("Texture memory: {mb:.0} MB"));
         remarks.extend(scene.warnings.iter().take(10).cloned());
-        let data = base64(&png(size, &px)?);
-        let image = json!({ "type": "image", "mimeType": "image/png", "data": data });
-        Ok(vec![image, text(remarks.join("\n"))])
+        Ok((size, px))
     }
 
     /// The avatar's look after its animators ran on these parameter values.

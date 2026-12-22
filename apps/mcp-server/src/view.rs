@@ -60,6 +60,7 @@ pub fn summary(s: &Session) -> Value {
         "components": counts,
         "expression_parameters": s.parameters().len(),
         "parameter_bits": format!("{bits} of {MAX_PARAMETER_BITS}"),
+        "uploads_to": s.blueprint(),
         "edits": s.ops().len(),
         "unsaved_changes": s.dirty(),
         "import_warnings": av.warnings,

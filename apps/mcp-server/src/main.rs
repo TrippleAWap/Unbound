@@ -20,7 +20,8 @@ Open one with open_project, look around with list_objects and inspect_object, ed
 render_avatar and avatar_performance, then save_project. Objects are named by path below the \
 avatar root (\"Armature/Hips\"), by a name no other object has, or by the #id shown for \
 duplicates. Every edit can be undone. The package itself is never changed: edits are saved \
-beside it and also show in the Unbound editor. Nothing is uploaded to VRChat.";
+beside it, and what you or the Unbound editor save shows up in the other. upload_avatar writes to \
+the user's VRChat account: call it only when they ask for an upload.";
 
 fn send(v: &Value) {
     let mut out = std::io::stdout().lock();

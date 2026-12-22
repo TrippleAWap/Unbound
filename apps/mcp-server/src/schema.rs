@@ -111,6 +111,7 @@ fn project_tools() -> Vec<Value> {
                 "overwrite": boolean("Replace the file if it exists."),
             }),
         ),
+        upload_tool(),
         tool(
             "undo",
             "Undoes the last edits.",
@@ -124,6 +125,40 @@ fn project_tools() -> Vec<Value> {
             json!({ "steps": integer("How many. Default 1.") }),
         ),
     ]
+}
+
+fn upload_tool() -> Value {
+    let warnings = avatar::upload::WARNINGS.map(|(tag, _)| tag);
+    let view = json!({
+        "type": "object",
+        "description": "Renders the thumbnail from this view instead; the arguments of render_avatar.",
+        "properties": {
+            "focus": string("Object to frame."),
+            "yaw": number("Degrees around the avatar."),
+            "pitch": number("Degrees from above."),
+            "zoom": number("Above 1 is closer."),
+            "parameters": map("Expression parameter values to pose it with."),
+        },
+    });
+    let mut t = tool(
+        "upload_avatar",
+        "Builds the avatar and uploads it to the VRChat account the VRChat app is signed in to: over the avatar it was last uploaded as (or whose ID the prefab carries), else as a new one. An update changes the build only; name, visibility and warnings stay as they are on VRChat. Takes many minutes.",
+        &["confirm"],
+        json!({
+            "confirm": boolean("true only after the user agreed to this upload and that they have the rights to everything in it. Without it nothing is sent, and you learn what would happen."),
+            "new": boolean("Make a new avatar even if there is one to update."),
+            "name": string("New avatar: its name."),
+            "description": string("New avatar: its description."),
+            "public": boolean("New avatar: anyone can use it. Default false."),
+            "content_warnings": { "type": "array", "items": { "enum": warnings }, "description": "New avatar: VRChat's content warnings that apply." },
+            "thumbnail": string("A PNG file. Default: a new avatar gets a render from the front, an update keeps its picture."),
+            "thumbnail_view": view,
+        }),
+    );
+    t["annotations"] = json!({
+        "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true,
+    });
+    t
 }
 
 fn reading_tools() -> Vec<Value> {
