@@ -57,30 +57,24 @@ pub fn compile_jobs() -> usize {
         .max(1)
 }
 
-/// `f` over `items` on up to [`compile_jobs`] threads, in order; stops at the first error.
-fn par_try_map<T: Sync, R: Send>(
-    items: &[T],
-    f: impl Fn(&T) -> Result<R, String> + Sync,
-) -> Result<Vec<R>, String> {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+/// `f` over `items` on up to [`compile_jobs`] threads, in order.
+fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let jobs = compile_jobs().min(items.len());
     if jobs <= 1 {
         return items.iter().map(f).collect();
     }
     let next = AtomicUsize::new(0);
-    let failed = AtomicBool::new(false);
-    let mut done: Vec<(usize, Result<R, String>)> = std::thread::scope(|s| {
+    let mut done: Vec<(usize, R)> = std::thread::scope(|s| {
         let workers: Vec<_> = (0..jobs)
             .map(|_| {
                 s.spawn(|| {
                     shader_compiler::d3d::lower_thread_priority();
                     let mut out = Vec::new();
-                    while !failed.load(Ordering::Relaxed) {
+                    loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(item) = items.get(i) else { break };
-                        let r = f(item);
-                        failed.fetch_or(r.is_err(), Ordering::Relaxed);
-                        out.push((i, r));
+                        out.push((i, f(item)));
                     }
                     out
                 })
@@ -92,10 +86,7 @@ fn par_try_map<T: Sync, R: Send>(
             .collect()
     });
     done.sort_by_key(|(i, _)| *i);
-    if let Some(e) = done.iter().find_map(|(_, r)| r.as_ref().err()) {
-        return Err(e.clone());
-    }
-    Ok(done.into_iter().filter_map(|(_, r)| r.ok()).collect())
+    done.into_iter().map(|(_, r)| r).collect()
 }
 
 /// A built shader: TypeTree JSON for class 48 plus the uncompressed d3d11 blob.
@@ -902,14 +893,15 @@ fn plan_pass<'a>(
     })
 }
 
+/// The programs of a pass per stage, or why it doesn't compile.
+type CompiledPass = Result<Vec<Vec<Program>>, String>;
+
 /// Compiles every variant of every planned pass in one pool, fragment stages first (they are
 /// the expensive ones: a locked Poiyomi ForwardBase fragment takes seconds, a vertex stage
 /// a tenth of that), so no stage waits for another's stragglers. Returns the programs per pass,
-/// per stage, in variant order. Variants that preprocess to the same text are compiled once.
-fn compile_passes(
-    plans: &[PassPlan<'_>],
-    table: &KeywordTable,
-) -> Result<Vec<Vec<Vec<Program>>>, String> {
+/// per stage, in variant order, or why a pass doesn't compile. Variants that preprocess to the
+/// same text are compiled once.
+fn compile_passes(plans: &[PassPlan<'_>], table: &KeywordTable) -> Vec<CompiledPass> {
     let mut jobs: Vec<(usize, usize, usize)> = Vec::new();
     for (p, plan) in plans.iter().enumerate() {
         for (s, st) in plan.stages.iter().enumerate() {
@@ -921,13 +913,15 @@ fn compile_passes(
         (&plans[p].unit, st, &st.variants.variants[v])
     };
     let files = FileHashes::default();
-    let keys = par_try_map(&jobs, |j| {
+    let keys = par_map(&jobs, |j| {
         let (unit, st, v) = request(j);
         unit.key(st.stage, &st.entry, &st.variants, v, table, &files)
-    })?;
+    });
     let mut first: HashMap<[u8; 16], usize> = HashMap::new();
     for (i, k) in keys.iter().enumerate() {
-        first.entry(*k).or_insert(i);
+        if let Ok(k) = k {
+            first.entry(*k).or_insert(i);
+        }
     }
     let mut unique: Vec<usize> = first.into_values().collect();
     unique.sort_by_key(|&i| {
@@ -936,20 +930,30 @@ fn compile_passes(
             i,
         )
     });
-    let compiled = par_try_map(&unique, |&i| {
+    let compiled = par_map(&unique, |&i| {
         let (unit, st, v) = request(&jobs[i]);
-        unit.compile_keyed(st.stage, &st.entry, &st.variants, v, table, &keys[i])
-    })?;
-    let by_key: HashMap<[u8; 16], Program> =
-        unique.iter().map(|&i| keys[i]).zip(compiled).collect();
-    let mut out: Vec<Vec<Vec<Program>>> = plans
+        let key = keys[i].as_ref().expect("only jobs with a key are unique");
+        let made = unit.compile_keyed(st.stage, &st.entry, &st.variants, v, table, key);
+        (*key, made)
+    });
+    let by_key: HashMap<[u8; 16], Result<Program, String>> = compiled.into_iter().collect();
+    let mut out: Vec<CompiledPass> = plans
         .iter()
-        .map(|p| p.stages.iter().map(|_| Vec::new()).collect())
+        .map(|p| Ok(p.stages.iter().map(|_| Vec::new()).collect()))
         .collect();
-    for (&(p, s, _), k) in jobs.iter().zip(&keys) {
-        out[p][s].push(by_key[k].clone());
+    for (&(p, s, _), key) in jobs.iter().zip(&keys) {
+        let program = key.as_ref().map_err(Clone::clone);
+        match program.and_then(|k| by_key[k].clone()) {
+            Ok(program) => {
+                if let Ok(stages) = &mut out[p] {
+                    stages[s].push(program);
+                }
+            }
+            Err(e) if out[p].is_ok() => out[p] = Err(e),
+            Err(_) => {}
+        }
     }
-    Ok(out)
+    out
 }
 
 /// A pass's JSON from its plan and compiled programs; adds its entries to `blob`.
@@ -1236,8 +1240,17 @@ pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, Str
                 }
             }
         }
+        let programs = compile_passes(&plans, &table);
+        for (plan, made) in plans.iter().zip(&programs) {
+            let Err(e) = made else { continue };
+            // lilToon has such a pass, which doesn't compile in Unity either.
+            if light_mode(sub, plan.pass).as_deref() != Some("NEVER") {
+                warnings.push(format!("{}: a pass is left out: {e}", shader.name));
+            }
+            skipped.get_or_insert_with(|| e.clone());
+        }
         // Nothing left of a subshader that had passes: the next one, as if unsupported.
-        if plans.is_empty()
+        if programs.iter().all(Result::is_err)
             && let Some(e) = skipped
         {
             if shader.subshaders.len() == 1 {
@@ -1245,18 +1258,22 @@ pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, Str
             }
             continue;
         }
-        let programs = compile_passes(&plans, &table)?;
-        for st in plans.iter().flat_map(|p| &p.stages) {
+        let compiled = plans.iter().zip(&programs).filter(|(_, made)| made.is_ok());
+        for st in compiled.flat_map(|(plan, _)| &plan.stages) {
             if !kinds.contains(&st.key) {
                 kinds.push(st.key);
             }
         }
         let mut passes = Vec::new();
         for slot in slots {
-            passes.push(match slot {
-                Slot::Grab(json) => json,
-                Slot::Plan(i) => finish_pass(&shader, sub, &plans[i], &programs[i], &mut blob)?,
-            });
+            match slot {
+                Slot::Grab(json) => passes.push(json),
+                Slot::Plan(i) => {
+                    if let Ok(programs) = &programs[i] {
+                        passes.push(finish_pass(&shader, sub, &plans[i], programs, &mut blob)?);
+                    }
+                }
+            }
         }
         subshaders.push(json!({
             "m_Passes": passes,

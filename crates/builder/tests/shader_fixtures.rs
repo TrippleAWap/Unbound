@@ -390,3 +390,31 @@ fn passes_without_code_and_our_own_shaders_compile() {
         assert_eq!(built.as_array().unwrap().len(), passes, "{file}");
     }
 }
+
+#[test]
+#[ignore = "needs fixtures/large/builtin_shaders-2022.3.22f1 (tools/fetch-builtin-shaders.ps1)"]
+fn a_pass_that_does_not_compile_is_left_out() {
+    let pass = |body: &str| {
+        format!(
+            "Pass {{ HLSLPROGRAM
+                #pragma vertex vert
+                #pragma fragment frag
+                float4 vert(float4 p : POSITION) : SV_Position {{ return p; }}
+                float4 frag() : SV_Target {{ {body} }}
+            ENDHLSL }}"
+        )
+    };
+    let shader = |passes: String| format!("Shader \"T\" {{ SubShader {{ {passes} }} }}");
+    let (good, bad) = (pass("return 1;"), pass("return nothing;"));
+
+    let b = build_shader(&shader(format!("{bad} {good}")), &options(&[])).unwrap();
+    let passes = &b.json["m_ParsedForm"]["m_SubShaders"][0]["m_Passes"];
+    assert_eq!(passes.as_array().unwrap().len(), 1);
+    let [warning] = &b.warnings[..] else {
+        panic!("{:?}", b.warnings);
+    };
+    assert!(warning.contains("a pass is left out") && warning.contains("nothing"));
+
+    let e = build_shader(&shader(bad), &options(&[])).err();
+    assert!(e.is_some_and(|e| e.contains("nothing")));
+}

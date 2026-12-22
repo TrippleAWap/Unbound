@@ -183,6 +183,8 @@ pub struct IncludeUse {
 /// Open include files by data pointer: (directory, contents).
 type OpenFiles = HashMap<usize, (PathBuf, Box<[u8]>)>;
 
+/// One mistake often causes hundreds of errors.
+const MAX_ERRORS_SHOWN: usize = 5;
 const E_FAIL: Hresult = 0x8000_4005_u32 as i32;
 
 unsafe extern "system" fn include_open(
@@ -316,7 +318,16 @@ pub fn compile(
     let code = unsafe { take_blob(code) };
     let messages = String::from_utf8_lossy(&unsafe { take_blob(errors) }).into_owned();
     if hr < 0 {
-        return Err(format!("D3DCompile failed ({:#x}): {messages}", hr as u32));
+        let mut reasons: Vec<&str> = messages
+            .lines()
+            .filter(|l| !l.contains(": warning X") && !l.trim().is_empty())
+            .collect();
+        reasons.truncate(MAX_ERRORS_SHOWN);
+        return Err(format!(
+            "D3DCompile failed ({:#x}): {}",
+            hr as u32,
+            reasons.join("\n")
+        ));
     }
     Ok(Compiled {
         dxbc: code,
