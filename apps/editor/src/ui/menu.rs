@@ -3,17 +3,19 @@
 //! selected control (mockup F8).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use avatar::Session;
 use egui::{
     Align2, Color32, FontId, Frame, Margin, Pos2, RichText, Sense, Shape, Stroke, TextureHandle,
-    Ui, pos2, vec2,
+    Ui, Vec2, pos2, vec2,
 };
 use import::controller::ExpressionParameter;
 use import::menu::{ControlType, MAX_CONTROLS, Menu, MenuControl, MenuTree};
 use import::project::Project;
 
 use super::inspector::{Picker, asset_name};
+use super::menu_icons::{Icon, MenuIcons};
 use super::toggles::picked_asset;
 use super::widgets::{button, elide};
 use crate::theme::{Palette, semibold};
@@ -31,6 +33,8 @@ pub struct MenuUi {
     puppet: Option<usize>,
     /// Texture GUID → icon (`None` when it can't be decoded).
     icons: HashMap<String, Option<TextureHandle>>,
+    /// The menu's own icons.
+    drawn: MenuIcons,
     /// It is the menu a build makes, not the one being edited.
     built: bool,
 }
@@ -119,6 +123,18 @@ fn active(c: &MenuControl, params: &Params) -> bool {
         && params.get(&c.parameter).is_some_and(|v| v == c.value)
 }
 
+fn badge(ty: ControlType, is_active: bool) -> Icon {
+    match ty {
+        ControlType::Toggle if is_active => Icon::ToggleOn,
+        ControlType::Toggle => Icon::ToggleOff,
+        ControlType::Button if is_active => Icon::ButtonOn,
+        ControlType::Button => Icon::ButtonOff,
+        ControlType::SubMenu => Icon::Folder,
+        ControlType::TwoAxisPuppet | ControlType::FourAxisPuppet => Icon::Axis,
+        ControlType::RadialPuppet => Icon::Radial,
+    }
+}
+
 fn icon(
     ctx: &egui::Context,
     project: &Project,
@@ -149,189 +165,193 @@ fn icon(
         .clone()
 }
 
-/// Points along a circle from angle `a0` to `a1` (radians, clockwise from 12 o'clock).
-fn arc(c: Pos2, r: f32, a0: f32, a1: f32) -> Vec<Pos2> {
-    let steps = (((a1 - a0) / 0.06).ceil() as usize).max(2);
-    (0..=steps)
-        .map(|i| {
-            let a = a0 + (a1 - a0) * i as f32 / steps as f32;
-            c + vec2(a.sin(), -a.cos()) * r
-        })
-        .collect()
-}
-
-/// VRChat's action menu colors, sampled from in-game screenshots: a translucent dark disc,
-/// a green selection that brightens toward the rim, and a green ring cursor in the hub.
+/// Measures of VRChat's action menu, in the units of its canvas, where the disc is 512 across,
+/// and its colors.
 mod vrc {
     use egui::Color32;
 
-    /// The disc (idle slices and hub), translucent over the scene behind it.
-    pub const RIM: Color32 = Color32::from_rgba_premultiplied(12, 10, 15, 205);
-    pub const CORE: Color32 = RIM;
-    /// The selected slice: darker near the hub, brighter at the rim.
-    pub const CORE_SEL: Color32 = Color32::from_rgb(34, 106, 83);
-    pub const RIM_SEL: Color32 = Color32::from_rgb(18, 160, 114);
-    /// Slice dividers and the hub ring: slightly darker than the disc.
-    pub const BORDER: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 110);
-    /// The disc's faint outer edge.
-    pub const EDGE: Color32 = Color32::from_rgba_premultiplied(22, 22, 24, 22);
-    pub const HUB: Color32 = Color32::from_rgba_premultiplied(18, 15, 21, 215);
-    /// The hub cursor's rings.
-    pub const CURSOR: Color32 = Color32::from_rgb(29, 128, 94);
-    /// Type badges behind the small glyphs.
-    pub const BADGE: Color32 = Color32::from_rgba_premultiplied(48, 48, 52, 230);
+    pub const RIM: f32 = 256.0;
+    pub const HUB: f32 = 96.0;
+    pub const CONTROL_DISTANCE: f32 = 178.0;
+    pub const ICON: f32 = 115.0;
+    pub const LABEL_BELOW_ICON: f32 = 57.6;
+    pub const LABEL_SIZE: [f32; 2] = [120.0, 43.0];
+    pub const LABEL_FONTS: [f32; 4] = [21.6, 19.8, 18.0, 16.2];
+    pub const JOYSTICK: f32 = 128.0;
+    /// Degrees per second of the arrows around what is on.
+    pub const SPIN: f32 = 200.0;
+
+    pub const PUPPET_HUB: f32 = 64.0;
+    pub const RADIAL_RIM: f32 = 128.0;
+    pub const AXIS_RIM: f32 = 160.0;
+    pub const PUPPET_JOYSTICK: f32 = 100.0;
+    pub const AXIS_REACH: f32 = 110.0;
+    /// Width of the lines along the rims.
+    pub const EDGE: f32 = 3.75;
+    pub const PUPPET_EDGE: f32 = 3.0;
+    pub const TITLE_SIZE: [f32; 2] = [250.0, 75.0];
+    /// From a puppet's rim to the middle of its title.
+    pub const TITLE_ABOVE: f32 = 41.0;
+
+    pub const DISC: Color32 = Color32::from_rgb(0x20, 0x95, 0x9c);
+    pub const CENTER: Color32 = Color32::from_rgb(0x2e, 0x33, 0x3d);
+    pub const SELECTION: Color32 = Color32::from_rgb(0x00, 0x83, 0x89);
+    pub const HIGHLIGHT: Color32 = Color32::from_rgb(0x2b, 0xaa, 0xc1);
+    pub const POINTER: Color32 = Color32::from_rgb(0x6a, 0xe3, 0xf9);
+    pub const TITLE: Color32 = Color32::from_rgb(7, 7, 7);
+    pub const TITLE_EDGE: Color32 = Color32::from_rgb(15, 15, 15);
+    pub const VALUE_BOX: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 200);
 }
 
-fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    // Color32 stores premultiplied alpha, which interpolates linearly.
-    Color32::from_rgba_premultiplied(
-        m(a.r(), b.r()),
-        m(a.g(), b.g()),
-        m(a.b(), b.b()),
-        m(a.a(), b.a()),
-    )
+/// A color dimmed by a gray level of 0 to 255.
+fn shade(color: Color32, level: f32) -> Color32 {
+    let dim = |v: u8| (f32::from(v) * level / 255.0).round() as u8;
+    Color32::from_rgb(dim(color.r()), dim(color.g()), dim(color.b()))
 }
 
-/// An annulus sector filled with VRChat's centre-to-rim gradient (`core` at the centre,
-/// `rim` at radius `r_out`).
-#[allow(clippy::too_many_arguments)]
-fn gradient_sector(
-    painter: &egui::Painter,
-    c: Pos2,
-    r_in: f32,
-    r_out: f32,
-    a0: f32,
-    a1: f32,
-    core: Color32,
-    rim: Color32,
-) {
-    let inner = arc(c, r_in, a0, a1);
-    let outer = arc(c, r_out, a0, a1);
-    let (ci, co) = (lerp(core, rim, r_in / r_out), rim);
-    let mut m = egui::Mesh::default();
-    for (a, b) in inner.iter().zip(&outer) {
-        m.colored_vertex(*a, ci);
-        m.colored_vertex(*b, co);
-    }
-    for k in 0..inner.len() as u32 - 1 {
-        let i = k * 2;
-        m.add_triangle(i, i + 1, i + 2);
-        m.add_triangle(i + 1, i + 3, i + 2);
-    }
-    painter.add(Shape::mesh(m));
+/// `over` on `under`, mixed in linear light as the game does.
+fn blend(under: Color32, over: Color32, alpha: f32) -> Color32 {
+    let (under, over) = (egui::Rgba::from(under), egui::Rgba::from(over));
+    (under * (1.0 - alpha) + over * alpha).into()
 }
 
-fn dir(a: f32) -> egui::Vec2 {
+/// The menu's disc at `t` from the hub (0) to the rim (1).
+fn disc_color(t: f32) -> Color32 {
+    shade(vrc::DISC, egui::lerp(145.0..=93.0, t))
+}
+
+fn puppet_color() -> Color32 {
+    shade(vrc::DISC, 103.0)
+}
+
+/// How much of a selected slice's color shows: more towards the rim.
+fn selection_alpha(t: f32) -> f32 {
+    (t + t * t * (3.0 - 2.0 * t)) / 2.0
+}
+
+/// The direction of an angle, clockwise from 12 o'clock.
+fn dir(a: f32) -> Vec2 {
     vec2(a.sin(), -a.cos())
 }
 
-/// A small type glyph drawn in white, centred on `c`, `s` across.
-fn glyph(painter: &egui::Painter, c: Pos2, s: f32, ty: ControlType) {
-    let st = Stroke::new((s * 0.12).max(1.2), Color32::WHITE);
-    let h = s / 2.0;
-    match ty {
-        ControlType::Toggle => {
-            let pts = vec![
-                c + vec2(-h * 0.6, -h * 0.75),
-                c + vec2(h * 0.8, 0.0),
-                c + vec2(-h * 0.6, h * 0.75),
-            ];
-            painter.add(Shape::closed_line(pts, st));
-        }
-        ControlType::SubMenu => {
-            for k in -1..=1 {
-                let y = c.y + k as f32 * h * 0.6;
-                painter.circle_filled(pos2(c.x - h * 0.6, y), st.width * 0.7, Color32::WHITE);
-                painter.line_segment([pos2(c.x - h * 0.25, y), pos2(c.x + h * 0.8, y)], st);
+/// The angle of a direction, from 0 to a full turn.
+fn angle_of(d: Vec2) -> f32 {
+    d.x.atan2(-d.y).rem_euclid(std::f32::consts::TAU)
+}
+
+/// Draws around a center in the units of VRChat's canvas.
+struct Dial<'a> {
+    painter: &'a egui::Painter,
+    icons: &'a mut MenuIcons,
+    c: Pos2,
+    /// Points per unit.
+    unit: f32,
+}
+
+impl Dial<'_> {
+    fn at(&self, angle: f32, distance: f32) -> Pos2 {
+        self.c + dir(angle) * distance * self.unit
+    }
+
+    /// The disc between two radii and angles, colored by the way from the inner to the outer.
+    fn sector(&self, radii: [f32; 2], angles: [f32; 2], color: impl Fn(f32) -> Color32) {
+        const BANDS: u32 = 8;
+        const STEP: f32 = 0.05;
+        let steps = ((angles[1] - angles[0]) / STEP).ceil().max(1.0) as u32;
+        let mut mesh = egui::Mesh::default();
+        for band in 0..=BANDS {
+            let t = band as f32 / BANDS as f32;
+            let (r, color) = (egui::lerp(radii[0]..=radii[1], t), color(t));
+            for i in 0..=steps {
+                let a = egui::lerp(angles[0]..=angles[1], i as f32 / steps as f32);
+                mesh.colored_vertex(self.at(a, r), color);
             }
         }
-        ControlType::TwoAxisPuppet => {
-            painter.line_segment([c - vec2(h * 0.8, 0.0), c + vec2(h * 0.8, 0.0)], st);
-            painter.line_segment([c - vec2(0.0, h * 0.8), c + vec2(0.0, h * 0.8)], st);
-            painter.circle_stroke(c, h * 0.35, st);
+        let row = steps + 1;
+        for i in (0..BANDS).flat_map(|band| (0..steps).map(move |i| band * row + i)) {
+            mesh.add_triangle(i, i + 1, i + row);
+            mesh.add_triangle(i + 1, i + row + 1, i + row);
         }
-        ControlType::FourAxisPuppet => {
-            for a in [0.0f32, 90.0, 180.0, 270.0] {
-                let d = dir(a.to_radians());
-                let tip = c + d * h * 0.85;
-                let side = vec2(-d.y, d.x) * h * 0.3;
-                painter.add(Shape::convex_polygon(
-                    vec![tip, tip - d * h * 0.4 + side, tip - d * h * 0.4 - side],
-                    Color32::WHITE,
-                    Stroke::NONE,
-                ));
+        self.painter.add(Shape::mesh(mesh));
+    }
+
+    /// A round line inside a radius.
+    fn edge(&self, outer: f32, width: f32, color: Color32) {
+        let r = (outer - width / 2.0) * self.unit;
+        let stroke = Stroke::new(width * self.unit, color);
+        self.painter.circle_stroke(self.c, r, stroke);
+    }
+
+    /// A line along a radius that fades outwards.
+    fn divider(&self, a: f32, radii: [f32; 2]) {
+        const HALF_WIDTH: f32 = 2.0;
+        let across = vec2(a.cos(), a.sin()) * HALF_WIDTH * self.unit;
+        let mut mesh = egui::Mesh::default();
+        for (r, alpha) in [(radii[0], 0.21), (radii[1], 0.0)] {
+            for side in [-across, across] {
+                let color = vrc::HIGHLIGHT.gamma_multiply(alpha);
+                mesh.colored_vertex(self.at(a, r) + side, color);
             }
         }
-        ControlType::RadialPuppet => {
-            painter.add(Shape::line(
-                arc(c, h * 0.7, 0.6, std::f32::consts::TAU - 0.2),
-                st,
-            ));
-            painter.circle_filled(c, st.width, Color32::WHITE);
-        }
-        ControlType::Button => {}
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(1, 3, 2);
+        self.painter.add(Shape::mesh(mesh));
     }
-}
 
-/// The Back slice icon: a house in the root menu, a return arrow elsewhere.
-fn back_icon(painter: &egui::Painter, c: Pos2, s: f32, root: bool) {
-    let st = Stroke::new((s * 0.08).max(1.5), Color32::WHITE);
-    let h = s / 2.0;
-    if root {
-        let pts = vec![
-            c + vec2(-h * 0.7, -h * 0.05),
-            c + vec2(0.0, -h * 0.75),
-            c + vec2(h * 0.7, -h * 0.05),
-            c + vec2(h * 0.5, -h * 0.05),
-            c + vec2(h * 0.5, h * 0.7),
-            c + vec2(-h * 0.5, h * 0.7),
-            c + vec2(-h * 0.5, -h * 0.05),
-        ];
-        painter.add(Shape::closed_line(pts, st));
-    } else {
-        let a = arc(c + vec2(0.0, h * 0.1), h * 0.55, -1.2, 1.9);
-        let tip = a[0];
-        painter.add(Shape::line(a, st));
-        painter.add(Shape::convex_polygon(
-            vec![
-                tip + vec2(-h * 0.35, -h * 0.05),
-                tip + vec2(h * 0.15, -h * 0.3),
-                tip + vec2(h * 0.1, h * 0.25),
-            ],
-            Color32::WHITE,
-            Stroke::NONE,
-        ));
+    fn icon(&mut self, at: Pos2, size: f32, icon: Icon, tint: Color32) {
+        self.turned_icon(at, size, icon, tint, 0.0);
     }
-}
 
-/// The placeholder icon for controls without one.
-fn default_icon(painter: &egui::Painter, c: Pos2, s: f32) {
-    let st = Stroke::new((s * 0.07).max(1.2), Color32::from_white_alpha(220));
-    painter.circle_stroke(c, s * 0.38, st);
-    painter.circle_filled(c, s * 0.12, Color32::from_white_alpha(220));
-}
+    fn turned_icon(&mut self, at: Pos2, size: f32, icon: Icon, tint: Color32, angle: f32) {
+        let texture = self.icons.get(self.painter.ctx(), icon);
+        let rect = egui::Rect::from_center_size(at, vec2(size, size) * self.unit);
+        let whole = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        let mut mesh = egui::Mesh::with_texture(texture);
+        mesh.add_rect_with_uv(rect, whole, tint);
+        mesh.rotate(egui::emath::Rot2::from_angle(angle), at);
+        self.painter.add(Shape::mesh(mesh));
+    }
 
-/// VRChat's "running" mark on an active toggle or button: two arrows circling the icon.
-fn running(painter: &egui::Painter, c: Pos2, r: f32, t: f32) {
-    let st = Stroke::new((r * 0.12).max(2.0), Color32::from_white_alpha(215));
-    for k in 0..2 {
-        let a0 = t + k as f32 * std::f32::consts::PI;
-        let a1 = a0 + 2.2;
-        painter.add(Shape::line(arc(c, r, a0, a1), st));
-        let tip = c + dir(a1) * r;
-        let fwd = vec2(a1.cos(), a1.sin());
-        let out = dir(a1);
-        painter.add(Shape::convex_polygon(
-            vec![
-                tip + fwd * r * 0.32,
-                tip - out * r * 0.24,
-                tip + out * r * 0.24,
-            ],
-            Color32::from_white_alpha(215),
-            Stroke::NONE,
-        ));
+    /// Centered text in the first of some font sizes that fits, or the last.
+    fn label(&self, at: Pos2, text: &str, size: [f32; 2], fonts: &[f32]) {
+        let [width, height] = size.map(|v| v * self.unit);
+        let layout = |font: &f32| {
+            let font = FontId::proportional(font * self.unit);
+            let text = text.to_string();
+            let mut job = egui::text::LayoutJob::simple(text, font, Color32::WHITE, width);
+            job.halign = egui::Align::Center;
+            self.painter.layout_job(job)
+        };
+        let fits = |galley: &Arc<egui::Galley>| galley.size().y <= height;
+        let galley = fonts.iter().map(layout).find(fits);
+        let Some(galley) = galley.or_else(|| fonts.last().map(layout)) else {
+            return;
+        };
+        let top = at - vec2(0.0, galley.size().y / 2.0);
+        let shadow = Color32::from_black_alpha(150);
+        let below = top + Vec2::splat(1.5 * self.unit);
+        self.painter
+            .galley_with_override_text_color(below, galley.clone(), shadow);
+        self.painter.galley(top, galley, Color32::WHITE);
+    }
+
+    fn value_box(&self, at: Pos2, value: f32, size: [f32; 2], font: f32) {
+        let r = egui::Rect::from_center_size(at, Vec2::from(size) * self.unit);
+        self.painter
+            .rect_filled(r, 16.0 * self.unit, vrc::VALUE_BOX);
+        let percent = format!("{:.0}%", value.clamp(0.0, 1.0) * 100.0);
+        self.label(at, &percent, size, &[font]);
+    }
+
+    /// The round background around a hub, with lines of `edge` (width, gray level) on both rims.
+    fn disc(&self, radii: [f32; 2], edge: (f32, f32), color: impl Fn(f32) -> Color32) {
+        let [hub, rim] = radii;
+        let (width, level) = edge;
+        self.painter
+            .circle_filled(self.c, hub * self.unit, vrc::CENTER);
+        self.sector(radii, [0.0, std::f32::consts::TAU], color);
+        self.edge(rim, width, shade(vrc::DISC, level));
+        self.edge(hub + width, width, shade(vrc::DISC, level));
     }
 }
 
@@ -415,10 +435,13 @@ pub fn preview(
         });
     });
 
-    let size = (full.width().min(full.height() - 120.0) * 0.82).clamp(240.0, 480.0);
-    let c = full.center() - vec2(0.0, 12.0);
-    let r_out = size / 2.0;
-    let r_hub = size / 6.0;
+    const HEADER: f32 = 48.0;
+    const BREADCRUMB: f32 = 40.0;
+    let height = full.height() - HEADER - BREADCRUMB;
+    let size = (full.width() - 24.0).min(height).clamp(240.0, 540.0);
+    let c = full.center() + vec2(0.0, (HEADER - BREADCRUMB) / 2.0);
+    let unit = size / (2.0 * vrc::RIM);
+    let (r_out, r_hub) = (vrc::RIM * unit, vrc::HUB * unit);
     let rect = egui::Rect::from_center_size(c, vec2(size, size));
     let resp = ui.interact(
         rect,
@@ -427,22 +450,17 @@ pub fn preview(
     );
     let painter = ui.painter_at(full);
     let ptr = resp.hover_pos().or(resp.interact_pointer_pos());
-    let in_hub = ptr.is_some_and(|q| (q - c).length() < r_hub);
+    let mut dial = Dial {
+        painter: &painter,
+        icons: &mut st.drawn,
+        c,
+        unit,
+    };
 
     if let Some(pi) = st.puppet.filter(|&i| i < n) {
-        puppet(
-            &painter,
-            c,
-            r_out,
-            r_hub,
-            &resp,
-            &tree.menus[st.at].controls[pi].clone(),
-            params,
-            in_hub,
-        );
-        if resp.clicked() && in_hub {
-            let ctl = &tree.menus[st.at].controls[pi];
-            params.set(&ctl.parameter.clone(), 0.0);
+        let ctl = &tree.menus[st.at].controls[pi];
+        if puppet(&mut dial, &resp, ctl, params) {
+            params.set(&ctl.parameter, 0.0);
             st.puppet = None;
         }
     } else {
@@ -453,114 +471,70 @@ pub fn preview(
         let hit = ptr.and_then(|q| {
             let d = q - c;
             let r = d.length();
-            (r >= r_hub && r <= r_out).then(|| {
-                let a = d.x.atan2(-d.y).rem_euclid(tau);
-                ((a / step).round() as usize) % slices
-            })
+            (r >= r_hub && r <= r_out).then(|| ((angle_of(d) / step).round() as usize) % slices)
         });
-        for k in 0..slices {
-            let (a0, a1) = (k as f32 * step - step / 2.0, k as f32 * step + step / 2.0);
-            let selected = k > 0 && st.sel == Some(k - 1);
-            let hovered = hit == Some(k);
-            let (core, rim) = if selected {
-                (vrc::CORE_SEL, vrc::RIM_SEL)
-            } else if hovered {
-                (
-                    Color32::from_rgba_premultiplied(17, 53, 41, 220),
-                    Color32::from_rgba_premultiplied(9, 80, 57, 220),
-                )
-            } else {
-                (vrc::CORE, vrc::RIM)
-            };
-            // Split wide slices so each mesh piece stays small.
-            let parts = ((a1 - a0) / 0.8).ceil().max(1.0) as usize;
-            for j in 0..parts {
-                let b0 = a0 + (a1 - a0) * j as f32 / parts as f32;
-                let b1 = a0 + (a1 - a0) * (j + 1) as f32 / parts as f32;
-                gradient_sector(&painter, c, r_hub, r_out, b0, b1, core, rim);
-            }
-        }
-        for k in 0..slices {
-            let a = k as f32 * step - step / 2.0;
-            painter.line_segment(
-                [c + dir(a) * r_hub, c + dir(a) * r_out],
-                Stroke::new(1.5, vrc::BORDER),
+        let slice = |k: usize| [(k as f32 - 0.5) * step, (k as f32 + 0.5) * step];
+        let bounds = [vrc::HUB, vrc::RIM];
+        dial.disc(bounds, (vrc::EDGE, 201.0), disc_color);
+        if let Some(k) = hit {
+            dial.sector(
+                [vrc::HUB + vrc::EDGE, vrc::RIM - vrc::EDGE],
+                slice(k),
+                |t| blend(disc_color(t), vrc::SELECTION, selection_alpha(t)),
             );
         }
-        painter.circle_stroke(c, r_out, Stroke::new(1.5, vrc::EDGE));
+        for k in 0..slices {
+            dial.divider(slice(k)[0], [100.0, 250.0]);
+        }
+        if let Some(k) = st.sel.filter(|&k| k < n) {
+            // The game has no such mark: it is the control being edited.
+            let edge = [vrc::RIM - 5.0, vrc::RIM];
+            dial.sector(edge, slice(k + 1), |_| vrc::POINTER);
+        }
 
-        let isz = size * 0.14;
-        let font = FontId::new((size * 0.036).clamp(11.0, 15.0), semibold());
-        let label = |k: usize, name: &str| {
-            let at = c + dir(k as f32 * step) * (r_out * 2.0 / 3.0 + r_hub * 0.1);
-            let galley = painter.layout(
-                name.to_string(),
-                font.clone(),
-                Color32::WHITE,
-                (r_out * step * 0.8).clamp(70.0, 150.0),
-            );
-            let shadow = painter.layout(
-                name.to_string(),
-                font.clone(),
-                Color32::from_black_alpha(170),
-                (r_out * step * 0.8).clamp(70.0, 150.0),
-            );
-            let icon_c = at - vec2(0.0, galley.size().y / 2.0 + 2.0);
-            let text_top = pos2(at.x - galley.size().x / 2.0, icon_c.y + isz / 2.0 + 2.0);
-            painter.galley(text_top + vec2(1.0, 1.5), shadow, Color32::BLACK);
-            (icon_c, text_top, galley)
-        };
-        let (ic, tt, g) = label(0, "Back");
-        back_icon(&painter, ic, isz * 0.8, is_root);
-        painter.galley(tt, g, Color32::WHITE);
-        let mut animate = false;
+        let below_icon = vec2(0.0, vrc::LABEL_BELOW_ICON * unit);
+        let back = if is_root { Icon::Home } else { Icon::Back };
+        let at = dial.at(0.0, vrc::CONTROL_DISTANCE);
+        dial.icon(at, vrc::ICON, back, Color32::WHITE);
+        dial.label(at + below_icon, "Back", vrc::LABEL_SIZE, &vrc::LABEL_FONTS);
         for (i, ctl) in menu.controls.iter().enumerate() {
-            let (ic, tt, g) = label(i + 1, &ctl.name);
-            let tex = ctl
-                .icon
-                .as_deref()
-                .and_then(|g| icon(ui.ctx(), project, &mut st.icons, g));
-            match &tex {
-                Some(t) => {
+            let at = dial.at((i + 1) as f32 * step, vrc::CONTROL_DISTANCE);
+            let own = ctl.icon.as_deref();
+            match own.and_then(|g| icon(ui.ctx(), project, &mut st.icons, g)) {
+                Some(texture) => {
+                    let size = texture.resolution_vec2();
+                    let size = size * (vrc::ICON * unit / size.max_elem());
                     painter.image(
-                        t.id(),
-                        egui::Rect::from_center_size(ic, vec2(isz, isz)),
+                        texture.id(),
+                        egui::Rect::from_center_size(at, size),
                         egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                         Color32::WHITE,
                     );
                 }
-                None => default_icon(&painter, ic, isz),
+                None => dial.icon(at, vrc::ICON, Icon::Person, Color32::WHITE),
             }
-            if active(ctl, params) {
-                running(&painter, ic, isz * 0.62, now as f32 * 2.4);
-                animate = true;
+            let is_active = active(ctl, params);
+            if is_active {
+                let turn = (now % 360.0) as f32 * vrc::SPIN.to_radians();
+                dial.turned_icon(at, vrc::ICON, Icon::Playing, Color32::WHITE, turn);
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(33));
             }
+            dial.icon(at, vrc::ICON, badge(ctl.ty, is_active), Color32::WHITE);
             if ctl.ty == ControlType::RadialPuppet
                 && let Some(v) = ctl.sub_parameters.first().and_then(|s| params.get(s))
             {
-                // VRChat writes the value on a dark box over the icon.
-                let text = format!("{:.0}%", v.clamp(0.0, 1.0) * 100.0);
-                let g = painter.layout_no_wrap(
-                    text,
-                    FontId::new(isz * 0.3, semibold()),
-                    Color32::WHITE,
-                );
-                let r = egui::Rect::from_center_size(ic, g.size() + vec2(8.0, 2.0));
-                painter.rect_filled(r, 3.0, Color32::from_black_alpha(150));
-                painter.galley(r.min + vec2(4.0, 1.0), g, Color32::WHITE);
+                dial.value_box(at, v, [115.0, 45.0], 32.4);
             }
-            if ctl.ty != ControlType::Button {
-                let bc = ic + vec2(isz * 0.45, isz * 0.38);
-                painter.circle_filled(bc, isz * 0.22, vrc::BADGE);
-                glyph(&painter, bc, isz * 0.26, ctl.ty);
-            }
-            painter.galley(tt, g, Color32::WHITE);
+            let (size, fonts) = (vrc::LABEL_SIZE, &vrc::LABEL_FONTS);
+            dial.label(at + below_icon, &ctl.name, size, fonts);
         }
-        if animate {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(33));
-        }
-        hub(&painter, c, r_hub, in_hub && hit.is_none());
+        // The rings lean towards the pointer like the stick that moves them.
+        const LEAN: f32 = 32.0;
+        let lean = ptr.map_or(Vec2::ZERO, |q| (q - c) / unit);
+        let lean = lean * (LEAN / lean.length().max(LEAN));
+        let rings = vrc::DISC.gamma_multiply(0.666);
+        dial.icon(c + lean * unit, vrc::JOYSTICK, Icon::Joystick, rings);
         if n == 0 {
             painter.text(
                 c + vec2(0.0, r_out * 0.66),
@@ -675,184 +649,134 @@ fn parent_param(tree: &MenuTree, path: &[usize]) -> Option<(String, f32)> {
         .map(|c| (c.parameter.clone(), c.value))
 }
 
-/// The centre hub with VRChat's cursor: green concentric rings.
-fn hub(painter: &egui::Painter, c: Pos2, r: f32, hovered: bool) {
-    painter.circle(c, r, vrc::HUB, Stroke::new(2.0, vrc::BORDER));
-    let ring = if hovered { vrc::RIM_SEL } else { vrc::CURSOR };
-    let w = (r * 0.07).max(1.5);
-    painter.circle(
-        c,
-        r * 0.5,
-        Color32::from_rgba_premultiplied(6, 22, 17, 200),
-        Stroke::new(w, ring),
+/// An open puppet: radial (one value around the ring) or two/four-axis (a joystick), with its
+/// name above. Returns whether a click on its hub closes it.
+fn puppet(dial: &mut Dial, resp: &egui::Response, ctl: &MenuControl, params: &mut Params) -> bool {
+    let is_radial = ctl.ty == ControlType::RadialPuppet;
+    let rim = match is_radial {
+        true => vrc::RADIAL_RIM,
+        false => vrc::AXIS_RIM,
+    };
+    // As large as fits, title included, where the menu was.
+    let above = vrc::TITLE_ABOVE + vrc::TITLE_SIZE[1] / 2.0;
+    dial.unit *= vrc::RIM * 2.0 / (rim * 2.0 + above);
+    dial.c.y += above / 2.0 * dial.unit;
+
+    let is_in_hub = |q: Pos2| (q - dial.c).length() < vrc::PUPPET_HUB * dial.unit;
+    let pointer = resp.interact_pointer_pos();
+    let pressed = resp.ctx.input(|i| i.pointer.press_origin());
+    let is_closing = resp.clicked() && pointer.is_some_and(is_in_hub);
+    let is_held = resp.is_pointer_button_down_on() && !pressed.is_some_and(is_in_hub);
+    let held = pointer.filter(|_| is_held);
+    let held = held.map(|q| (q - dial.c) / dial.unit);
+
+    dial.disc([vrc::PUPPET_HUB, rim], (vrc::PUPPET_EDGE, 222.0), |_| {
+        puppet_color()
+    });
+    if is_radial {
+        radial_puppet(dial, ctl, params, held);
+    } else {
+        axis_puppet(dial, ctl, params, held);
+    }
+
+    let title = dial.at(0.0, rim + vrc::TITLE_ABOVE);
+    let r = egui::Rect::from_center_size(title, Vec2::from(vrc::TITLE_SIZE) * dial.unit);
+    let edge = Stroke::new(3.0 * dial.unit, vrc::TITLE_EDGE);
+    let rounding = 24.0 * dial.unit;
+    dial.painter
+        .rect(r, rounding, vrc::TITLE, edge, egui::StrokeKind::Inside);
+    let line = |y: f32| title + vec2(0.0, y * dial.unit);
+    let fonts = [28.0, 24.0, 20.0, 18.0];
+    dial.label(line(-8.5), &ctl.name, [227.0, 39.0], &fonts);
+    dial.label(
+        line(20.0),
+        "Click the middle to close",
+        [227.0, 18.0],
+        &[13.0],
     );
-    painter.circle_stroke(c, r * 0.33, Stroke::new(w, ring));
-    painter.circle_stroke(c, r * 0.16, Stroke::new(w, ring));
+    is_closing
 }
 
-/// An open puppet: radial (one value around the ring) or two/four-axis (a joystick).
-#[allow(clippy::too_many_arguments)]
-fn puppet(
-    painter: &egui::Painter,
-    c: Pos2,
-    r_out: f32,
-    r_hub: f32,
-    resp: &egui::Response,
-    ctl: &MenuControl,
-    params: &mut Params,
-    in_hub: bool,
-) {
+fn radial_puppet(dial: &mut Dial, ctl: &MenuControl, params: &mut Params, held: Option<Vec2>) {
     let tau = std::f32::consts::TAU;
-    gradient_sector(
-        painter,
-        c,
-        r_hub,
-        r_out,
-        0.0,
-        tau / 2.0,
-        vrc::CORE,
-        vrc::RIM,
+    let name = ctl.sub_parameters.first().map_or("", String::as_str);
+    if let Some(q) = held {
+        params.set(name, angle_of(q) / tau);
+    }
+    let v = params.get(name).unwrap_or(0.0).clamp(0.0, 1.0);
+    let angle = v * tau;
+    if v > 0.0 {
+        let fill = blend(puppet_color(), vrc::SELECTION, 0.666);
+        let inside_edges = [
+            vrc::PUPPET_HUB + vrc::PUPPET_EDGE,
+            vrc::RADIAL_RIM - vrc::PUPPET_EDGE,
+        ];
+        dial.sector(inside_edges, [0.0, angle], |_| fill);
+    }
+    dial.turned_icon(
+        dial.at(angle, 120.0),
+        50.0,
+        Icon::Pointer,
+        vrc::POINTER,
+        angle,
     );
-    gradient_sector(
-        painter,
-        c,
-        r_hub,
-        r_out,
-        tau / 2.0,
-        tau,
-        vrc::CORE,
-        vrc::RIM,
-    );
-    painter.circle_stroke(c, r_out, Stroke::new(2.0, vrc::BORDER));
-    let dragging = (resp.dragged() || resp.drag_started()) && !in_hub;
-    let ptr = resp.interact_pointer_pos();
-    let sub = |k: usize| ctl.sub_parameters.get(k).cloned().unwrap_or_default();
-    let font = FontId::proportional((r_out * 0.07).clamp(11.0, 15.0));
-    match ctl.ty {
-        ControlType::RadialPuppet => {
-            let name = sub(0);
-            if dragging && let Some(q) = ptr {
-                let d = q - c;
-                params.set(
-                    &name,
-                    (d.x.atan2(-d.y).rem_euclid(tau) / tau).clamp(0.0, 1.0),
-                );
+    let stick = held.map_or(dial.c, |_| dial.at(angle, 48.0));
+    dial.icon(stick, vrc::PUPPET_JOYSTICK, Icon::Joystick, vrc::DISC);
+    dial.value_box(dial.c, v, [120.0, 60.0], 40.0);
+}
+
+fn axis_puppet(dial: &mut Dial, ctl: &MenuControl, params: &mut Params, held: Option<Vec2>) {
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let is_four = ctl.ty == ControlType::FourAxisPuppet;
+    let name = |k: usize| ctl.sub_parameters.get(k).map_or("", String::as_str);
+    if let Some(q) = held {
+        let q = q / q.length().max(vrc::AXIS_REACH);
+        if is_four {
+            for (k, side) in [-q.y, q.x, q.y, -q.x].into_iter().enumerate() {
+                params.set(name(k), side.max(0.0));
             }
-            let v = params.get(&name).unwrap_or(0.0).clamp(0.0, 1.0);
-            if v > 0.0 {
-                let parts = ((v * tau) / 0.8).ceil().max(1.0) as usize;
-                for j in 0..parts {
-                    let b0 = v * tau * j as f32 / parts as f32;
-                    let b1 = v * tau * (j + 1) as f32 / parts as f32;
-                    gradient_sector(
-                        painter,
-                        c,
-                        r_hub,
-                        r_out - 1.0,
-                        b0,
-                        b1,
-                        vrc::CORE_SEL,
-                        vrc::RIM_SEL,
-                    );
-                }
-            }
-            painter.line_segment(
-                [c + dir(v * tau) * r_hub, c + dir(v * tau) * r_out],
-                Stroke::new(3.0, Color32::WHITE),
-            );
-            hub(painter, c, r_hub, in_hub);
-            painter.text(
-                c,
-                Align2::CENTER_CENTER,
-                format!("{:.0}%", v * 100.0),
-                FontId::new(r_hub * 0.32, semibold()),
-                Color32::WHITE,
-            );
-        }
-        _ => {
-            let four = ctl.ty == ControlType::FourAxisPuppet;
-            for a in [0.0f32, 90.0, 180.0, 270.0] {
-                let d = dir(a.to_radians());
-                painter.line_segment(
-                    [c + d * r_hub, c + d * r_out],
-                    Stroke::new(1.5, vrc::BORDER),
-                );
-            }
-            let reach = r_out * 0.8;
-            // (horizontal, vertical) in -1..1.
-            let (mut h, mut v) = if four {
-                let g = |k| params.get(&sub(k)).unwrap_or(0.0);
-                (g(1) - g(3), g(0) - g(2))
-            } else {
-                (
-                    params.get(&sub(0)).unwrap_or(0.0),
-                    params.get(&sub(1)).unwrap_or(0.0),
-                )
-            };
-            if dragging && let Some(q) = ptr {
-                let mut d = (q - c) / reach;
-                if d.length() > 1.0 {
-                    d = d.normalized();
-                }
-                (h, v) = (d.x, -d.y);
-                if four {
-                    params.set(&sub(0), v.max(0.0));
-                    params.set(&sub(1), h.max(0.0));
-                    params.set(&sub(2), (-v).max(0.0));
-                    params.set(&sub(3), (-h).max(0.0));
-                } else {
-                    params.set(&sub(0), h);
-                    params.set(&sub(1), v);
-                }
-            }
-            let names = ["Up", "Right", "Down", "Left"];
-            for (k, a) in [0.0f32, 90.0, 180.0, 270.0].into_iter().enumerate() {
-                let text = ctl
-                    .labels
-                    .get(k)
-                    .map(|l| l.name.as_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(names[k]);
-                painter.text(
-                    c + dir(a.to_radians()) * (r_out * 0.88),
-                    Align2::CENTER_CENTER,
-                    text,
-                    font.clone(),
-                    Color32::WHITE,
-                );
-            }
-            let cur = c + vec2(h, -v) * reach;
-            painter.line_segment([c, cur], Stroke::new(2.0, vrc::RIM_SEL));
-            painter.circle(
-                cur,
-                r_hub * 0.28,
-                vrc::RIM_SEL,
-                Stroke::new(2.0, Color32::WHITE),
-            );
-            painter.circle(
-                c,
-                r_hub * 0.45,
-                vrc::HUB,
-                Stroke::new(2.0, if in_hub { Color32::WHITE } else { vrc::BORDER }),
-            );
-            painter.text(
-                c,
-                Align2::CENTER_CENTER,
-                "back",
-                FontId::proportional(11.0),
-                Color32::from_white_alpha(200),
-            );
+        } else {
+            params.set(name(0), q.x);
+            params.set(name(1), -q.y);
         }
     }
-    if ctl.ty == ControlType::RadialPuppet {
-        painter.text(
-            c + vec2(0.0, r_hub * 0.45),
-            Align2::CENTER_CENTER,
-            "back",
-            FontId::proportional(11.0),
-            Color32::from_white_alpha(170),
+    let value = |k: usize| params.get(name(k)).unwrap_or(0.0);
+    let (right, up) = match is_four {
+        true => (value(1) - value(3), value(0) - value(2)),
+        false => (value(0), value(1)),
+    };
+    for (k, amount) in [up, right, -up, -right].into_iter().enumerate() {
+        let middle = k as f32 * quarter;
+        let slice = [middle - quarter / 2.0, middle + quarter / 2.0];
+        if amount > 0.0 {
+            dial.sector(
+                [
+                    vrc::PUPPET_HUB + vrc::PUPPET_EDGE,
+                    vrc::AXIS_RIM - vrc::PUPPET_EDGE,
+                ],
+                slice,
+                |t| {
+                    let alpha = selection_alpha(t) * amount.min(1.0);
+                    blend(puppet_color(), vrc::HIGHLIGHT, alpha)
+                },
+            );
+        }
+        dial.divider(
+            slice[1],
+            [
+                vrc::PUPPET_HUB + vrc::PUPPET_EDGE,
+                vrc::AXIS_RIM - vrc::PUPPET_EDGE,
+            ],
         );
     }
+    for (k, side) in ["Up", "Right", "Down", "Left"].into_iter().enumerate() {
+        let own = ctl.labels.get(k).map(|l| l.name.as_str());
+        let text = own.filter(|name| !name.is_empty()).unwrap_or(side);
+        let at = dial.at(k as f32 * quarter, vrc::AXIS_REACH);
+        dial.label(at, text, [84.0, 40.0], &[16.0, 14.0, 12.0]);
+    }
+    let stick = dial.c + vec2(right, -up) * vrc::AXIS_REACH * dial.unit;
+    dial.icon(stick, vrc::PUPPET_JOYSTICK, Icon::Joystick, vrc::DISC);
 }
 
 fn section(ui: &mut Ui, p: &Palette, title: &str, add: impl FnOnce(&mut Ui)) {

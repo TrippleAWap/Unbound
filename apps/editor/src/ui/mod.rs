@@ -5,6 +5,7 @@ mod dock;
 mod edits;
 mod inspector;
 mod menu;
+mod menu_icons;
 mod pages;
 mod physics;
 mod scene;
