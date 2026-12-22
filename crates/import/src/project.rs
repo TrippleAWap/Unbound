@@ -49,18 +49,22 @@ const SHADER_SOURCE_EXTENSIONS: &[&str] = &["shader", "cginc", "hlsl", "hlslinc"
 impl Project {
     /// Reads a `.unitypackage`, or a model file as an avatar of its own.
     pub fn open(path: &Path) -> Result<Self, String> {
+        Self::open_indexed(path, None)
+    }
+
+    /// [`Self::open`], quicker from the second time on: `indexes` is a folder where what makes
+    /// it so is kept ([`unitypackage::read_file`]).
+    pub fn open_indexed(path: &Path, indexes: Option<&Path>) -> Result<Self, String> {
         if standalone::is_model_file(path) {
             standalone::open(path)
         } else {
-            Self::open_unitypackage(path)
+            unitypackage::read_file(path, indexes).map(Self::from_assets)
         }
     }
 
     /// Reads a `.unitypackage`.
     pub fn open_unitypackage(path: &Path) -> Result<Self, String> {
-        let f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let assets = unitypackage::read(std::io::BufReader::new(f))?;
-        Ok(Self::from_assets(assets))
+        unitypackage::read_file(path, None).map(Self::from_assets)
     }
 
     /// Wraps already-read assets.

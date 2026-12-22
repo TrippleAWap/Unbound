@@ -116,7 +116,7 @@ fn load(
 ) -> Result<Loaded, String> {
     let t0 = Instant::now();
     status("Reading the file");
-    let project = Project::open(path)?;
+    let project = Project::open_indexed(path, Some(&folders.packages()))?;
     let prefabs = avatar::avatar_prefabs(&project);
     let prefab = match prefab {
         Some(p) => p,

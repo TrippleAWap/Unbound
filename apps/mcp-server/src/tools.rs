@@ -352,7 +352,7 @@ impl Server {
             );
         }
         let folders = Folders::from_settings()?;
-        let project = Project::open(&a.path)?;
+        let project = Project::open_indexed(&a.path, Some(&folders.packages()))?;
         let prefab = match a.prefab {
             Some(p) => p,
             None => avatar::avatar_prefabs(&project)

@@ -90,6 +90,11 @@ impl Folders {
         self.cache.join("meshes")
     }
 
+    /// Indexes of the packages opened ([`Project::open_indexed`]).
+    pub fn packages(&self) -> PathBuf {
+        self.cache.join("packages")
+    }
+
     /// Where shaders are built from, once a [`Self::scene`] wrote the package's sources there.
     pub fn shaders(&self, project: &Project) -> ShaderDirs {
         ShaderDirs::new(
