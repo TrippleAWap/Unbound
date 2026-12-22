@@ -48,12 +48,17 @@ impl KwStage {
     }
 }
 
+/// A keyword of a `_local` set.
+pub const LOCAL: i64 = 1;
+/// A keyword programs read while they run (`dynamic_branch`; Ref/Dynamic).
+pub const DYNAMIC: i64 = 2;
+
 /// The shader's keyword table (`m_KeywordNames` / `m_KeywordFlags`), filled pass by pass.
 #[derive(Debug, Clone)]
 pub struct KeywordTable {
     /// Names, index = keyword index.
     pub names: Vec<String>,
-    /// Flags: 1 = local keyword.
+    /// Flags: [`LOCAL`], [`DYNAMIC`].
     pub flags: Vec<i64>,
 }
 
@@ -68,12 +73,12 @@ impl Default for KeywordTable {
 
 impl KeywordTable {
     /// Index of `name`, adding it if new.
-    pub fn index(&mut self, name: &str, local: bool) -> usize {
+    pub fn index(&mut self, name: &str, flags: i64) -> usize {
         if let Some(i) = self.names.iter().position(|n| n == name) {
             return i;
         }
         self.names.push(name.to_string());
-        self.flags.push(i64::from(local));
+        self.flags.push(flags);
         self.names.len() - 1
     }
 
@@ -91,10 +96,11 @@ type Dimension = Vec<Vec<String>>;
 struct StageSet {
     /// Keywords the set declares (into `m_SerializedKeywordStateMask` and the table).
     declared: Vec<String>,
-    /// Local keywords.
-    local: bool,
+    /// Flags of its keywords in the table.
+    flags: i64,
     /// Variants kept after Unity's stripping; `None` for `shader_feature` sets, which are
-    /// combined into one material-driven dimension.
+    /// combined into one material-driven dimension, and for `dynamic_branch` sets, which make
+    /// no variants.
     options: Option<Dimension>,
     /// The `shader_feature` set itself.
     feature: Option<Vec<String>>,
@@ -335,10 +341,11 @@ fn user_set(set: &KeywordSet, stage: KwStage) -> Result<Option<StageSet>, String
         false,
         set.position,
     );
+    let flags = if set.local { LOCAL } else { 0 };
     Ok(Some(match set.kind {
         SetKind::MultiCompile => StageSet {
             declared,
-            local: set.local,
+            flags,
             options: Some(
                 set.keywords
                     .iter()
@@ -357,13 +364,20 @@ fn user_set(set: &KeywordSet, stage: KwStage) -> Result<Option<StageSet>, String
         },
         SetKind::ShaderFeature => StageSet {
             declared,
-            local: set.local,
+            flags,
             options: None,
             feature: Some(set.keywords.clone()),
             lighting: false,
             order,
         },
-        SetKind::DynamicBranch => return Err("dynamic_branch not supported yet".into()),
+        SetKind::DynamicBranch => StageSet {
+            declared,
+            flags: flags | DYNAMIC,
+            options: None,
+            feature: None,
+            lighting: false,
+            order,
+        },
     }))
 }
 
@@ -392,6 +406,8 @@ pub struct StageVariants {
     pub variants: Vec<Variant>,
     /// `m_SerializedKeywordStateMask`: indices of every keyword the stage declares, ascending.
     pub mask: Vec<usize>,
+    /// `dynamic_branch` keywords, in declaration order.
+    pub dynamic: Vec<String>,
 }
 
 /// Enumerates a stage's variants. `materials` lists the keywords each material using the
@@ -417,7 +433,7 @@ pub fn stage_variants(
         );
         sets.push(StageSet {
             declared,
-            local: false,
+            flags: 0,
             options: Some(options),
             feature: None,
             lighting,
@@ -440,7 +456,7 @@ pub fn stage_variants(
     let mut mask: Vec<usize> = (0..STEREO_KEYWORDS.len()).collect();
     for s in &sets {
         for k in &s.declared {
-            mask.push(table.index(k, s.local));
+            mask.push(table.index(k, s.flags));
         }
     }
     mask.sort_unstable();
@@ -513,7 +529,21 @@ pub fn stage_variants(
             }
         }
     }
-    Ok(StageVariants { variants, mask })
+    let mut dynamic: Vec<String> = Vec::new();
+    let is_dynamic = |s: &&StageSet| s.flags & DYNAMIC != 0;
+    let in_variants: Vec<&String> = (sets.iter().filter(|s| !is_dynamic(s)))
+        .flat_map(|s| &s.declared)
+        .collect();
+    for k in sets.iter().filter(is_dynamic).flat_map(|s| &s.declared) {
+        if !dynamic.contains(k) && !in_variants.contains(&k) {
+            dynamic.push(k.clone());
+        }
+    }
+    Ok(StageVariants {
+        variants,
+        mask,
+        dynamic,
+    })
 }
 
 /// Every state of a counter over `dims` (last digit fastest), starting at `start` and
@@ -591,6 +621,24 @@ mod tests {
                     .join(" ")
             })
             .collect()
+    }
+
+    /// Ref/Dynamic as Unity built it.
+    #[test]
+    fn dynamic_branches_make_no_variants() {
+        let p = shaderlab::pragmas::parse(
+            "#pragma multi_compile _ KW_A\n#pragma dynamic_branch _ FOG_LINEAR\n#pragma dynamic_branch _ FOG_EXP\n#pragma dynamic_branch_local LOC_X LOC_Y\n",
+        );
+        let mut t = KeywordTable::default();
+        let v = stage_variants(&p, KwStage::Fragment, &[], &mut t).unwrap();
+        assert_eq!(v.variants.len(), 2 * STEREO_OPTIONS.len());
+        assert_eq!(
+            t.names[4..],
+            ["KW_A", "FOG_LINEAR", "FOG_EXP", "LOC_X", "LOC_Y"]
+        );
+        assert_eq!(t.flags, [0, 0, 0, 0, 0, 2, 2, 3, 3]);
+        assert_eq!(v.mask, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(v.dynamic, ["FOG_LINEAR", "FOG_EXP", "LOC_X", "LOC_Y"]);
     }
 
     #[test]

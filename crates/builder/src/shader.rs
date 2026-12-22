@@ -661,6 +661,7 @@ impl PassUnit<'_> {
             .mask
             .iter()
             .filter(|&&i| i >= STEREO_KEYWORDS.len() && !v.indices.contains(&i))
+            .filter(|&&i| !sv.dynamic.contains(&table.names[i]))
             .map(|&i| table.names[i].clone())
             .chain(off_platform_keywords(&self.opts.env).map(String::from))
             .collect();
@@ -673,6 +674,7 @@ impl PassUnit<'_> {
             target,
             keywords: &defines,
             off_keywords: self.has_sets.then_some(&off[..]),
+            dynamic_keywords: &sv.dynamic,
         })
     }
 }
@@ -758,13 +760,20 @@ fn for_other_platforms(p: &shaderlab::pragmas::Pragmas) -> bool {
 }
 
 /// Picks the variant Unity would run with `enabled` keywords on: among the variants whose
-/// keywords are all enabled, the one with the most. [uncertain] Unity's exact tie-breaking
+/// keywords are all enabled, the one with the most. A set with no "none" choice may leave no such
+/// variant; then it is the first of those with the fewest others. [uncertain] Unity's exact tie-breaking
 /// between equally good variants is not checked.
 fn select_variant<'v>(sv: &'v StageVariants, enabled: &[String]) -> Option<&'v Variant> {
     sv.variants
         .iter()
         .filter(|v| v.keywords.iter().all(|k| enabled.contains(k)))
         .max_by_key(|v| v.keywords.len())
+        .or_else(|| {
+            sv.variants.iter().min_by_key(|v| {
+                let on = v.keywords.iter().filter(|k| enabled.contains(k)).count();
+                (v.keywords.len() - on, std::cmp::Reverse(on))
+            })
+        })
 }
 
 /// Compiles the variant of `pass` that runs with `enabled` keywords (material and global),
@@ -1108,7 +1117,7 @@ fn add_fallback_keywords<'k>(table: &mut KeywordTable, keywords: impl Iterator<I
     }
     extra.sort_by_key(|e| e.0);
     for (_, k) in extra {
-        table.index(k, false);
+        table.index(k, 0);
     }
 }
 

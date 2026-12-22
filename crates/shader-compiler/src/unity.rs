@@ -116,6 +116,8 @@ pub struct VariantRequest<'a> {
     /// `static const int <KEYWORD> = 0;` lines ahead of the source (see
     /// [`off_platform_keywords`]). `None` for a pass without keyword sets (no such lines).
     pub off_keywords: Option<&'a [String]>,
+    /// Keywords the program reads from a constant buffer (`dynamic_branch`).
+    pub dynamic_keywords: &'a [String],
 }
 
 /// Platform keywords (`BuiltinShaderDefine`) that are off for d3d11 / StandaloneWindows64,
@@ -224,6 +226,13 @@ pub fn full_source(req: &VariantRequest<'_>) -> String {
     let mut s = String::new();
     for k in req.off_keywords.unwrap_or_default() {
         s.push_str(&format!("static const int {k} = 0;\n"));
+    }
+    if !req.dynamic_keywords.is_empty() {
+        s.push_str("cbuffer UnityDynamicKeywords {\n");
+        for k in req.dynamic_keywords {
+            s.push_str(&format!("\tint {k};\n"));
+        }
+        s.push_str("};\n");
     }
     match req.kind {
         BlockKind::Cg => s.push_str(&format!(
@@ -560,6 +569,7 @@ mod tests {
             target: 50,
             keywords: &[],
             off_keywords: None,
+            dynamic_keywords: &[],
         };
         let records = || {
             std::fs::read_dir(&cache).map_or(0, |d| {
@@ -613,6 +623,7 @@ mod tests {
             target: 50,
             keywords: &[],
             off_keywords: None,
+            dynamic_keywords: &[],
         };
         let key = |files: &FileHashes| variant_key_cached(&env, &req, &cache, files).unwrap();
         let first = key(&FileHashes::default());

@@ -171,6 +171,10 @@ impl MaterialValues {
                 }
             }
         }
+        // `dynamic_branch` keywords are variables that programs read.
+        for k in &mat.valid_keywords {
+            values.entry(k.clone()).or_insert_with(|| vec![1.0]);
+        }
         MaterialValues {
             values,
             linear_colors,
