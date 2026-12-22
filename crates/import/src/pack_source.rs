@@ -12,6 +12,7 @@ use builder::pack::{BUILTIN_EXTRA_GUID, Loaded, PACKED_VERSION, ShaderBuild, Sou
 use builder::shader_library::{ShaderLibrary, shader_name};
 use unity_assets::typehash::{Md4, script_file_id, type_tree_hash};
 
+use crate::clip::{Clip, Keyframes};
 use crate::project::Project;
 use crate::yaml::{Document, Node};
 
@@ -22,6 +23,8 @@ type Parsed = Option<(Vec<Document>, HashMap<i64, usize>)>;
 pub struct PackageSource<'p> {
     project: &'p mut Project,
     docs: HashMap<String, Parsed>,
+    /// Keyframes of the clips in `docs`, whose documents are without them.
+    keyframes: HashMap<String, Keyframes>,
     shaders: Option<ShaderDirs>,
     texture_cache: Option<PathBuf>,
     object_cache: Option<PathBuf>,
@@ -166,6 +169,7 @@ impl<'p> PackageSource<'p> {
         Self {
             project,
             docs: HashMap::new(),
+            keyframes: HashMap::new(),
             shaders: None,
             texture_cache: None,
             object_cache: None,
@@ -234,7 +238,13 @@ impl<'p> PackageSource<'p> {
 
     fn parse(&mut self, guid: &str) -> Result<(), String> {
         if !self.docs.contains_key(guid) {
-            let parsed = self.project.documents(guid)?.map(|docs| {
+            let docs = if let Some((doc, keyframes)) = Clip::split(self.project, guid) {
+                self.keyframes.insert(guid.to_owned(), keyframes);
+                Some(vec![doc])
+            } else {
+                self.project.documents(guid)?
+            };
+            let parsed = docs.map(|docs| {
                 let index = docs
                     .iter()
                     .enumerate()
@@ -581,8 +591,9 @@ impl Source for PackageSource<'_> {
             }));
         }
         if doc.class_id == 74 {
+            let keyframes = self.keyframes.remove(guid);
             return Ok(Some(
-                match crate::clip_build::build_document(self.project, &doc) {
+                match crate::clip_build::build_document(self.project, &doc, keyframes) {
                     Ok(value) => Loaded::Object {
                         class_id: 74,
                         value,

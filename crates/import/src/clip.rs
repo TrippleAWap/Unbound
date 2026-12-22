@@ -6,6 +6,10 @@
 
 use unity_assets::value::Value;
 
+pub use crate::keyframes::Keyframes;
+use crate::project::Project;
+use crate::yaml::Document;
+
 /// A keyframe with `N` components.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Key<const N: usize> {
@@ -604,48 +608,77 @@ impl Clip {
             keys.sort_by(|a, b| a.time().total_cmp(&b.time()));
             c.pptrs.push((binding(e), keys));
         }
-        let s = v.get("m_AnimationClipSettings");
-        let f = |k: &str| s.and_then(|s| s.get(k)).and_then(Value::as_f32);
-        let end = c
-            .floats
+        c.range = (0.0, c.last_key());
+        Ok(c)
+    }
+
+    fn last_key(&self) -> f32 {
+        self.floats
             .iter()
             .map(|x| x.1.end())
-            .chain(c.positions.iter().map(|x| x.1.end()))
-            .chain(c.rotations.iter().map(|x| x.1.end()))
-            .chain(c.eulers.iter().map(|x| x.1.end()))
-            .chain(c.scales.iter().map(|x| x.1.end()))
-            .chain(c.pptrs.iter().filter_map(|x| x.1.last().map(PPtrKey::time)))
-            .fold(0.0, f32::max);
-        c.range = (
-            f("m_StartTime").unwrap_or(0.0),
-            f("m_StopTime").unwrap_or(end),
-        );
-        Ok(c)
+            .chain(self.positions.iter().map(|x| x.1.end()))
+            .chain(self.rotations.iter().map(|x| x.1.end()))
+            .chain(self.eulers.iter().map(|x| x.1.end()))
+            .chain(self.scales.iter().map(|x| x.1.end()))
+            .chain((self.pptrs.iter()).filter_map(|x| x.1.last().map(PPtrKey::time)))
+            .fold(0.0, f32::max)
+    }
+
+    /// The document of an `.anim` with its curves empty, and their keyframes, which are read
+    /// much faster this way. `None` for one Unity didn't write.
+    pub fn split(project: &Project, guid: &str) -> Option<(Document, Keyframes)> {
+        let asset = project.assets.get(guid)?;
+        if !asset.path.ends_with(".anim") {
+            return None;
+        }
+        let text = std::str::from_utf8(asset.data.as_deref()?).ok()?;
+        let (rest, keyframes) = crate::keyframes::split(text)?;
+        let mut docs = crate::yaml::parse(&rest).ok()?;
+        let only_a_clip = docs.len() == 1 && docs[0].class_id == 74;
+        only_a_clip.then(|| (docs.remove(0), keyframes))
+    }
+
+    /// The clip document of asset `guid`, with its keyframes if they are apart.
+    pub(crate) fn read(
+        project: &Project,
+        guid: &str,
+    ) -> Result<(Document, Option<Keyframes>), String> {
+        if let Some((doc, keyframes)) = Self::split(project, guid) {
+            return Ok((doc, Some(keyframes)));
+        }
+        let docs = project.documents(guid)?.unwrap_or_default();
+        let clip = docs.into_iter().find(|d| d.class_id == 74);
+        Ok((
+            clip.ok_or_else(|| format!("{guid}: no AnimationClip"))?,
+            None,
+        ))
     }
 
     /// Loads clip `guid` from a project: curves, object references resolved, and the
     /// editor-only `m_AnimationClipSettings` (range, looping, root transform), which the
     /// runtime type tree [`Self::from_value`] decodes against does not carry.
-    pub fn load(project: &mut crate::project::Project, guid: &str) -> Result<Clip, String> {
-        let docs = project.documents(guid)?.unwrap_or_default();
-        let doc = docs
-            .iter()
-            .find(|d| d.class_id == 74)
-            .ok_or_else(|| format!("{guid}: no AnimationClip"))?;
+    pub fn load(project: &mut Project, guid: &str) -> Result<Clip, String> {
+        let (doc, keyframes) = Self::read(project, guid)?;
         let v = project
-            .convert(doc)
+            .convert(&doc)
             .value
             .ok_or_else(|| format!("{guid}: AnimationClip has no type tree"))?;
-        Self::from_document(project, doc, &v)
+        Self::from_document(project, &doc, &v, keyframes)
     }
 
-    /// [`Self::load`] for a clip document already parsed, and `v`, its conversion.
+    /// [`Self::load`] for a clip document already parsed (or [`Self::split`]), and `v`, its
+    /// conversion.
     pub fn from_document(
-        project: &mut crate::project::Project,
-        doc: &crate::yaml::Document,
+        project: &Project,
+        doc: &Document,
         v: &Value,
+        keyframes: Option<Keyframes>,
     ) -> Result<Clip, String> {
         let mut c = Clip::from_value(v)?;
+        if let Some(k) = keyframes {
+            k.fill(&mut c)?;
+            c.range = (0.0, c.last_key());
+        }
         c.resolve(project);
         if let Some(s) = doc.body.get("m_AnimationClipSettings") {
             c.apply_settings(s);

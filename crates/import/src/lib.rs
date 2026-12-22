@@ -18,6 +18,7 @@ mod controller_size;
 pub mod flatten;
 pub mod hdr;
 pub mod humanoid;
+mod keyframes;
 pub mod math;
 pub mod menu;
 mod mesh_cache;

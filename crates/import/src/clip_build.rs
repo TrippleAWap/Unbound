@@ -11,7 +11,7 @@
 
 use unity_assets::value::{Object, Value};
 
-use crate::clip::{Clip, Compiled, Curve, Key};
+use crate::clip::{Clip, Compiled, Curve, Key, Keyframes};
 use crate::clip_pose::{Pose, Xform, average_speed};
 use crate::project::Project;
 
@@ -411,21 +411,21 @@ fn yaml_flag(s: Option<&crate::yaml::Node>, k: &str, default: bool) -> bool {
 
 /// Clip `guid` of `project` as a player build stores it.
 pub fn build(project: &mut Project, guid: &str) -> Result<Value, String> {
-    let docs = project.documents(guid)?.unwrap_or_default();
-    let doc = docs
-        .iter()
-        .find(|d| d.class_id == 74)
-        .ok_or_else(|| format!("{guid}: no AnimationClip"))?;
-    build_document(project, doc)
+    let (doc, keyframes) = Clip::read(project, guid)?;
+    build_document(project, &doc, keyframes)
 }
 
-/// [`build`] for a clip document already parsed.
-pub fn build_document(project: &mut Project, doc: &crate::yaml::Document) -> Result<Value, String> {
+/// [`build`] for a clip document already parsed (or [`Clip::split`]).
+pub fn build_document(
+    project: &mut Project,
+    doc: &crate::yaml::Document,
+    keyframes: Option<Keyframes>,
+) -> Result<Value, String> {
     let mut v = project
         .convert(doc)
         .value
         .ok_or("AnimationClip has no type tree")?;
-    let clip = Clip::from_document(project, doc, &v)?;
+    let clip = Clip::from_document(project, doc, &v, keyframes)?;
     compile(&mut v, &clip, doc.body.get("m_AnimationClipSettings"))?;
     Ok(v)
 }
