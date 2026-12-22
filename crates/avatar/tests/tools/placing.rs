@@ -1,10 +1,15 @@
 //! Components that move, scale and replace things, and those of colliders and contacts.
 
+use avatar::bundle::PackOptions;
+use builder::pack::pack;
 use import::humanoid::Humanoid;
 use import::model::settings::{HumanBone, HumanDescription};
 use import::model::{Model, Node as ModelNode, avatar as model_avatar};
+use import::pack_source::PackageSource;
 use import::yaml::Node;
 use import::yaml_edit::YamlFile;
+
+use unity_assets::{LoadOptions, LoadedBundle, PPtr};
 
 use super::*;
 
@@ -207,6 +212,26 @@ fn objects_stay_in_the_world() {
         let s = b.play(&[("Drop", dropped)]);
         assert_eq!(s.pose.active[bag], shown);
     }
+
+    let mut project = Project::clone(b.session.project());
+    let trees = project.trees().clone();
+    let mut source = PackageSource::new(&mut project);
+    let (guid, root) = source.prefab_root(PREFAB).unwrap();
+    let options = PackOptions::default();
+    let packed = pack(&trees, &mut source, (&guid, root), &options).unwrap();
+    assert!(packed.warnings.is_empty(), "{:?}", packed.warnings);
+    let bundle = LoadedBundle::from_bytes(packed.bytes, &LoadOptions::default()).unwrap();
+    let mut constrained = 0;
+    for r in bundle.objects_of_class(114) {
+        let script = bundle.read_value(r).unwrap();
+        let Some(source) = script.path("Sources.source0.SourceTransform") else {
+            continue;
+        };
+        let transform = bundle.resolve(r.file, PPtr::from_value(source).unwrap());
+        assert_eq!(bundle.class_id(transform.unwrap()), Some(4));
+        constrained += 1;
+    }
+    assert_eq!(constrained, 2);
 
     let fixed = b
         .session
