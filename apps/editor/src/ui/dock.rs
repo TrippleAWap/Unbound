@@ -8,7 +8,7 @@ use egui::{
 
 use super::widgets::{self, elide, text_width};
 use super::{Editor, inspector};
-use crate::dock::{self, Node, Panel, Part, Pin, Place, SHARE, Side, Space};
+use crate::dock::{self, Node, Panel, Part, Pin, Pins, Place, SHARE, Side, Space};
 use crate::icons;
 use crate::painter::Painter;
 use crate::project::Loaded;
@@ -23,6 +23,7 @@ const EDGE: f32 = 16.0;
 pub struct DockUi {
     pub spaces: Vec<Space>,
     pub at: usize,
+    pub pins: Pins,
     drag: Option<Panel>,
     /// The one panel filling the workspace, for now.
     maximized: Option<Panel>,
@@ -50,9 +51,10 @@ pub(super) fn offer(ui: &Ui, pin: &Pin, drag: bool) {
 }
 
 impl DockUi {
-    pub fn new(spaces: Vec<Space>) -> Self {
+    pub fn new(spaces: Vec<Space>, pins: Pins) -> Self {
         DockUi {
             spaces,
+            pins,
             at: 0,
             drag: None,
             maximized: None,
@@ -98,37 +100,19 @@ impl DockUi {
     /// Adds a panel to the open workspace where there is room for its kind.
     fn add(&mut self, panel: Panel) {
         self.maximized = None;
-        let root = &mut self.space().root;
-        if root.show(&panel) {
-            return;
-        }
-        let pinned = |p: &Panel| matches!(p, Panel::Pin(_));
-        let place = if pinned(&panel) {
-            // Pins line up in a row below the view, and share groups once it is full.
-            let pins = root.count(&|p| pinned(p));
-            match (root.search(&pinned), root.find(&Panel::View)) {
-                (Some((path, _)), _) if pins < 3 => Place::Beside(path, Side::Right),
-                (Some((path, _)), _) => Place::Tab(path, usize::MAX),
-                (None, Some((path, _))) => Place::Beside(path, Side::Bottom),
-                (None, None) => Place::Beside(Vec::new(), Side::Bottom),
-            }
-        } else {
-            match root.search(&|p| *p != Panel::View && !pinned(p)) {
-                Some((path, _)) => Place::Tab(path, usize::MAX),
-                None => Place::Beside(Vec::new(), Side::Right),
-            }
-        };
-        root.insert(panel, &place);
+        self.space().root.add(panel);
     }
 
-    /// Closes pins of things this avatar doesn't have.
-    pub fn prune(&mut self, pr: &Loaded) {
-        for s in &mut self.spaces {
-            s.root.retain(&|p| match p {
-                Panel::Pin(pin) => pin_name(pr, pin).is_some(),
-                _ => true,
-            });
-        }
+    /// Brings back the pins this avatar had, in place of the last one's.
+    pub fn opened(&mut self, pr: &Loaded) {
+        self.maximized = None;
+        let s = &pr.session;
+        let avatar = format!("{}|{}", s.package().display(), s.prefab());
+        let exists = |p: &Panel| match p {
+            Panel::Pin(pin) => pin_name(pr, pin).is_some(),
+            _ => true,
+        };
+        self.pins.switch(&avatar, &mut self.spaces, &exists);
     }
 }
 
@@ -564,7 +548,10 @@ impl Editor {
         let (mut copy, mut delete, mut reset) = (None, None, None);
         for i in 0..self.dock.spaces.len() {
             let on = here && self.dock.at == i;
-            let label = elide(&self.dock.spaces[i].name, 18);
+            let label = match self.dock.spaces[i].name.trim() {
+                "" => "Untitled".to_owned(),
+                name => elide(name, 18),
+            };
             let w = text_width(ui, &label, &font) + 24.0;
             let (r, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
             if on {
@@ -591,19 +578,28 @@ impl Editor {
             }
             let only = self.dock.spaces.len() == 1;
             let space = &mut self.dock.spaces[i];
-            resp.on_hover_text("Workspace · right-click to rename, copy or reset")
-                .context_menu(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut space.name).desired_width(150.0));
+            let resp = resp.on_hover_text("Workspace · right-click to rename, copy or reset");
+            // Stays open while its name is being typed.
+            egui::Popup::context_menu(&resp)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    let name = egui::TextEdit::singleline(&mut space.name).desired_width(150.0);
+                    if ui.add(name).lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        ui.close();
+                    }
                     if ui.button("Duplicate").clicked() {
                         copy = Some(i);
+                        ui.close();
                     }
                     if dock::defaults().iter().any(|d| d.name == space.name)
                         && ui.button("Reset layout").clicked()
                     {
                         reset = Some(i);
+                        ui.close();
                     }
                     if !only && ui.button("Delete").clicked() {
                         delete = Some(i);
+                        ui.close();
                     }
                 });
         }
@@ -612,6 +608,9 @@ impl Editor {
             copy = Some(self.dock.at);
         }
         let d = &mut self.dock;
+        if copy.or(reset).or(delete).is_some() {
+            d.maximized = None;
+        }
         if let Some(i) = copy {
             let mut s = d.spaces[i].clone();
             s.name = (1..)

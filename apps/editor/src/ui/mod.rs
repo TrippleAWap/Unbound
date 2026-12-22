@@ -9,6 +9,7 @@ mod pages;
 mod physics;
 mod scene;
 mod toggles;
+mod upload;
 mod view;
 pub mod widgets;
 
@@ -108,6 +109,10 @@ pub struct Editor {
     bundle: Option<crate::bundle::BundleBuild>,
     /// A package export in progress, and its file.
     export: Option<(Receiver<Result<(), String>>, PathBuf)>,
+    /// An upload in progress, the dialog that starts one, and what the last one made.
+    upload: Option<crate::upload::Upload>,
+    upload_form: Option<upload::Form>,
+    last_upload: Option<String>,
     /// The last bundle saved: path and summary, shown in the Upload panel.
     last_bundle: Option<(PathBuf, String)>,
     scene: SceneState,
@@ -145,7 +150,8 @@ impl Editor {
     pub fn new(ctx: &egui::Context, gpu: Arc<Gpu>) -> Self {
         theme::install_fonts(ctx);
         let settings = Settings::load();
-        let workspaces = settings.workspaces.clone();
+        let spaces = crate::dock::load(&settings.workspaces);
+        let pins = crate::dock::Pins::load(&settings.pins);
         let pal = if settings.light {
             theme::LIGHT
         } else {
@@ -164,6 +170,9 @@ impl Editor {
             prebuild: None,
             bundle: None,
             export: None,
+            upload: None,
+            upload_form: None,
+            last_upload: None,
             last_bundle: None,
             scene: SceneState::default(),
             viewport: Viewport::default(),
@@ -171,7 +180,7 @@ impl Editor {
             cmds: Vec::new(),
             edits: Edits::default(),
             leave: None,
-            dock: dock::DockUi::new(crate::dock::load(&workspaces)),
+            dock: dock::DockUi::new(spaces, pins),
             pins: HashMap::new(),
             gizmo: Gizmo::default(),
             inspect: inspector::InspectorUi::default(),
@@ -253,7 +262,7 @@ impl Editor {
     /// Builds the opened avatar's bundle into `out`.
     pub fn save_bundle(&mut self, out: PathBuf) {
         let Some(pr) = &self.project else { return };
-        if self.bundle.is_some() {
+        if self.bundle.is_some() || self.upload.is_some() {
             return;
         }
         // The build compiles whatever the prebuild hasn't yet; both running would compile the
@@ -263,6 +272,7 @@ impl Editor {
             project: pr.session.project().clone(),
             prefab: pr.session.prefab().to_string(),
             folders: pr.folders.clone(),
+            blueprint: pr.session.blueprint().map(str::to_string),
             out,
         };
         self.info(format!("Building {}", job.out.display()));
@@ -295,7 +305,11 @@ impl Editor {
     }
 
     fn open_prefab(&mut self, path: PathBuf, prefab: Option<String>) {
-        if self.loading.is_some() || self.bundle.is_some() {
+        if self.loading.is_some() {
+            return;
+        }
+        if self.bundle.is_some() || self.upload.is_some() {
+            self.warn("Wait for the avatar to be built before opening another".into());
             return;
         }
         let Some(builtin) = self.settings.builtin_shaders() else {
@@ -374,6 +388,7 @@ impl Editor {
         let live = self.project.as_ref().and_then(|p| p.live.status());
         self.loading.is_some()
             || self.bundle.is_some()
+            || self.upload.is_some()
             || self.export.is_some()
             || live.is_some()
             || matches!(self.account, crate::account::Account::Working(_))
@@ -385,6 +400,7 @@ impl Editor {
 
     pub fn on_exit(&mut self) {
         self.settings.workspaces = crate::dock::save(&self.dock.spaces);
+        self.settings.pins = self.dock.pins.save();
         self.settings.save();
     }
 
@@ -411,8 +427,10 @@ impl Editor {
     fn keep_layout(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.pointer.any_released()) {
             let now = crate::dock::save(&self.dock.spaces);
-            if now != self.settings.workspaces {
+            let pins = self.dock.pins.save();
+            if now != self.settings.workspaces || pins != self.settings.pins {
                 self.settings.workspaces = now;
+                self.settings.pins = pins;
                 self.settings.save();
             }
         }
@@ -453,12 +471,15 @@ impl Editor {
                             self.toggles.clear();
                             self.toggle_names.clear();
                             self.toggle_form = None;
+                            self.upload_form = None;
+                            self.last_upload = None;
+                            self.last_bundle = None;
                             self.edits = Edits::default();
                             self.draft = None;
                             self.inspect = inspector::InspectorUi::default();
                             self.gizmo = Gizmo::default();
                             self.pins.clear();
-                            self.dock.prune(&p);
+                            self.dock.opened(&p);
                             self.menu.reset(menu);
                             self.scene = SceneState::default();
                             self.scene.open.insert(0);
@@ -536,6 +557,7 @@ impl Editor {
         self.poll_loading();
         self.poll_prebuild();
         self.poll_bundle();
+        self.poll_upload();
         self.poll_export();
         self.account.poll();
         let ctx = ui.ctx().clone();
@@ -552,6 +574,7 @@ impl Editor {
         }
         self.keep_layout(&ctx);
         self.toggle_window(&ctx);
+        self.upload_dialog(&ctx);
         self.leave_dialog(&ctx);
         self.commit_menu(&ctx);
         self.apply_edits();

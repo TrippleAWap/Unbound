@@ -21,6 +21,8 @@ pub struct Settings {
     pub simplify_moving: bool,
     /// The docking layouts, as [`crate::dock::save`] writes them.
     pub workspaces: Value,
+    /// The pins of other avatars, as [`crate::dock::Pins::save`] writes them.
+    pub pins: Value,
 }
 
 impl Settings {
@@ -55,6 +57,7 @@ impl Settings {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             workspaces: v["workspaces"].clone(),
+            pins: v["pins"].clone(),
         }
     }
 
@@ -71,6 +74,7 @@ impl Settings {
             "backend": self.backend.name(),
             "simplify_moving": self.simplify_moving,
             "workspaces": self.workspaces,
+            "pins": self.pins,
         });
         if let Some(dir) = f.parent() {
             let _ = std::fs::create_dir_all(dir);

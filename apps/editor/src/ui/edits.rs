@@ -50,6 +50,13 @@ impl Editor {
 
     /// Whether the window can close now; asks about unsaved edits when it can't.
     pub fn may_close(&mut self) -> bool {
+        if let Some(u) = &mut self.upload
+            && !std::mem::replace(&mut u.leaving, true)
+        {
+            self.warn("An upload is running; close again to stop it".into());
+            self.reveal(crate::dock::Panel::Console);
+            return false;
+        }
         let clean = !self.dirty();
         if !clean {
             self.leave = Some(Leave::Close);
@@ -59,16 +66,34 @@ impl Editor {
 
     /// Saves the edits beside the package.
     fn save(&mut self) -> bool {
-        let Some(pr) = &mut self.project else {
+        if self.project.is_none() {
             return true;
-        };
-        let r = pr.session.save_recipe();
-        let saved = r.is_ok();
-        match r {
-            Ok((f, _)) => self.info(format!("Saved the edits to {}", f.display())),
-            Err(e) => self.error(format!("Saving the edits failed: {e}")),
         }
-        saved
+        let mut file = None;
+        self.change(|s| {
+            let r = s.save_recipe();
+            let (f, notes) = r.map_err(|e| format!("Saving the edits failed: {e}"))?;
+            file = Some(f);
+            Ok(notes)
+        });
+        if let Some(f) = &file {
+            self.info(format!("Saved the edits to {}", f.display()));
+        }
+        file.is_some()
+    }
+
+    /// Picks up edits an MCP client (or another editor) saved.
+    fn pick_up(&mut self) {
+        let mut new = false;
+        self.change(|s| {
+            let r = s.sync_recipe();
+            let r = r.map_err(|e| format!("Edits saved elsewhere can't be read: {e}"))?;
+            new = r.is_some();
+            Ok(r.unwrap_or_default())
+        });
+        if new {
+            self.info("Picked up edits saved elsewhere".into());
+        }
     }
 
     /// Writes the package with its edits to `out`, in the background.
@@ -121,7 +146,10 @@ impl Editor {
         {
             pr.session.seal();
         }
-        if self.leave.is_none() && self.toggle_form.is_none() {
+        if !down && self.project.as_ref().is_some_and(|p| p.watch.take()) {
+            self.pick_up();
+        }
+        if self.leave.is_none() && self.toggle_form.is_none() && self.upload_form.is_none() {
             self.shortcuts(ctx);
         }
         self.follow(!down);

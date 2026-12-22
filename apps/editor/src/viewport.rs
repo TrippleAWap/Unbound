@@ -318,6 +318,21 @@ impl Viewport {
         response
     }
 
+    /// Renders what the camera sees into a picture of its own; `None` while a frame is on its
+    /// way.
+    pub fn picture(&mut self, scene: &mut Scene, size: (u32, u32)) -> Option<Vec<u8>> {
+        if self.busy.load(Ordering::Acquire) {
+            return None;
+        }
+        if self.orbit.is_none() {
+            self.frame_all(scene);
+        }
+        let camera = self.orbit.as_ref().expect("framed above").camera();
+        let px = scene.render(&camera, &self.lighting, 0.0, size);
+        self.dirty = true;
+        Some(px)
+    }
+
     /// Points the viewport's egui texture at `view`.
     fn show_view(
         &mut self,

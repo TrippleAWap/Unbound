@@ -2,14 +2,15 @@
 //!
 //! The actual request uses the [`vrchat_api`] crate and only exists on Windows (it reads the
 //! app's cookie jar and talks to the API over WinHTTP); elsewhere [`sign_in`] reports that.
-//! Cookie values never reach this module — only the display name, id and avatar count do.
+//! Cookie values never reach this module — only the display name and the avatars do.
 
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 /// Who the session belongs to, for display.
 pub struct SignedIn {
     pub name: String,
-    pub avatars: usize,
+    /// Their avatars, ID and name, the latest first.
+    pub avatars: Vec<(String, String)>,
 }
 
 /// The login state shown in Settings.
@@ -60,10 +61,10 @@ fn sign_in() -> Result<SignedIn, String> {
     let session = vrchat_api::Session::from_vrchat_app()?;
     let user = session.current_user()?;
     // The avatar list is a nicety; a failure there should not fail the sign-in.
-    let avatars = session.my_avatars().map(|a| a.len()).unwrap_or(0);
+    let avatars = session.my_avatars().unwrap_or_default();
     Ok(SignedIn {
         name: user.display_name,
-        avatars,
+        avatars: avatars.into_iter().map(|a| (a.id, a.name)).collect(),
     })
 }
 

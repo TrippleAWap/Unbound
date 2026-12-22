@@ -17,6 +17,7 @@ use renderer::preview::Folders;
 use renderer::scene::Scene;
 
 use crate::live::Live;
+use crate::watch::Watch;
 
 /// A playable layer of the avatar descriptor.
 pub struct LayerInfo {
@@ -36,6 +37,8 @@ pub struct Loaded {
     pub scene: Scene,
     /// Keeps `scene` in step with `session`.
     pub live: Live,
+    /// Tells when someone else saves edits.
+    pub watch: Watch,
     /// See [`Self::layers`], with the session revision they were read at.
     layers: Option<(u64, Vec<LayerInfo>)>,
     /// Performance stats, and the session revision they were counted at.
@@ -73,7 +76,7 @@ pub fn spawn(
                 let _ = tx.send(Msg::Status(s.into()));
                 ctx.request_repaint();
             };
-            let r = load(&path, prefab, &device, folders, &status).map(Box::new);
+            let r = load(&path, prefab, &device, folders, &ctx, &status).map(Box::new);
             let _ = tx.send(Msg::Done(r));
             ctx.request_repaint();
         })
@@ -97,6 +100,7 @@ fn load(
     prefab: Option<String>,
     device: &Device,
     folders: Folders,
+    ctx: &egui::Context,
     status: &dyn Fn(&str),
 ) -> Result<Loaded, String> {
     let t0 = Instant::now();
@@ -113,6 +117,7 @@ fn load(
 
     status("Importing the avatar");
     let mut session = Session::new(project, path, &prefab, Some(&folders.meshes()))?;
+    let watch = Watch::new(&session.recipe_path(), ctx.clone());
     // A recipe that can't be read must not keep the avatar from opening.
     let problems = session.load_recipe().unwrap_or_else(|e| vec![e]);
 
@@ -141,6 +146,7 @@ fn load(
         name,
         prefabs,
         live: Live::new(avatar),
+        watch,
         layers: None,
         stats: perf::stats(&session),
         counted: session.revision(),

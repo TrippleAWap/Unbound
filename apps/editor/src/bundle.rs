@@ -38,6 +38,8 @@ pub struct Job {
     pub project: Arc<Project>,
     pub prefab: String,
     pub folders: Folders,
+    /// The avatar ID it carries, when not the prefab's own.
+    pub blueprint: Option<String>,
     pub out: PathBuf,
 }
 
@@ -63,16 +65,22 @@ pub fn spawn(job: Job, ctx: egui::Context) -> BundleBuild {
     }
 }
 
+/// Writes the package's shader sources, and says where a build finds things.
+pub fn dirs(folders: &Folders, project: &Project) -> Result<Dirs, String> {
+    folders.write_shaders(project)?;
+    Ok(Dirs {
+        shaders: folders.shaders(project),
+        textures: folders.cache.join(TEXTURES),
+        objects: folders.cache.join("bundle-objects"),
+    })
+}
+
 fn build(job: &Job, status: &dyn Fn(&str)) -> Result<Built, String> {
     let t0 = Instant::now();
     status("Building textures, shaders and objects");
-    job.folders.write_shaders(&job.project)?;
-    let dirs = Dirs {
-        shaders: job.folders.shaders(&job.project),
-        textures: job.folders.cache.join(TEXTURES),
-        objects: job.folders.cache.join("bundle-objects"),
-    };
-    let packed = save(&job.project, &job.prefab, &dirs, None, &job.out)?;
+    let dirs = dirs(&job.folders, &job.project)?;
+    let id = job.blueprint.as_deref();
+    let packed = save(&job.project, &job.prefab, &dirs, id, &job.out)?;
     Ok(Built {
         path: job.out.clone(),
         bytes: packed.bytes.len(),

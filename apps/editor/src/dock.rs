@@ -62,6 +62,10 @@ impl Panel {
         Panel::Upload,
     ];
 
+    pub fn pinned(&self) -> bool {
+        matches!(self, Panel::Pin(_))
+    }
+
     /// Name in the settings.
     fn key(&self) -> String {
         match self {
@@ -247,6 +251,54 @@ impl Node {
         self.retain(&|p| *p != Panel::Moved);
     }
 
+    /// Adds a panel where there is room for its kind, or shows it if it is open.
+    pub fn add(&mut self, panel: Panel) {
+        if self.show(&panel) {
+            return;
+        }
+        let place = if panel.pinned() {
+            // Pins line up in a row below the view, and share groups once it is full.
+            let pins = self.count(&Panel::pinned);
+            match (self.search(&Panel::pinned), self.find(&Panel::View)) {
+                (Some((path, _)), _) if pins < 3 => Place::Beside(path, Side::Right),
+                (Some((path, _)), _) => Place::Tab(path, usize::MAX),
+                (None, Some((path, _))) => Place::Beside(path, Side::Bottom),
+                (None, None) => Place::Beside(Vec::new(), Side::Bottom),
+            }
+        } else {
+            match self.search(&|p| *p != Panel::View && !p.pinned()) {
+                Some((path, _)) => Place::Tab(path, usize::MAX),
+                None => Place::Beside(Vec::new(), Side::Right),
+            }
+        };
+        self.insert(panel, &place);
+    }
+
+    /// The same groups in the same places, whatever their sizes.
+    fn same_shape(&self, other: &Node) -> bool {
+        match (self, other) {
+            (Node::Tabs { panels: a, .. }, Node::Tabs { panels: b, .. }) => a == b,
+            (
+                Node::Split {
+                    row: r,
+                    children: a,
+                },
+                Node::Split {
+                    row: s,
+                    children: b,
+                },
+            ) => r == s && a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.1.same_shape(&b.1)),
+            _ => false,
+        }
+    }
+
+    fn pins(&self) -> Vec<Panel> {
+        match self {
+            Node::Tabs { panels, .. } => panels.iter().filter(|p| p.pinned()).cloned().collect(),
+            Node::Split { children, .. } => children.iter().flat_map(|(_, c)| c.pins()).collect(),
+        }
+    }
+
     /// Closes the panels `keep` refuses, and what they leave empty.
     pub fn retain(&mut self, keep: &dyn Fn(&Panel) -> bool) {
         match self {
@@ -373,6 +425,73 @@ pub struct Space {
     pub play: bool,
 }
 
+/// Avatars whose pins are remembered.
+const AVATARS: usize = 12;
+
+/// Pins show parts of one avatar: they leave the workspaces when another one opens, and come
+/// back with theirs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pins {
+    /// The avatar whose pins are in the workspaces.
+    of: String,
+    /// The workspaces with pins of the others, as they were, the latest first.
+    away: Vec<(String, Vec<Space>)>,
+}
+
+impl Pins {
+    /// Swaps the pins for those of the avatar `to`, without the ones for which `exists` fails.
+    pub fn switch(&mut self, to: &str, spaces: &mut [Space], exists: &dyn Fn(&Panel) -> bool) {
+        if self.of != to && !self.of.is_empty() {
+            let pinned = spaces.iter().filter(|s| !s.root.pins().is_empty());
+            let left: Vec<Space> = pinned.cloned().collect();
+            if !left.is_empty() {
+                self.away.insert(0, (self.of.clone(), left));
+                self.away.truncate(AVATARS);
+            }
+            for s in spaces.iter_mut() {
+                s.root.retain(&|p| !p.pinned());
+            }
+        }
+        self.of = to.into();
+        if let Some(i) = self.away.iter().position(|(a, _)| a == to) {
+            for old in self.away.remove(i).1 {
+                let Some(s) = spaces.iter_mut().find(|s| s.name == old.name) else {
+                    continue;
+                };
+                let mut bare = old.root.clone();
+                bare.retain(&|p| !p.pinned());
+                if bare.same_shape(&s.root) {
+                    s.root = old.root;
+                } else {
+                    // The workspace changed meanwhile.
+                    old.root.pins().into_iter().for_each(|p| s.root.add(p));
+                }
+            }
+        }
+        for s in spaces {
+            s.root.retain(&|p| !p.pinned() || exists(p));
+        }
+    }
+
+    pub fn save(&self) -> Value {
+        let away = self.away.iter();
+        let away: Vec<Value> = away
+            .map(|(a, s)| json!({ "avatar": a, "workspaces": save(s) }))
+            .collect();
+        json!({ "of": self.of, "away": away })
+    }
+
+    pub fn load(v: &Value) -> Pins {
+        let away = v["away"].as_array().into_iter().flatten();
+        Pins {
+            of: v["of"].as_str().unwrap_or_default().into(),
+            away: away
+                .filter_map(|a| Some((a["avatar"].as_str()?.into(), read(&a["workspaces"]))))
+                .collect(),
+        }
+    }
+}
+
 /// The workspaces an editor starts with.
 pub fn defaults() -> Vec<Space> {
     use Panel::*;
@@ -448,6 +567,15 @@ pub fn save(spaces: &[Space]) -> Value {
 
 /// Reads saved workspaces; the defaults when there are none (or a file from elsewhere).
 pub fn load(v: &Value) -> Vec<Space> {
+    let spaces = read(v);
+    if spaces.is_empty() {
+        defaults()
+    } else {
+        spaces
+    }
+}
+
+fn read(v: &Value) -> Vec<Space> {
     let read = |s: &Value| {
         let mut root = Node::load(&s["layout"])?;
         // A panel shows once, and unknown ones may have left a group empty.
@@ -459,17 +587,11 @@ pub fn load(v: &Value) -> Vec<Space> {
             play: s["play"].as_bool().unwrap_or(false),
         })
     };
-    let spaces: Vec<Space> = v
-        .as_array()
+    v.as_array()
         .into_iter()
         .flatten()
         .filter_map(read)
-        .collect();
-    if spaces.is_empty() {
-        defaults()
-    } else {
-        spaces
-    }
+        .collect()
 }
 
 #[cfg(test)]
@@ -570,6 +692,41 @@ mod tests {
             unreachable!()
         };
         assert!((children[0].0 - 0.09).abs() < 1e-4, "{children:?}");
+    }
+
+    #[test]
+    fn pins_come_back_with_their_avatar() {
+        let mut spaces = defaults();
+        let mut pins = super::Pins::default();
+        let all = |_: &Panel| true;
+        let pin = |n| Pin(super::Pin::Component(n));
+        pins.switch("a", &mut spaces, &all);
+        spaces[0].root.add(pin(1));
+        spaces[0].root.add(pin(2));
+        spaces[0].root.resize(&[1], 0, 60.0, 800.0);
+        spaces[2].root.add(pin(3));
+        let of_a = spaces.clone();
+
+        pins.switch("b", &mut spaces, &all);
+        assert!(spaces.iter().all(|s| s.root.pins().is_empty()));
+        spaces[0].root.add(pin(9));
+        // Sizes set for the other avatar don't get in the way; a new panel does.
+        spaces[2].root.add(Console);
+        let mut pins = super::Pins::load(&pins.save());
+
+        pins.switch("a", &mut spaces, &|p| *p != pin(2));
+        let mut want = of_a.clone();
+        want[0].root.retain(&|p| *p != pin(2));
+        assert_eq!(spaces[0], want[0]);
+        assert_eq!(spaces[2].root.pins(), [pin(3)]);
+        assert!(spaces[2].root.find(&Console).is_some());
+
+        pins.switch("b", &mut spaces, &all);
+        assert_eq!(spaces[0].root.pins(), [pin(9)]);
+        // Opening the same one again changes nothing.
+        let before = (pins.clone(), spaces.clone());
+        pins.switch("b", &mut spaces, &all);
+        assert_eq!((pins, spaces), before);
     }
 
     #[test]

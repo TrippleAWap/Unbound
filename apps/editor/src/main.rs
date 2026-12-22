@@ -38,7 +38,11 @@ mod theme;
 #[cfg(windows)]
 mod ui;
 #[cfg(windows)]
+mod upload;
+#[cfg(windows)]
 mod viewport;
+#[cfg(windows)]
+mod watch;
 
 #[cfg(windows)]
 fn main() {

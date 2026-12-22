@@ -394,79 +394,6 @@ impl Editor {
         });
     }
 
-    pub(super) fn upload(&mut self, ui: &mut egui::Ui) {
-        let p = self.pal;
-        padded(ui, |ui| {
-            ui.label(
-                RichText::new("Upload to VRChat")
-                    .family(semibold())
-                    .size(14.0)
-                    .color(p.fg),
-            );
-            ui.add_space(8.0);
-            ui.label(RichText::new("Uploading is not built yet. Save the avatar bundle (.vrca), or export a package with your edits to finish in Unity. Audio clips are not in the bundle yet.").size(12.0).color(p.mute));
-            ui.add_space(12.0);
-            if let Some(b) = &self.bundle {
-                ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(12.0).color(p.mute));
-                    ui.label(
-                        RichText::new(format!(
-                            "{} · {:.0} s",
-                            b.status,
-                            b.started.elapsed().as_secs_f32()
-                        ))
-                        .size(12.0)
-                        .color(p.fg2),
-                    );
-                });
-            } else if let Some((path, summary)) = &self.last_bundle {
-                let file = path
-                    .file_name()
-                    .map_or_else(String::new, |f| f.to_string_lossy().into_owned());
-                ui.label(
-                    RichText::new(format!("Saved {file}"))
-                        .size(12.0)
-                        .color(p.fg2),
-                )
-                .on_hover_text(path.display().to_string());
-                ui.label(RichText::new(summary).size(12.0).color(p.mute));
-            }
-            if self.export.is_some() {
-                ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(12.0).color(p.mute));
-                    ui.label(
-                        RichText::new("Exporting the package")
-                            .size(12.0)
-                            .color(p.fg2),
-                    );
-                });
-            }
-            let building = self.bundle.is_some();
-            ui.add_space(8.0);
-            ui.with_layout(Layout::top_down(Align::Center), |ui| {
-                ui.set_width(ui.available_width());
-                ui.add_enabled_ui(false, |ui| {
-                    ui.set_width(ui.available_width());
-                    primary(ui, &p, "Upload", false);
-                });
-                ui.add_space(6.0);
-                ui.add_enabled_ui(!building, |ui| {
-                    ui.set_width(ui.available_width());
-                    if button(ui, &p, "Save .vrca only").clicked() {
-                        self.cmds.push(WindowCmd::SaveBundle);
-                    }
-                });
-                ui.add_space(6.0);
-                ui.add_enabled_ui(self.export.is_none(), |ui| {
-                    ui.set_width(ui.available_width());
-                    if button(ui, &p, "Export .unitypackage").clicked() {
-                        self.cmds.push(WindowCmd::ExportPackage);
-                    }
-                });
-            });
-        });
-    }
-
     pub(super) fn settings_page(&mut self, ui: &mut egui::Ui) {
         let p = self.pal;
         let builtin = self.settings.builtin_shaders();
@@ -489,8 +416,8 @@ impl Editor {
                         Account::SignedIn(who) => format!(
                             "Signed in as {} · {} avatar{}",
                             who.name,
-                            who.avatars,
-                            if who.avatars == 1 { "" } else { "s" }
+                            who.avatars.len(),
+                            if who.avatars.len() == 1 { "" } else { "s" }
                         ),
                         Account::Failed(e) => e.clone(),
                     };
@@ -605,7 +532,7 @@ fn card(ui: &mut egui::Ui, p: &Palette, title: &str, sub: &str, enabled: bool) -
     resp
 }
 
-fn padded(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn padded(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     let area = egui::ScrollArea::vertical().auto_shrink(false);
     area.show(ui, |ui| {
         let frame = Frame::new().inner_margin(Margin::same(16));
