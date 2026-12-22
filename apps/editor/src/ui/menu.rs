@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 
+use avatar::Session;
 use egui::{
     Align2, Color32, FontId, Frame, Margin, Pos2, RichText, Sense, Shape, Stroke, TextureHandle,
     Ui, pos2, vec2,
@@ -12,7 +13,9 @@ use import::controller::ExpressionParameter;
 use import::menu::{ControlType, MAX_CONTROLS, Menu, MenuControl, MenuTree};
 use import::project::Project;
 
-use super::widgets::{button, panel_header};
+use super::inspector::{Picker, asset_name};
+use super::toggles::picked_asset;
+use super::widgets::{button, elide, panel_header};
 use crate::theme::{Palette, semibold};
 
 /// Menu UI state: the open menu, the selected control and decoded icons.
@@ -351,7 +354,7 @@ pub fn preview(
     ui.scope_builder(egui::UiBuilder::new().max_rect(full.shrink(12.0)), |ui| {
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Menu preview · click a control to try it on the avatar")
+                RichText::new("Click a control to try it on the avatar")
                     .size(12.0)
                     .color(p.mute),
             );
@@ -816,15 +819,6 @@ fn puppet(
     }
 }
 
-/// `s` cut to `n` characters with an ellipsis.
-fn short(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        s.to_string()
-    } else {
-        s.chars().take(n - 1).chain(['…']).collect()
-    }
-}
-
 fn section(ui: &mut Ui, p: &Palette, title: &str, add: impl FnOnce(&mut Ui)) {
     Frame::new()
         .inner_margin(Margin::symmetric(12, 10))
@@ -878,7 +872,7 @@ fn parameter_combo(
         format!("{value} (missing)")
     };
     egui::ComboBox::from_id_salt(id)
-        .selected_text(short(&text, 26))
+        .selected_text(elide(&text, 26))
         .width(ui.available_width())
         .show_ui(ui, |ui| {
             ui.selectable_value(value, String::new(), "None");
@@ -897,10 +891,11 @@ fn parameter_combo(
 pub fn inspector(
     ui: &mut Ui,
     p: &Palette,
-    project: &Project,
+    s: &Session,
     tree: &mut MenuTree,
     st: &mut MenuUi,
     params: &mut Params,
+    picker: &mut Picker,
 ) {
     if st.at >= tree.menus.len() {
         return;
@@ -942,15 +937,9 @@ pub fn inspector(
                 let name = ctl
                     .icon
                     .as_deref()
-                    .and_then(|g| project.assets.get(g))
-                    .map(|a| a.path.rsplit('/').next().unwrap_or(&a.path).to_string());
-                ui.label(
-                    RichText::new(short(name.as_deref().unwrap_or("None"), 15))
-                        .size(12.0)
-                        .color(p.fg),
-                );
-                if ctl.icon.is_some() && ui.small_button("Clear").clicked() {
-                    ctl.icon = None;
+                    .map_or("None".into(), |g| asset_name(s, g));
+                if let Some(v) = picker.show(ui, "menu-icon", s, "Texture2D", &name, true) {
+                    ctl.icon = picked_asset(s, &v);
                 }
             });
         });

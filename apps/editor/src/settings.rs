@@ -2,11 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use renderer::preview;
 use serde_json::{Value, json};
-
-/// Unity's "Built-in shaders" download for the target version (the user's own copy: we
-/// don't ship Unity files). Its `CGIncludes` are what every material shader includes.
-pub const BUILTIN_SHADERS_DIR: &str = "builtin_shaders-2022.3.22f1";
 
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
@@ -24,17 +21,9 @@ pub struct Settings {
     pub simplify_moving: bool,
 }
 
-fn file() -> Option<PathBuf> {
-    Some(
-        PathBuf::from(std::env::var_os("APPDATA")?)
-            .join("Unbound")
-            .join("settings.json"),
-    )
-}
-
 impl Settings {
     pub fn load() -> Self {
-        let Some(v) = file()
+        let Some(v) = preview::settings_file()
             .and_then(|f| std::fs::read(f).ok())
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         else {
@@ -67,7 +56,9 @@ impl Settings {
     }
 
     pub fn save(&self) {
-        let Some(f) = file() else { return };
+        let Some(f) = preview::settings_file() else {
+            return;
+        };
         let s = |p: &Option<PathBuf>| p.as_ref().map(|p| p.to_string_lossy().into_owned());
         let v = json!({
             "recent": self.recent.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
@@ -89,36 +80,13 @@ impl Settings {
         self.recent.truncate(12);
     }
 
-    /// The built-in shaders folder: the setting, `UNBOUND_BUILTIN_SHADERS`, or (in a checkout of
-    /// this repository) `fixtures/large/` above the working directory or the executable.
+    /// The built-in shaders folder: the setting, or where [`preview::builtin_shaders`] looks.
     pub fn builtin_shaders(&self) -> Option<PathBuf> {
-        if let Some(p) = &self.builtin_shaders {
-            return Some(p.clone());
-        }
-        if let Some(p) = std::env::var_os("UNBOUND_BUILTIN_SHADERS") {
-            return Some(p.into());
-        }
-        let starts = [std::env::current_dir().ok(), std::env::current_exe().ok()];
-        starts
-            .into_iter()
-            .flatten()
-            .flat_map(|s| s.ancestors().map(Path::to_path_buf).collect::<Vec<_>>())
-            .map(|a| a.join("fixtures").join("large").join(BUILTIN_SHADERS_DIR))
-            .find(|p| p.join("CGIncludes").is_dir())
+        preview::builtin_shaders(self.builtin_shaders.as_deref())
     }
 
-    /// The cache folder: the setting, `UNBOUND_CACHE`, or `%LOCALAPPDATA%\Unbound\cache`.
+    /// The cache folder: the setting, or [`preview::cache_dir`]'s default.
     pub fn cache_dir(&self) -> PathBuf {
-        if let Some(p) = &self.cache_dir {
-            return p.clone();
-        }
-        if let Some(p) = std::env::var_os("UNBOUND_CACHE") {
-            return p.into();
-        }
-        std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-            .join("Unbound")
-            .join("cache")
+        preview::cache_dir(self.cache_dir.as_deref())
     }
 }

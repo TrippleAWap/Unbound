@@ -1,26 +1,22 @@
 //! Opening an avatar package on a background thread: read the package, import the avatar,
 //! compile its shaders and upload it to the GPU, reporting progress to the UI.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
+use avatar::Session;
+use avatar::perf::{self, Stat};
 use import::avatar::Avatar;
-use import::controller::{
-    Controller, Descriptor, ExpressionParameter, descriptor, expression_parameters,
-};
-use import::menu::{MenuTree, expressions_menu};
-use import::pack_source::{ShaderDirs, ShaderJob, TextureJob, shader_jobs, texture_jobs};
+use import::controller::Controller;
+use import::pack_source::{ShaderJob, TextureJob, shader_jobs, texture_jobs};
 use import::project::Project;
-use renderer::animate::AnimState;
 use renderer::animator::layer_type_name;
-use renderer::assets::ShaderFiles;
 use renderer::backend::Device;
-use renderer::scene::{Scene, SceneOptions};
-use renderer::shaders::ShaderCompiler;
-use shader_compiler::unity::Environment;
+use renderer::preview::Folders;
+use renderer::scene::Scene;
+
+use crate::live::Live;
 
 /// A playable layer of the avatar descriptor.
 pub struct LayerInfo {
@@ -29,46 +25,30 @@ pub struct LayerInfo {
     pub controller: Option<(String, usize, usize)>,
 }
 
-/// Counts shown in the status bar and the build page.
-#[derive(Default, Clone, Copy)]
-pub struct Stats {
-    pub triangles: usize,
-    pub skinned_meshes: usize,
-    pub material_slots: usize,
-    pub bones: usize,
-}
-
 /// An opened avatar.
 pub struct Loaded {
-    pub path: PathBuf,
+    /// The package with its edits.
+    pub session: Session,
     /// The package's file name without extension.
     pub name: String,
-    /// The avatar prefab shown.
-    pub prefab: String,
     /// Every avatar prefab (with a VRCAvatarDescriptor) in the package.
     pub prefabs: Vec<String>,
-    /// The package as read; a bundle build works on its own copy.
-    pub project: Arc<Project>,
-    pub avatar: Avatar,
     pub scene: Scene,
-    pub descriptor: Option<Descriptor>,
-    pub parameters: Vec<ExpressionParameter>,
-    /// The action (Expressions) menu; an empty root when the avatar has none.
-    pub menu: MenuTree,
-    pub layers: Vec<LayerInfo>,
-    pub stats: Stats,
+    /// Keeps `scene` in step with `session`.
+    pub live: Live,
+    /// See [`Self::layers`], with the session revision they were read at.
+    layers: Option<(u64, Vec<LayerInfo>)>,
+    /// Performance stats, and the session revision they were counted at.
+    pub stats: Vec<Stat>,
+    counted: u64,
     pub load_time: Duration,
+    /// Saved edits that could not be replayed.
+    pub problems: Vec<String>,
     /// The package shaders a bundle of this avatar builds, for [`crate::prebuild`].
     pub shader_jobs: Vec<ShaderJob>,
     /// The textures it encodes (BC7/DXT for PC), likewise.
     pub texture_jobs: Vec<TextureJob>,
-    /// Encoded textures for bundles (not the preview's, which are encoded differently).
-    pub texture_cache: PathBuf,
-    /// Converted large YAML objects (meshes) for bundles.
-    pub object_cache: PathBuf,
-    /// Where they build from: the preview's sources and its variant cache, which a pack uses
-    /// too.
-    pub shader_dirs: ShaderDirs,
+    pub folders: Folders,
 }
 
 pub enum Msg {
@@ -76,18 +56,12 @@ pub enum Msg {
     Done(Result<Box<Loaded>, String>),
 }
 
-/// Where the loader finds Unity's shader includes and keeps its caches.
-pub struct Paths {
-    pub builtin_shaders: PathBuf,
-    pub cache: PathBuf,
-}
-
 /// Starts opening `path` (its first avatar prefab unless `prefab` names one).
 pub fn spawn(
     path: PathBuf,
     prefab: Option<String>,
     device: Device,
-    paths: Paths,
+    folders: Folders,
     ctx: egui::Context,
 ) -> Receiver<Msg> {
     let (tx, rx) = channel();
@@ -99,7 +73,7 @@ pub fn spawn(
                 let _ = tx.send(Msg::Status(s.into()));
                 ctx.request_repaint();
             };
-            let r = load(&path, prefab, &device, &paths, &status).map(Box::new);
+            let r = load(&path, prefab, &device, folders, &status).map(Box::new);
             let _ = tx.send(Msg::Done(r));
             ctx.request_repaint();
         })
@@ -122,24 +96,13 @@ fn load(
     path: &Path,
     prefab: Option<String>,
     device: &Device,
-    paths: &Paths,
+    folders: Folders,
     status: &dyn Fn(&str),
 ) -> Result<Loaded, String> {
     let t0 = Instant::now();
     status("Reading package");
-    let mut project = Project::open_unitypackage(path)?;
-    let mut all: Vec<(String, String)> = project
-        .assets
-        .iter()
-        .filter(|(_, a)| a.path.ends_with(".prefab"))
-        .map(|(g, a)| (a.path.clone(), g.clone()))
-        .collect();
-    all.sort();
-    let prefabs: Vec<String> = all
-        .iter()
-        .filter(|(_, g)| matches!(descriptor(&project, g), Ok(Some(_))))
-        .map(|(p, _)| p.clone())
-        .collect();
+    let project = Project::open_unitypackage(path)?;
+    let prefabs = avatar::avatar_prefabs(&project);
     let prefab = match prefab {
         Some(p) => p,
         None => prefabs
@@ -149,30 +112,50 @@ fn load(
     };
 
     status("Importing the avatar");
-    let avatar =
-        import::avatar::load_cached(&mut project, &prefab, Some(&paths.cache.join("meshes")))?;
-    let guid = project
-        .guid_of(&prefab)
-        .ok_or("prefab not in package")?
-        .to_string();
-    let descriptor = descriptor(&project, &guid)?;
-    let parameters = descriptor
-        .as_ref()
-        .and_then(|d| d.expression_parameters.as_ref())
-        .and_then(|g| expression_parameters(&project, g).ok())
+    let mut session = Session::new(project, path, &prefab, Some(&folders.meshes()))?;
+    // A recipe that can't be read must not keep the avatar from opening.
+    let problems = session.load_recipe().unwrap_or_else(|e| vec![e]);
+
+    status("Compiling shaders (the first open of an avatar can take a few minutes)");
+    let avatar = session.avatar();
+    let scene = folders.scene(device, avatar, session.project())?;
+    let shader_jobs = shader_jobs(
+        session.project(),
+        avatar
+            .materials
+            .values()
+            .filter_map(|m| Some((m.shader.as_deref()?, m.material.valid_keywords.as_slice()))),
+    );
+    let texture_jobs = texture_jobs(
+        session.project(),
+        avatar
+            .materials
+            .values()
+            .flat_map(|m| m.textures.values().map(String::as_str)),
+    );
+    let name = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let menu = match descriptor
-        .as_ref()
-        .and_then(|d| d.expressions_menu.as_ref())
-    {
-        Some(g) => expressions_menu(&project, g).unwrap_or_else(|e| {
-            let mut t = MenuTree::empty();
-            t.warnings.push(format!("expressions menu: {e}"));
-            t
-        }),
-        None => MenuTree::empty(),
-    };
-    let layers = descriptor
+    Ok(Loaded {
+        name,
+        prefabs,
+        live: Live::new(avatar),
+        layers: None,
+        stats: perf::stats(&session),
+        counted: session.revision(),
+        session,
+        scene,
+        load_time: t0.elapsed(),
+        problems,
+        shader_jobs,
+        texture_jobs,
+        folders,
+    })
+}
+
+fn layers(s: &Session) -> Vec<LayerInfo> {
+    s.descriptor()
         .iter()
         .flat_map(|d| &d.layers)
         .map(|l| LayerInfo {
@@ -180,100 +163,38 @@ fn load(
             controller: l
                 .controller
                 .as_ref()
-                .and_then(|g| Controller::load(&project, g).ok())
+                .and_then(|g| Controller::load(s.project(), g).ok())
                 .map(|c| (c.name.clone(), c.layers.len(), c.states.len())),
         })
-        .collect();
-
-    status("Compiling shaders (the first open of an avatar can take a few minutes)");
-    let builtin = &paths.builtin_shaders;
-    std::fs::create_dir_all(&paths.cache).map_err(|e| format!("{}: {e}", paths.cache.display()))?;
-    let mut files = ShaderFiles::new(&project, &paths.cache.join("renderer-project"), builtin)?;
-    let compiler = ShaderCompiler {
-        env: Environment {
-            cg_includes: builtin.join("CGIncludes"),
-            project_root: Some(files.project_root.clone()),
-            linear: true,
-        },
-        cache_dir: paths.cache.join("shader-cache"),
-    };
-    let mut scene = Scene::new(
-        device,
-        &avatar,
-        &project,
-        &mut files,
-        &compiler,
-        &SceneOptions {
-            // A quarter to an eighth of the GPU memory, as Unity's default PC import.
-            compress_textures: true,
-            texture_cache: Some(paths.cache.join("textures")),
-            ..SceneOptions::default()
-        },
-    )?;
-    status("Uploading");
-    scene.update(&avatar, &AnimState::rest(&avatar));
-    let shader_jobs = shader_jobs(
-        &project,
-        avatar
-            .materials
-            .values()
-            .filter_map(|m| Some((m.shader.as_deref()?, m.material.valid_keywords.as_slice()))),
-    );
-    let texture_jobs = texture_jobs(
-        &project,
-        avatar
-            .materials
-            .values()
-            .flat_map(|m| m.textures.values().map(String::as_str)),
-    );
-    let shader_dirs = ShaderDirs {
-        project_root: files.project_root.clone(),
-        cg_includes: compiler.env.cg_includes.clone(),
-        // `ShaderCompiler` keeps its per-variant cache here.
-        cache_dir: Some(compiler.cache_dir.join("variants")),
-    };
-
-    let stats = stats(&avatar);
-    let name = path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    Ok(Loaded {
-        path: path.to_path_buf(),
-        name,
-        prefab,
-        prefabs,
-        project: Arc::new(project),
-        avatar,
-        scene,
-        descriptor,
-        parameters,
-        menu,
-        layers,
-        stats,
-        load_time: t0.elapsed(),
-        shader_jobs,
-        shader_dirs,
-        texture_jobs,
-        texture_cache: paths.cache.join("bundle-textures"),
-        object_cache: paths.cache.join("bundle-objects"),
-    })
+        .collect()
 }
 
-fn stats(av: &Avatar) -> Stats {
-    let mut s = Stats::default();
-    let mut bones: BTreeSet<usize> = BTreeSet::new();
-    // VRChat counts disabled objects too.
-    for r in &av.renderers {
-        s.skinned_meshes += 1;
-        s.material_slots += r.materials.len();
-        if let Some(m) = r.mesh.as_ref().and_then(|(g, _)| av.meshes.get(g)) {
-            s.triangles += m.indices.len() / 3;
-        }
-        bones.extend(r.bones.iter().flatten());
+impl Loaded {
+    pub fn avatar(&self) -> &Avatar {
+        self.session.avatar()
     }
-    s.bones = bones.len();
-    s
+
+    /// Counts the stats again after an edit.
+    pub fn recount(&mut self) {
+        if self.counted != self.session.revision() {
+            self.counted = self.session.revision();
+            self.stats = perf::stats(&self.session);
+        }
+    }
+
+    /// The playable layers; reading their controllers takes a moment, so only when asked.
+    pub fn layers(&mut self) -> &[LayerInfo] {
+        let revision = self.session.revision();
+        if self.layers.as_ref().is_none_or(|(r, _)| *r != revision) {
+            self.layers = Some((revision, layers(&self.session)));
+        }
+        &self.layers.as_ref().expect("just read").1
+    }
+
+    pub fn stat(&self, name: &str) -> usize {
+        let s = self.stats.iter().find(|s| s.name == name);
+        s.map_or(0, |s| s.value)
+    }
 }
 
 /// Triangles of a node's renderer, if it has one.

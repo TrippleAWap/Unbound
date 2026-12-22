@@ -4,12 +4,11 @@ use egui::{
     Align, Align2, CornerRadius, FontId, Frame, Layout, Margin, RichText, Sense, Stroke, vec2,
 };
 
-use super::menu::{self, Params};
-use super::widgets::{button, panel_header, primary, switch, switch_at, thousands};
-use super::{Editor, Folder, LogLevel, Page, WindowCmd, param_bits};
+use avatar::perf;
+
+use super::widgets::{button, panel_header, primary, switch, thousands};
+use super::{Editor, Folder, LogLevel, Page, WindowCmd};
 use crate::icons;
-use crate::perf;
-use crate::project::Loaded;
 use crate::theme::{Palette, semibold};
 
 impl Editor {
@@ -190,152 +189,13 @@ impl Editor {
             });
     }
 
-    pub(super) fn toggles_page(&mut self, ui: &mut egui::Ui) {
-        let p = self.pal;
-        let Editor {
-            project,
-            toggles,
-            menu: st,
-            ..
-        } = self;
-        let Some(pr) = project.as_deref_mut() else {
-            return;
-        };
-        let bits: u32 = pr.parameters.iter().map(param_bits).sum();
-        egui::Panel::left("parameters")
-            .exact_size(440.0)
-            .resizable(false)
-            .frame(Frame::new().fill(p.bg1))
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                let full = ui.max_rect();
-                ui.painter()
-                    .vline(full.right() - 0.5, full.y_range(), Stroke::new(1.0, p.line));
-                ui.spacing_mut().item_spacing.y = 0.0;
-                panel_header(ui, &p, "Expression parameters", &format!("{} parameters", pr.parameters.len()));
-                Frame::new().inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
-                    ui.label(RichText::new("These drive the avatar's toggles and menu. Values set here are the defaults the avatar starts with.").size(12.0).color(p.mute));
-                });
-                let w = ui.available_width();
-                let cols = [w * 0.40, w * 0.13, w * 0.17, w * 0.13, w * 0.17];
-                table_row(ui, &p, &cols, &["Name", "Type", "Value", "Saved", "Cost"], true);
-                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    for (i, x) in pr.parameters.iter().enumerate() {
-                        let (rect, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
-                        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, p.line));
-                        let y = rect.center().y;
-                        let mut x0 = rect.left() + 12.0;
-                        let name = egui::Rect::from_min_max(egui::pos2(x0, rect.top()), egui::pos2(x0 + cols[0] - 16.0, rect.bottom()));
-                        ui.painter().with_clip_rect(name).text(egui::pos2(x0, y), Align2::LEFT_CENTER, &x.name, FontId::new(12.0, semibold()), p.fg);
-                        x0 += cols[0];
-                        let ty = match x.value_type { 0 => "Int", 1 => "Float", _ => "Bool" };
-                        ui.painter().text(egui::pos2(x0, y), Align2::LEFT_CENTER, ty, FontId::proportional(12.0), p.fg2);
-                        x0 += cols[1];
-                        let v = toggles.get(i).copied().unwrap_or(x.default);
-                        if x.value_type == 2 {
-                            let r = egui::Rect::from_min_size(egui::pos2(x0, y - 10.0), vec2(34.0, 20.0));
-                            let mut on = v != 0.0;
-                            let resp = switch_at(ui, &p, r, egui::Id::unique(("param switch", i)), &mut on);
-                            if resp.changed()
-                                && let Some(t) = toggles.get_mut(i)
-                            {
-                                *t = if on { 1.0 } else { 0.0 };
-                            }
-                        } else {
-                            let v = if x.value_type == 0 { format!("{}", v as i64) } else { format!("{v:.2}") };
-                            ui.painter().text(egui::pos2(x0, y), Align2::LEFT_CENTER, v, FontId::monospace(11.0), p.fg2);
-                        }
-                        x0 += cols[2];
-                        let saved = if x.saved { "Yes" } else { "No" };
-                        ui.painter().text(egui::pos2(x0, y), Align2::LEFT_CENTER, saved, FontId::proportional(12.0), p.fg2);
-                        x0 += cols[3];
-                        let cost = match param_bits(x) {
-                            0 => "local".to_string(),
-                            1 => "1 bit".to_string(),
-                            b => format!("{b} bits"),
-                        };
-                        ui.painter().text(egui::pos2(x0, y), Align2::LEFT_CENTER, cost, FontId::monospace(11.0), p.fg2);
-                    }
-                    if pr.parameters.is_empty() {
-                        Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {
-                            ui.label(RichText::new("This avatar has no expression parameters.").color(p.mute));
-                        });
-                    }
-                });
-            });
-        let Loaded {
-            project: assets,
-            menu: tree,
-            parameters,
-            ..
-        } = pr;
-        let mut params = Params {
-            defs: parameters,
-            values: toggles,
-        };
-        egui::Panel::right("menu-inspector")
-            .exact_size(300.0)
-            .resizable(false)
-            .frame(Frame::new().fill(p.bg2))
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                let full = ui.max_rect();
-                ui.painter()
-                    .vline(full.left() + 0.5, full.y_range(), Stroke::new(1.0, p.line));
-                ui.spacing_mut().item_spacing.y = 0.0;
-                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    menu::inspector(ui, &p, assets, tree, st, &mut params);
-                    Frame::new().inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        ui.label(RichText::new("PARAMETER MEMORY").size(11.0).family(semibold()).color(p.mute));
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Synced").color(p.fg2));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(
-                                    RichText::new(format!("{bits} / 256 bits"))
-                                        .family(egui::FontFamily::Monospace)
-                                        .color(if bits > 256 { p.bad } else { p.fg }),
-                                );
-                            });
-                        });
-                        let (bar, _) =
-                            ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
-                        ui.painter().rect_filled(bar, CornerRadius::same(2), p.line);
-                        let frac = (bits as f32 / 256.0).min(1.0);
-                        ui.painter().rect_filled(
-                            egui::Rect::from_min_size(bar.min, vec2(bar.width() * frac, 4.0)),
-                            CornerRadius::same(2),
-                            if bits > 256 { p.bad } else { p.accent },
-                        );
-                        ui.label(
-                            RichText::new(
-                                "Synced bools cost 1 bit, ints and floats 8; local parameters are free.",
-                            )
-                            .size(12.0)
-                            .color(p.mute),
-                        );
-                    });
-                });
-            });
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(p.viewport))
-            .show(ui, |ui| {
-                menu::preview(ui, &p, assets, tree, st, &mut params);
-            });
-    }
-
-    pub(super) fn physbones_page(&mut self, ui: &mut egui::Ui) {
-        let p = self.pal;
-        egui::CentralPanel::default().frame(Frame::new().fill(p.bg1).inner_margin(Margin::same(24))).show(ui, |ui| {
-            ui.label(RichText::new("PhysBones").family(semibold()).size(20.0).color(p.fg));
-            ui.add_space(8.0);
-            ui.label(RichText::new("PhysBone components are not imported yet, so there is nothing to edit here. They arrive with the VRChat components work (PLAN Phase 5).").color(p.mute));
-        });
-    }
-
     pub(super) fn animator_page(&mut self, ui: &mut egui::Ui) {
         let p = self.pal;
-        let Some(pr) = &self.project else { return };
+        let Some(pr) = self.project.as_deref_mut() else {
+            return;
+        };
+        let states = pr.live.states();
+        let layers = pr.layers();
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.bg1))
             .show(ui, |ui| {
@@ -344,7 +204,7 @@ impl Editor {
                     ui,
                     &p,
                     "Playable layers",
-                    &format!("{} layers", pr.layers.len()),
+                    &format!("{} layers", layers.len()),
                 );
                 let w = ui.available_width();
                 let cols = [w * 0.2, w * 0.5, w * 0.15, w * 0.15];
@@ -355,7 +215,7 @@ impl Editor {
                     &["Layer", "Controller", "Layers", "States"],
                     true,
                 );
-                for l in &pr.layers {
+                for l in layers {
                     let cells = match &l.controller {
                         Some((name, layers, states)) => [
                             l.kind.to_string(),
@@ -373,7 +233,7 @@ impl Editor {
                     let refs: Vec<&str> = cells.iter().map(String::as_str).collect();
                     table_row(ui, &p, &cols, &refs, false);
                 }
-                if pr.layers.is_empty() {
+                if layers.is_empty() {
                     Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {
                         ui.label(
                             RichText::new("This avatar has no VRC Avatar Descriptor layers.")
@@ -381,13 +241,37 @@ impl Editor {
                         );
                     });
                 }
+                panel_header(
+                    ui,
+                    &p,
+                    "Current states",
+                    &format!("{} layers", states.len()),
+                );
+                let cols = [w * 0.2, w * 0.4, w * 0.4];
+                table_row(ui, &p, &cols, &["Playable", "Layer", "State"], true);
+                egui::ScrollArea::vertical().auto_shrink(false).show_rows(
+                    ui,
+                    34.0,
+                    states.len(),
+                    |ui, range| {
+                        for (kind, layer, state) in &states[range] {
+                            table_row(ui, &p, &cols, &[kind, layer, state], false);
+                        }
+                    },
+                );
             });
     }
 
     pub(super) fn build_page(&mut self, ui: &mut egui::Ui) {
         let p = self.pal;
         let Some(pr) = &self.project else { return };
-        let stats = perf::stats(&pr.stats);
+        let mut stats = pr.stats.clone();
+        // Counted from what the preview uploaded.
+        stats.push(perf::Stat {
+            name: "Texture memory (MB)",
+            value: (pr.scene.memory.textures as f64 / f64::from(1 << 20)).ceil() as usize,
+            limits: [40, 75, 110, 150],
+        });
         let rank = perf::overall(&stats);
         // Checks: problems from the log on top, then what passed.
         egui::Panel::left("checks")
@@ -409,7 +293,7 @@ impl Editor {
                 let passed = [
                     (
                         "Avatar descriptor",
-                        if pr.descriptor.is_some() {
+                        if pr.session.descriptor().is_some() {
                             "found".to_string()
                         } else {
                             "missing".into()
@@ -421,7 +305,7 @@ impl Editor {
                     ),
                     (
                         "Expression parameters",
-                        format!("{} parameters", pr.parameters.len()),
+                        format!("{} parameters", pr.session.parameters().len()),
                     ),
                 ];
                 panel_header(ui, &p, "Checks", &format!("{} issues", issues.len()));
@@ -489,7 +373,7 @@ impl Editor {
                 ui.painter().vline(full.left() + 0.5, full.y_range(), Stroke::new(1.0, p.line));
                 ui.label(RichText::new("Upload to VRChat").family(semibold()).size(14.0).color(p.fg));
                 ui.add_space(8.0);
-                ui.label(RichText::new("Uploading comes with PLAN Phase 7. You can save the avatar bundle (.vrca) now; its animator controllers are not in it yet, so the avatar's toggles and gestures won't work in VRChat.").size(12.0).color(p.mute));
+                ui.label(RichText::new("Uploading is not built yet. Save the avatar bundle (.vrca), or export a package with your edits to finish in Unity. Audio clips are not in the bundle yet.").size(12.0).color(p.mute));
                 ui.add_space(12.0);
                 if let Some(b) = &self.bundle {
                     ui.horizontal(|ui| {
@@ -506,6 +390,12 @@ impl Editor {
                         .on_hover_text(path.display().to_string());
                     ui.label(RichText::new(summary).size(12.0).color(p.mute));
                 }
+                if self.export.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(12.0).color(p.mute));
+                        ui.label(RichText::new("Exporting the package").size(12.0).color(p.fg2));
+                    });
+                }
                 let building = self.bundle.is_some();
                 ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
                     ui.set_width(ui.available_width());
@@ -518,6 +408,13 @@ impl Editor {
                         ui.set_width(ui.available_width());
                         if button(ui, &p, "Save .vrca only").clicked() {
                             self.cmds.push(WindowCmd::SaveBundle);
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.add_enabled_ui(self.export.is_none(), |ui| {
+                        ui.set_width(ui.available_width());
+                        if button(ui, &p, "Export .unitypackage").clicked() {
+                            self.cmds.push(WindowCmd::ExportPackage);
                         }
                     });
                 });
@@ -550,7 +447,7 @@ impl Editor {
                         }
                     });
                 ui.add_space(8.0);
-                ui.label(RichText::new("Overall rank is the worst row. Not counted yet: texture memory, bounds, PhysBones, contacts, constraints, particles, lights and audio.").size(12.0).color(p.mute));
+                ui.label(RichText::new("Overall rank is the worst row. Not counted: bounds, basic meshes, constraint depth, live particles, trails, cloth and physics.").size(12.0).color(p.mute));
             });
     }
 

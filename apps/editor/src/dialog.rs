@@ -27,6 +27,23 @@ pub fn pick_folder(owner: &Window) -> Option<PathBuf> {
 
 /// Asks where to save an avatar bundle, suggesting `name`.vrca.
 pub fn save_vrca(owner: &Window, name: &str) -> Option<PathBuf> {
+    let spec = COMDLG_FILTERSPEC {
+        pszName: w!("VRChat avatar bundle (*.vrca)"),
+        pszSpec: w!("*.vrca"),
+    };
+    save(owner, name, "vrca", spec)
+}
+
+/// Asks where to export the avatar for Unity, suggesting `name`.unitypackage.
+pub fn save_package(owner: &Window, name: &str) -> Option<PathBuf> {
+    let spec = COMDLG_FILTERSPEC {
+        pszName: w!("Unity package (*.unitypackage)"),
+        pszSpec: w!("*.unitypackage"),
+    };
+    save(owner, name, "unitypackage", spec)
+}
+
+fn save(owner: &Window, name: &str, ext: &str, spec: COMDLG_FILTERSPEC) -> Option<PathBuf> {
     // SAFETY: as in `show`.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -35,13 +52,10 @@ pub fn save_vrca(owner: &Window, name: &str) -> Option<PathBuf> {
         let opts = d.GetOptions().ok()?;
         d.SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT)
             .ok()?;
-        let spec = [COMDLG_FILTERSPEC {
-            pszName: w!("VRChat avatar bundle (*.vrca)"),
-            pszSpec: w!("*.vrca"),
-        }];
-        d.SetFileTypes(&spec).ok()?;
-        d.SetDefaultExtension(w!("vrca")).ok()?;
-        d.SetFileName(&HSTRING::from(format!("{name}.vrca"))).ok()?;
+        d.SetFileTypes(&[spec]).ok()?;
+        d.SetDefaultExtension(&HSTRING::from(ext)).ok()?;
+        d.SetFileName(&HSTRING::from(format!("{name}.{ext}")))
+            .ok()?;
         // Err when cancelled.
         d.Show(hwnd(owner)).ok()?;
         let item = d.GetResult().ok()?;

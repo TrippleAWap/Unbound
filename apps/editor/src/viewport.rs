@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use egui::{Rect, Sense, TextureId, TextureOptions, pos2};
+use egui::{Pos2, Rect, Sense, TextureId, TextureOptions, pos2, vec2};
 use renderer::backend::BackendKind;
 use renderer::gpu::Gpu;
 use renderer::scene::{FrameRead, Scene};
@@ -40,7 +40,8 @@ impl Orbit {
         }
     }
 
-    fn basis(&self) -> ([f32; 3], [f32; 3], [f32; 3]) {
+    /// Forward, right and up.
+    pub fn basis(&self) -> ([f32; 3], [f32; 3], [f32; 3]) {
         let (sy, cy) = self.yaw.to_radians().sin_cos();
         let (sp, cp) = self.pitch.to_radians().sin_cos();
         let forward = [sy * cp, -sp, cy * cp];
@@ -59,6 +60,29 @@ impl Orbit {
             far: 100.0,
             depth_texture: false,
         }
+    }
+
+    fn scale(&self, rect: Rect) -> f32 {
+        rect.height() / (2.0 * (self.fov.to_radians() / 2.0).tan())
+    }
+
+    /// Where a world position shows in a viewport filling `rect`; `None` behind the camera.
+    pub fn project(&self, rect: Rect, p: [f32; 3]) -> Option<Pos2> {
+        let (f, r, u) = self.basis();
+        let eye = self.camera().position;
+        let d: [f32; 3] = std::array::from_fn(|k| p[k] - eye[k]);
+        let dot = |a: [f32; 3]| a[0] * d[0] + a[1] * d[1] + a[2] * d[2];
+        let z = dot(f);
+        (z > 1e-3).then(|| rect.center() + vec2(dot(r), -dot(u)) * (self.scale(rect) / z))
+    }
+
+    /// The world ray (origin, unit direction) through a point of the viewport.
+    pub fn ray(&self, rect: Rect, at: Pos2) -> ([f32; 3], [f32; 3]) {
+        let (f, r, u) = self.basis();
+        let q = (at - rect.center()) / self.scale(rect);
+        let d: [f32; 3] = std::array::from_fn(|k| f[k] + r[k] * q.x - u[k] * q.y);
+        let len = d.iter().map(|x| x * x).sum::<f32>().sqrt();
+        (self.camera().position, d.map(|x| x / len))
     }
 
     pub fn rotate(&mut self, dx: f32, dy: f32) {
@@ -85,6 +109,8 @@ pub struct Viewport {
     pub lighting: Lighting,
     /// While the camera moves, show a cheap draft frame instead of the full render.
     pub simplify_moving: bool,
+    /// Something drawn over the viewport (a gizmo) takes the pointer: the camera stays.
+    pub hold: bool,
     texture: Option<(TextureId, (u32, u32))>,
     dirty: bool,
     /// What the shown image was rendered with: camera, size, and whether it was a quick
@@ -118,6 +144,7 @@ impl Default for Viewport {
                 ..Lighting::default()
             },
             simplify_moving: false,
+            hold: false,
             texture: None,
             dirty: true,
             shown: None,
@@ -144,7 +171,21 @@ impl Viewport {
     /// Frames the scene again.
     pub fn frame_all(&mut self, scene: &Scene) {
         let (lo, hi) = scene.bounds();
-        self.orbit = Some(Orbit::framing(lo, hi));
+        if lo[0] > hi[0] {
+            // Nothing visible.
+            self.orbit = Some(Orbit::framing([-0.5, 0.0, -0.5], [0.5, 1.6, 0.5]));
+        } else {
+            self.orbit = Some(Orbit::framing(lo, hi));
+        }
+        self.dirty = true;
+    }
+
+    /// Brings the camera to these bounds, looking the way it does.
+    pub fn frame(&mut self, lo: [f32; 3], hi: [f32; 3]) {
+        let Some(o) = &mut self.orbit else { return };
+        let size = (0..3).map(|k| hi[k] - lo[k]).fold(0.05, f32::max);
+        o.target = std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0);
+        o.distance = size * 0.75 / (o.fov.to_radians() / 2.0).tan();
         self.dirty = true;
     }
 
@@ -166,7 +207,9 @@ impl Viewport {
         let before = *orbit;
         let d = response.drag_delta();
         let (shift, scroll) = ui.input(|i| (i.modifiers.shift, i.smooth_scroll_delta.y));
-        if response.dragged_by(egui::PointerButton::Middle)
+        if self.hold {
+            // The gizmo's.
+        } else if response.dragged_by(egui::PointerButton::Middle)
             || (response.dragged_by(egui::PointerButton::Primary) && shift)
         {
             orbit.pan(d.x, d.y, rect.height());
@@ -178,15 +221,9 @@ impl Viewport {
         if response.hovered() && scroll != 0.0 {
             orbit.zoom(scroll);
         }
-        if response.double_clicked()
-            || (response.hovered() && ui.input(|i| i.key_pressed(egui::Key::F)))
-        {
-            let (lo, hi) = scene.bounds();
-            *orbit = Orbit::framing(lo, hi);
-        }
         let orbit = *orbit;
         let now = Instant::now();
-        if response.dragged() || !same(&before, &orbit) {
+        if (response.dragged() && !self.hold) || !same(&before, &orbit) {
             self.last_input = Some(now);
         }
 
@@ -347,4 +384,25 @@ fn same(a: &Orbit, b: &Orbit) -> bool {
         && a.distance == b.distance
         && a.target == b.target
         && a.fov == b.fov
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rays_go_through_what_is_projected() {
+        let rect = Rect::from_min_size(pos2(50.0, 20.0), vec2(800.0, 600.0));
+        let mut o = Orbit::framing([-0.5, 0.0, -0.2], [0.5, 1.6, 0.2]);
+        o.yaw = 217.0;
+        o.pitch = 21.0;
+        let p = [0.3, 1.1, -0.1];
+        let at = o.project(rect, p).unwrap();
+        assert!(rect.contains(at));
+        let (from, d) = o.ray(rect, at);
+        let t: f32 = (0..3).map(|k| (p[k] - from[k]) * d[k]).sum();
+        for k in 0..3 {
+            assert!((from[k] + d[k] * t - p[k]).abs() < 1e-3);
+        }
+    }
 }

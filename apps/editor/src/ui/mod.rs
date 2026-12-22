@@ -1,9 +1,14 @@
 //! The editor's state and its chrome: title bar, page rail and status bar
 //! (`docs/design/editor-mockups/A-final`, panels F1 and F7–F9).
 
+mod edits;
+mod inspector;
 mod menu;
 mod pages;
+mod physics;
 mod scene;
+mod toggles;
+mod view;
 pub mod widgets;
 
 use std::collections::HashSet;
@@ -12,27 +17,21 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Instant;
 
+use avatar::{MAX_PARAMETER_BITS, param_bits, perf};
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, Vec2, vec2};
+use import::menu::MenuTree;
 use renderer::gpu::Gpu;
+use renderer::preview::Folders;
 
+use crate::gizmo::Gizmo;
 use crate::icons::{self, Icon};
 use crate::painter::Painter;
-use crate::perf;
-use crate::project::{self, Loaded, Msg, Paths};
+use crate::project::{self, Loaded, Msg};
 use crate::settings::Settings;
 use crate::theme::{self, Palette, semibold};
 use crate::viewport::Viewport;
+use edits::{Edits, Leave};
 use widgets::status_segment;
-
-/// Bits a parameter takes of VRChat's 256-bit sync budget: bools 1, ints and floats 8,
-/// local (unsynced) ones none.
-pub(super) fn param_bits(x: &import::controller::ExpressionParameter) -> u32 {
-    match (x.synced, x.value_type) {
-        (false, _) => 0,
-        (true, 2) => 1,
-        (true, _) => 8,
-    }
-}
 
 /// Requests the window carries out after a frame.
 pub enum WindowCmd {
@@ -44,6 +43,8 @@ pub enum WindowCmd {
     PickFolder(Folder),
     /// Ask where to save the opened avatar's bundle, then build it.
     SaveBundle,
+    /// Ask where to export the package with its edits, then write it.
+    ExportPackage,
 }
 
 /// Folders chosen in Settings.
@@ -121,6 +122,8 @@ struct Loading {
 #[derive(Default)]
 struct SceneState {
     selected: Option<usize>,
+    /// Scroll the hierarchy to the selection.
+    reveal: bool,
     open: HashSet<usize>,
     filter: String,
     dock: Dock,
@@ -151,16 +154,31 @@ pub struct Editor {
     prebuild: Option<crate::prebuild::Prebuild>,
     /// A `.vrca` build in progress.
     bundle: Option<crate::bundle::BundleBuild>,
+    /// A package export in progress, and its file.
+    export: Option<(Receiver<Result<(), String>>, PathBuf)>,
     /// The last bundle saved: path and summary, shown on the Build page.
     last_bundle: Option<(PathBuf, String)>,
     scene: SceneState,
     viewport: Viewport,
     log: Vec<(LogLevel, String)>,
     cmds: Vec<WindowCmd>,
-    /// Toggle values set in the Toggles page (preview only until animation playback lands).
+    edits: Edits,
+    /// Unsaved edits are in the way of this.
+    leave: Option<Leave>,
+    /// The Scene page runs the animators too.
+    play: bool,
+    gizmo: Gizmo,
+    inspect: inspector::InspectorUi,
+    /// Values tried on the avatar, one per expression parameter, and the names they are for.
     toggles: Vec<f32>,
+    toggle_names: Vec<String>,
+    /// The form of a toggle being made.
+    toggle_form: Option<avatar::Toggle>,
     /// Action menu page state.
     menu: menu::MenuUi,
+    /// The menu as being edited, from this session revision.
+    draft: Option<(u64, MenuTree)>,
+    physics_filter: String,
     /// From the command line: applied once the package has opened.
     start_page: Option<Page>,
     start_select: Option<String>,
@@ -191,13 +209,23 @@ impl Editor {
             loading: None,
             prebuild: None,
             bundle: None,
+            export: None,
             last_bundle: None,
             scene: SceneState::default(),
             viewport: Viewport::default(),
             log: Vec::new(),
             cmds: Vec::new(),
+            edits: Edits::default(),
+            leave: None,
+            play: false,
+            gizmo: Gizmo::default(),
+            inspect: inspector::InspectorUi::default(),
             toggles: Vec::new(),
+            toggle_names: Vec::new(),
+            toggle_form: None,
             menu: menu::MenuUi::default(),
+            draft: None,
+            physics_filter: String::new(),
             start_page: None,
             start_select: None,
             start_menu: None,
@@ -249,9 +277,17 @@ impl Editor {
         self.viewport.invalidate();
     }
 
-    /// Starts opening an avatar package.
+    fn warn(&mut self, s: String) {
+        self.log.push((LogLevel::Warning, s));
+    }
+
+    fn error(&mut self, s: String) {
+        self.log.push((LogLevel::Error, s));
+    }
+
+    /// Starts opening an avatar package, once unsaved edits are dealt with.
     pub fn open(&mut self, path: PathBuf) {
-        self.open_prefab(path, None);
+        self.open_or_ask(path, None);
     }
 
     /// The file name suggested when saving the opened avatar's bundle.
@@ -269,11 +305,9 @@ impl Editor {
         // same shaders twice.
         self.prebuild = None;
         let job = crate::bundle::Job {
-            project: pr.project.clone(),
-            prefab: pr.prefab.clone(),
-            shaders: pr.shader_dirs.clone(),
-            texture_cache: pr.texture_cache.clone(),
-            object_cache: pr.object_cache.clone(),
+            project: pr.session.project().clone(),
+            prefab: pr.session.prefab().to_string(),
+            folders: pr.folders.clone(),
             out,
         };
         self.info(format!("Building {}", job.out.display()));
@@ -332,7 +366,7 @@ impl Editor {
             path.clone(),
             prefab,
             device,
-            Paths {
+            Folders {
                 builtin_shaders: builtin,
                 cache: self.settings.cache_dir(),
             },
@@ -382,8 +416,11 @@ impl Editor {
     /// Whether background work is still running (an avatar loading, a bundle build or a
     /// sign-in), for the `UNBOUND_SHOT` capture to wait on. The shader prebuild doesn't count.
     pub fn busy(&self) -> bool {
+        let live = self.project.as_ref().and_then(|p| p.live.status());
         self.loading.is_some()
             || self.bundle.is_some()
+            || self.export.is_some()
+            || live.is_some()
             || matches!(self.account, crate::account::Account::Working(_))
     }
 
@@ -404,34 +441,47 @@ impl Editor {
                     let l = self.loading.take().expect("checked");
                     match r {
                         Ok(p) => {
-                            self.settings.add_recent(&p.path);
+                            self.settings.add_recent(p.session.package());
                             self.settings.save();
                             self.log.push((
                                 LogLevel::Info,
                                 format!(
                                     "Opened {} ({}) in {:.1} s",
                                     p.name,
-                                    p.prefab,
+                                    p.session.prefab(),
                                     p.load_time.as_secs_f32()
                                 ),
                             ));
-                            for w in p.avatar.warnings.iter().chain(&p.scene.warnings) {
-                                self.log.push((LogLevel::Warning, w.clone()));
+                            let edits = p.session.ops().len();
+                            if edits > 0 {
+                                self.info(format!("With {edits} saved edits"));
                             }
-                            self.toggles = p.parameters.iter().map(|x| x.default).collect();
-                            self.menu.reset(&p.menu);
-                            for w in &p.menu.warnings {
-                                self.log.push((LogLevel::Warning, w.clone()));
+                            let (av, menu) = (p.session.avatar(), p.session.menu());
+                            let warnings = av.warnings.iter().chain(&p.scene.warnings);
+                            for w in warnings.chain(&menu.warnings) {
+                                self.warn(w.clone());
                             }
+                            for w in &p.problems {
+                                self.warn(format!("A saved edit no longer fits: {w}"));
+                            }
+                            self.toggles.clear();
+                            self.toggle_names.clear();
+                            self.toggle_form = None;
+                            self.edits = Edits::default();
+                            self.draft = None;
+                            self.inspect = inspector::InspectorUi::default();
+                            self.gizmo = Gizmo::default();
+                            self.play = false;
+                            self.menu.reset(menu);
                             self.scene = SceneState::default();
                             self.scene.open.insert(0);
                             self.viewport = Viewport::default();
                             if let Some(name) = self.start_select.take() {
-                                self.scene.selected =
-                                    p.avatar.nodes.iter().position(|n| n.name == name);
+                                self.scene.selected = av.nodes.iter().position(|n| n.name == name);
+                                self.scene.reveal = true;
                             }
                             if let Some(path) = self.start_menu.take() {
-                                self.menu.open_path(&p.menu, &path);
+                                self.menu.open_path(menu, &path);
                             }
                             if let Some(page) = self.start_page.take() {
                                 self.page = page;
@@ -440,9 +490,12 @@ impl Editor {
                                 self.prebuild = Some(crate::prebuild::spawn(
                                     crate::prebuild::Jobs {
                                         textures: p.texture_jobs.clone(),
-                                        texture_cache: p.texture_cache.clone(),
+                                        texture_cache: p
+                                            .folders
+                                            .cache
+                                            .join(crate::bundle::TEXTURES),
                                         shaders: p.shader_jobs.clone(),
-                                        shader_dirs: p.shader_dirs.clone(),
+                                        shader_dirs: p.folders.shaders(),
                                     },
                                     self.ctx.clone(),
                                 ));
@@ -496,25 +549,25 @@ impl Editor {
         self.poll_loading();
         self.poll_prebuild();
         self.poll_bundle();
+        self.poll_export();
         self.account.poll();
-        if ui
-            .ctx()
-            .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O))
-        {
-            self.cmds.push(WindowCmd::OpenDialog);
-        }
+        let ctx = ui.ctx().clone();
+        self.begin_edits(&ctx);
         self.title_bar(ui, maximized);
         self.status_bar(ui);
         self.rail(ui);
         match self.page {
             Page::Home => self.home(ui),
             Page::Scene => self.scene_page(ui, painter),
-            Page::Toggles => self.toggles_page(ui),
-            Page::PhysBones => self.physbones_page(ui),
+            Page::Toggles => self.toggles_page(ui, painter),
+            Page::PhysBones => self.physbones_page(ui, painter),
             Page::Animator => self.animator_page(ui),
             Page::Build => self.build_page(ui),
             Page::Settings => self.settings_page(ui),
         }
+        self.toggle_window(&ctx);
+        self.leave_dialog(&ctx);
+        self.apply_edits();
         if self.loading.is_some() {
             // Keeps the spinner turning.
             ui.ctx()
@@ -556,10 +609,10 @@ impl Editor {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let (r, _) = ui.allocate_exact_size(vec2(24.0, 14.0), Sense::hover());
                     icons::MARK.paint(ui.painter(), r.expand2(vec2(0.0, 5.0)), p.fg);
-                    let title = self
-                        .project
-                        .as_ref()
-                        .map_or("Unbound".to_string(), |pr| pr.name.clone());
+                    let title = self.project.as_ref().map_or("Unbound".to_string(), |pr| {
+                        let mark = if pr.session.dirty() { " •" } else { "" };
+                        format!("{}{mark}", pr.name)
+                    });
                     ui.label(
                         RichText::new(title)
                             .family(semibold())
@@ -579,23 +632,34 @@ impl Editor {
                             // Packages with several avatars: pick which one to show.
                             egui::ComboBox::from_id_salt("prefab")
                                 .selected_text(
-                                    RichText::new(short(&pr.prefab)).size(12.0).color(p.mute),
+                                    RichText::new(short(pr.session.prefab()))
+                                        .size(12.0)
+                                        .color(p.mute),
                                 )
                                 .show_ui(ui, |ui| {
                                     for f in &pr.prefabs {
-                                        if ui.selectable_label(*f == pr.prefab, short(f)).clicked()
-                                            && *f != pr.prefab
+                                        if ui
+                                            .selectable_label(f == pr.session.prefab(), short(f))
+                                            .clicked()
+                                            && f != pr.session.prefab()
                                         {
-                                            switch_to = Some((pr.path.clone(), f.clone()));
+                                            switch_to = Some((
+                                                pr.session.package().to_path_buf(),
+                                                f.clone(),
+                                            ));
                                         }
                                     }
                                 });
                         } else {
-                            ui.label(RichText::new(short(&pr.prefab)).size(12.0).color(p.mute));
+                            ui.label(
+                                RichText::new(short(pr.session.prefab()))
+                                    .size(12.0)
+                                    .color(p.mute),
+                            );
                         }
                     }
                     if let Some((path, prefab)) = switch_to {
-                        self.open_prefab(path, Some(prefab));
+                        self.open_or_ask(path, Some(prefab));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
@@ -608,6 +672,7 @@ impl Editor {
                         {
                             self.page = Page::Build;
                         }
+                        self.history_buttons(ui);
                     });
                 });
             });
@@ -650,7 +715,7 @@ impl Editor {
                 Rect::from_center_size(rect.center(), Vec2::splat(10.0)),
                 color,
             );
-            if resp.clicked() {
+            if resp.clicked() && (!close || self.may_close()) {
                 self.cmds.push(cmd);
             }
         }
@@ -765,19 +830,18 @@ impl Editor {
                         ui.label(RichText::new("No avatar open").size(12.0).color(p.mute));
                         return;
                     };
-                    let stats = perf::stats(&pr.stats);
-                    let rank = perf::overall(&stats);
+                    let rank = perf::overall(&pr.stats);
                     let bad = rank >= perf::Rank::Poor;
                     if status_segment(ui, &p, None, "PC", rank.name(), bad).clicked() {
                         self.page = Page::Build;
                     }
-                    let tris = &stats[0];
-                    status_segment(ui, &p, None, &widgets::thousands(tris.value), "tris", false);
+                    let tris = widgets::thousands(pr.stat(perf::TRIANGLES));
+                    status_segment(ui, &p, None, &tris, "tris", false);
                     status_segment(
                         ui,
                         &p,
                         None,
-                        &pr.stats.material_slots.to_string(),
+                        &pr.stat(perf::MATERIAL_SLOTS).to_string(),
                         "material slots",
                         false,
                     );
@@ -815,16 +879,16 @@ impl Editor {
                             self.scene.dock = Dock::Console;
                         }
                     }
-                    let n = pr.parameters.len();
-                    let bits: u32 = pr.parameters.iter().map(param_bits).sum();
-                    if n > 0 {
+                    let parameters = pr.session.parameters();
+                    let bits: u32 = parameters.iter().map(param_bits).sum();
+                    if !parameters.is_empty() {
                         status_segment(
                             ui,
                             &p,
                             None,
-                            &format!("{bits} / 256"),
+                            &format!("{bits} / {MAX_PARAMETER_BITS}"),
                             "parameter bits",
-                            false,
+                            bits > MAX_PARAMETER_BITS,
                         );
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

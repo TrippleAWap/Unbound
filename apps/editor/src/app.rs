@@ -246,8 +246,12 @@ impl ApplicationHandler<Wake> for App {
         let response = s.egui_winit.on_window_event(&s.window, &event);
         match event {
             WindowEvent::CloseRequested => {
-                s.editor.on_exit();
-                el.exit();
+                if s.editor.may_close() {
+                    s.editor.on_exit();
+                    el.exit();
+                } else {
+                    s.window.request_redraw();
+                }
                 return;
             }
             WindowEvent::Resized(size) => {
@@ -305,6 +309,15 @@ impl Running {
                         && let Some(p) = crate::dialog::save_vrca(&self.window, &name)
                     {
                         self.editor.save_bundle(p);
+                    }
+                    self.window.request_redraw();
+                }
+                WindowCmd::ExportPackage => {
+                    if let Some(name) = self.editor.bundle_name()
+                        && let Some(p) =
+                            crate::dialog::save_package(&self.window, &format!("{name} edited"))
+                    {
+                        self.editor.export_package(p);
                     }
                     self.window.request_redraw();
                 }

@@ -18,11 +18,13 @@ mod bundle;
 #[cfg(windows)]
 mod dialog;
 #[cfg(windows)]
+mod gizmo;
+#[cfg(windows)]
 mod icons;
 #[cfg(windows)]
-mod painter;
+mod live;
 #[cfg(windows)]
-mod perf;
+mod painter;
 #[cfg(windows)]
 mod prebuild;
 #[cfg(windows)]

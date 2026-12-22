@@ -132,23 +132,7 @@ pub fn text_width(ui: &Ui, text: &str, font: &egui::FontId) -> f32 {
 
 /// A switch drawn like the mockups' toggles (34 × 20).
 pub fn switch(ui: &mut Ui, p: &Palette, on: &mut bool) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(34.0, 20.0), Sense::click());
-    paint_switch(ui, p, rect, resp, on)
-}
-
-/// A [`switch`] placed at `rect` without moving the layout cursor (for table cells).
-pub fn switch_at(ui: &mut Ui, p: &Palette, rect: Rect, id: egui::Id, on: &mut bool) -> Response {
-    let resp = ui.interact(rect, id, Sense::click());
-    paint_switch(ui, p, rect, resp, on)
-}
-
-fn paint_switch(
-    ui: &mut Ui,
-    p: &Palette,
-    rect: Rect,
-    mut resp: Response,
-    on: &mut bool,
-) -> Response {
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(34.0, 20.0), Sense::click());
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
@@ -170,6 +154,34 @@ fn paint_switch(
         if *on { Color32::WHITE } else { p.fg2 },
     );
     resp
+}
+
+/// A one-line text field that keeps what is typed to itself until it loses focus; returns the
+/// new text then. Escape drops it.
+pub fn text_field(ui: &mut Ui, id: impl egui::AsIdSalt, value: &str) -> Option<String> {
+    let id = ui.scope_id().with(id);
+    let typed = ui.data(|d| d.get_temp::<String>(id));
+    let mut text = typed.unwrap_or_else(|| value.to_string());
+    let field = egui::TextEdit::singleline(&mut text)
+        .id(id)
+        .desired_width(f32::INFINITY);
+    let r = ui.add(field);
+    if r.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text));
+        return None;
+    }
+    ui.data_mut(|d| d.remove_temp::<String>(id));
+    let dropped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    (r.lost_focus() && !dropped && text != value).then_some(text)
+}
+
+/// `s` cut to `n` characters with an ellipsis.
+pub fn elide(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        s.chars().take(n.saturating_sub(1)).chain(['…']).collect()
+    }
 }
 
 /// Formats a count with thousands separators.

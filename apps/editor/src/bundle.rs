@@ -1,17 +1,14 @@
-//! Builds the opened avatar's bundle (`.vrca`) on a background thread at low priority: copies
-//! the package the UI read (packing converts objects, which changes the copy's file-index
-//! table) and packs the prefab with
-//! [`builder::pack`], building shaders through the same variant cache as the preview and
-//! [`crate::prebuild`].
+//! Builds the opened avatar's bundle (`.vrca`), edits included, on a background thread at low
+//! priority, through the same shader variant cache as the preview and [`crate::prebuild`].
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
-use builder::pack::{PackOptions, pack};
-use import::pack_source::{PackageSource, ShaderDirs};
+use avatar::bundle::{Dirs, save};
 use import::project::Project;
+use renderer::preview::Folders;
 
 /// A finished bundle.
 pub struct Built {
@@ -37,12 +34,10 @@ pub struct BundleBuild {
 
 /// What to build: the package, its avatar prefab, and where.
 pub struct Job {
-    /// The opened package.
+    /// The opened package as edited so far.
     pub project: Arc<Project>,
     pub prefab: String,
-    pub shaders: ShaderDirs,
-    pub texture_cache: PathBuf,
-    pub object_cache: PathBuf,
+    pub folders: Folders,
     pub out: PathBuf,
 }
 
@@ -70,19 +65,14 @@ pub fn spawn(job: Job, ctx: egui::Context) -> BundleBuild {
 
 fn build(job: &Job, status: &dyn Fn(&str)) -> Result<Built, String> {
     let t0 = Instant::now();
-    status("Copying the package");
-    let mut project = Project::clone(&job.project);
-    let trees = project.trees().clone();
     status("Building textures, shaders and objects");
-    let mut source = PackageSource::new(&mut project)
-        .with_shaders(job.shaders.clone())?
-        .with_texture_cache(&job.texture_cache)
-        .with_object_cache(&job.object_cache);
-    let (guid, root) = source.prefab_root(&job.prefab)?;
-    // The prefab's own blueprint ID; the upload step will set the one it reserves.
-    let packed = pack(&trees, &mut source, (&guid, root), &PackOptions::default())?;
-    status("Saving");
-    std::fs::write(&job.out, &packed.bytes).map_err(|e| format!("{}: {e}", job.out.display()))?;
+    job.folders.write_shaders(&job.project)?;
+    let dirs = Dirs {
+        shaders: job.folders.shaders(),
+        textures: job.folders.cache.join(TEXTURES),
+        objects: job.folders.cache.join("bundle-objects"),
+    };
+    let packed = save(&job.project, &job.prefab, &dirs, &job.out)?;
     Ok(Built {
         path: job.out.clone(),
         bytes: packed.bytes.len(),
@@ -91,6 +81,10 @@ fn build(job: &Job, status: &dyn Fn(&str)) -> Result<Built, String> {
         time: t0.elapsed(),
     })
 }
+
+/// Encoded textures for bundles, in the cache folder (not the preview's, which are encoded
+/// differently).
+pub const TEXTURES: &str = "bundle-textures";
 
 impl BundleBuild {
     /// The result once the build has ended.

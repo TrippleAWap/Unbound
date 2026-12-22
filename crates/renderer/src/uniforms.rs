@@ -608,6 +608,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn euler_round_trips() {
+        for e in [
+            [10.0, 20.0, 30.0],
+            [-45.0, 170.0, 5.0],
+            [0.0, -90.0, 0.0],
+            [80.0, 0.0, -60.0],
+        ] {
+            let back = euler_from_quat(euler_deg(e));
+            for k in 0..3 {
+                assert!((back[k] - e[k]).abs() < 0.01, "{e:?} -> {back:?}");
+            }
+        }
+    }
+
+    #[test]
     fn euler_matches_unity() {
         // qY(-30) * qX(50), worked by hand.
         let q = euler_deg([50.0, -30.0, 0.0]);
