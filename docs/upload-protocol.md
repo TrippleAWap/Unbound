@@ -6,8 +6,8 @@ the avatar record, and the file API. Building the bundle itself is Phase 5.
 Status: **login is implemented and verified live.** The whole upload (avatar record, file
 versions, simple and multipart S3 parts, retries and cleanup) is implemented as a port of the
 SDK's own code (`crates/vrchat-api/src/uploader.rs`) and tested end to end against a fake API;
-the live transport is `Session` behind the `upload` feature, driven by the `upload_avatar`
-example. **No live upload has been performed yet.** The protocol and the signature format come
+the live transport is `Session` behind the `upload` feature, driven by `avatar::upload` (the
+editor's Upload panel and the MCP server's `upload_avatar`) and the `upload_avatar` example. **No live upload has been performed yet.** The protocol and the signature format come
 from the **VRChat SDK's own source** (`com.vrchat.base` 3.10.7: `Editor/.../API/VRCApi.cs`,
 `VRCFile.cs`, `VRCTools.cs`, `Runtime/.../Scripts/ApiFileHelper.cs`, and the bundled
 `Runtime/.../librsync/librsync.net.dll`), not guessed.
@@ -133,6 +133,9 @@ implemented and selectable but is not what VRChat uses.
 - The SDK resumes a multipart upload by part number but reads the file from its start; we seek
   to the part's offset (the evident intent).
 
+- The SDK has the user agree to a content ownership statement and records that on VRChat. We
+  ask for the same confirmation but send no record; whether the API needs one is unverified.
+
 ## Implementation map
 
 | piece | path |
@@ -144,4 +147,6 @@ implemented and selectable but is not what VRChat uses.
 | upload planner (no live send) | `crates/vrchat-api/src/upload.rs` |
 | upload executor (SDK port, fake-API tests) | `crates/vrchat-api/src/uploader.rs` |
 | live transport | `crates/vrchat-api/src/lib.rs` (`impl Transport for Session`, feature `upload`) |
+| fake API for tests (feature `fake`) | `crates/vrchat-api/src/fake.rs` |
+| build + upload, which avatar to update, limits | `crates/avatar/src/upload.rs` |
 | CLI | `crates/vrchat-api/examples/upload_avatar.rs` |

@@ -126,7 +126,8 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   float Box chain averaged in linear space (`ComputeNextMipLevel`); texels then match Unity's
   imported BC7 within its encoding error (mean ≤ 0.5/255 at mip 0). Anisotropic filtering is
   forced as at Ultra. Bone world matrices are bit-exact with Unity's. Geometry and
-  tessellation passes are skipped (no such stages in passthrough). Animation: generic
+  tessellation passes run on D3D11; wgpu's D3D12 and Vulkan skip them (no such stages in
+  passthrough). Animation: generic
   curves, humanoid muscles, foot IK and animator controllers, checked against Unity's
   HumanPoseHandler. Clips compile as the editor's `GenerateMuscleClip` compiles them (read
   from the 2022.3.22f1 editor with its shipped `unity_x64.pdb`): curves with weighted keys
@@ -175,9 +176,10 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   exported package all show them) and saved as a recipe beside the package
   (`<package>.unbound.json`). The editor's panels dock in tab groups inside named workspaces,
   and any section of the inspector can be dragged out to a panel of its own
-  (`apps/editor/src/dock.rs`, own code instead of `egui_dock`). Not built: the single owner
-  process (editor and server on one package overwrite each other's saved recipe), and audio
-  clips in the bundle.
+  (`apps/editor/src/dock.rs`, own code instead of `egui_dock`). Instead of a single owner
+  process, whoever saves or sees the file change merges: the edits both started from, then
+  theirs and mine (`crates/avatar/src/recipe.rs`). The editor watches the file, the server
+  looks before every tool call.
 - **Render backends (2026-12-15):** like openvrc, the preview has selectable backends over one
   API-free core (`renderer::scene` prepares passes, layouts and frames; `scene/dx11.rs` and
   `scene/dx12.rs` record them). D3D11 (native, `windows` crate) binds the compiled DXBC at
@@ -204,8 +206,13 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
 - Status (2026-12-16): an Avatar stored as a native `.asset` (VRCFury/exported avatars) and
   AvatarMasks are packed as stored; on Manuka they match Unity's bundle except `m_TOS` entry
   order (a hash map; lookups don't depend on it). Not yet: Avatars that are FBX importer
-  sub-assets (most rigs: needs our own AvatarConstant), AudioSource/Light/ParticleSystem,
-  cubemaps.
+  sub-assets (most rigs: needs our own AvatarConstant).
+- Bundle contents (2026-12-22): audio clips (WAV, OGG, MP3, FLAC; stored as Vorbis,
+  ADPCM or PCM), AudioSource, Light, ParticleSystem, cubemaps, PSD/JPG/TGA and other textures, Unity's
+  built-in meshes and materials, and shader passes with geometry and tessellation stages are
+  packed. Unity 6000.0.67f1 (VRChat's player version) loads Manuka's bundle with every clip's
+  sound and no unsupported shader. Uploads use LZMA. Not packed: fixed-function passes, HDR/EXR
+  textures, sprites.
 - Clips (2026-12-16): `import::clip_build` compiles AnimationClips to the player form
   (streamed/dense/constant data, bindings, humanoid delta pose and start/stop roots) and
   matches Unity's bundles bit for bit on the `clip-weighted` and `clip-bindings` fixtures,
@@ -235,19 +242,23 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   record create/update, file + version records, signature/delta files, chunked upload,
   finalize). Capture with a proxy on a test account; document in `docs/upload-protocol.md`.
 - Credentials via the OS credential store; never logged.
+- Status (2026-12-22): `avatar::upload` builds and uploads from the editor's Upload panel and
+  the server's `upload_avatar` tool, both only after an explicit confirmation. Tested against
+  a fake API (`vrchat_api::fake`). **No live upload yet**, so the exit is open.
 - **Exit:** a Phase 5 avatar uploads to a test account and loads for another user.
 
 ### Phase 8: Later
 - Unity 6 SDK track, if not already forced earlier.
 - Quest/Android: ASTC textures, mobile shader fallbacks, stricter perf limits.
-- `.blend` import; geometry/tessellation shader emulation via compute.
+- `.blend` import; geometry/tessellation shader emulation via compute on wgpu's backends.
 
 ## 4. MCP server tools
 
 The list and its schemas are in `apps/mcp-server/src/schema.rs`: opening, saving and exporting a
 package, listing and inspecting, edits to objects, materials, blend shapes, components,
-parameters, menus and toggles with undo and redo, `render_avatar`, `avatar_performance` and
-`build_avatar`. Missing: other import formats, humanoid mapping, visemes and upload.
+parameters, menus and toggles with undo and redo, `render_avatar`, `avatar_performance`,
+`build_avatar` and `upload_avatar` (which sends nothing until called with `confirm`). Missing:
+other import formats, humanoid mapping and visemes.
 
 ## 5. Key risks
 
@@ -263,7 +274,7 @@ parameters, menus and toggles with undo and redo, `render_avatar`, `avatar_perfo
 | Account action from non-SDK builds/uploads | Accepted by user (§6 D5); develop against a test account |
 | Upload protocol changes on VRChat's side | Protocol documented + integration test against test account |
 | DXBC→SPIR-V translation gaps | vkd3d-shader primary, HLSLcc fallback; SPIR-V passthrough avoids naga |
-| Geometry/tessellation shaders | Fallback variant first, compute emulation later |
+| Geometry/tessellation shaders | D3D11 runs them; compute emulation later for wgpu's backends |
 | Editor-only C# tooling (MA, VRCFury, lock-in) | Run it on .NET via our Unity API shim (§9); Rust rewrite as fallback |
 
 ## 6. Decisions

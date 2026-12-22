@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-Building (the user said "build"). **PLAN.md is the source of truth**: read it before any work. Done so far: bundle writer + shader compile path (Phases 1–3 slices), `.unitypackage`/YAML import, and a preview renderer that draws real avatars with their compiled shaders (Unity's forward path: ForwardBase, ForwardAdd point/spot lights, screen-space directional shadows, GrabPass) and plays generic and humanoid clips (with foot IK). Geometry and tessellation stages can't run (wgpu's DXBC passthrough has no such stages): those passes are skipped with a warning. The editor (`apps/editor`, docked panels in workspaces) and the MCP server (`apps/mcp-server`) edit avatars through `crates/avatar`'s `Session`. Not yet: upload, audio clips in bundles, import of formats other than `.unitypackage`.
+Building (the user said "build"). **PLAN.md is the source of truth**: read it before any work. Done so far: bundle writer + shader compile path (Phases 1–3 slices), `.unitypackage`/YAML import, and a preview renderer that draws real avatars with their compiled shaders (Unity's forward path: ForwardBase, ForwardAdd point/spot lights, screen-space directional shadows, GrabPass) and plays generic and humanoid clips (with foot IK). Geometry and tessellation stages run on the D3D11 backend only (wgpu has no such stages): D3D12 and Vulkan skip those passes with a warning. The editor (`apps/editor`, docked panels in workspaces) and the MCP server (`apps/mcp-server`) edit avatars through `crates/avatar`'s `Session`, build `.vrca` bundles (audio included) and upload them (`avatar::upload`). **No live upload has been made**: tests use `vrchat_api::fake`; never upload to the user's account without being asked to. Not yet: import of formats other than `.unitypackage`, fixed-function shader passes, the .NET tool host, Unity 6, Quest.
 
 ## Hard rules (PLAN §1)
 
@@ -38,7 +38,7 @@ cargo run --release -p renderer --example render_avatar -- <pkg> <prefab path> f
 cargo run --release -p renderer --example animate -- <pkg> <prefab path> fixtures/large/builtin_shaders-2022.3.22f1 <out dir> [clip filter...]
 ```
 
-Run the editor and the MCP server (edits are saved beside the package as `<package>.unbound.json`; the package itself never changes):
+Run the editor and the MCP server (edits are saved beside the package as `<package>.unbound.json`, and both pick up and merge what the other saved; the package itself never changes):
 
 ```powershell
 cargo run --release -p editor -- <pkg> --page scene --select <object>   # UNBOUND_SHOT=<png> saves a frame and exits
