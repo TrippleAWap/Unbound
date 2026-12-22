@@ -63,6 +63,9 @@ struct Running {
     resize_edge: Option<ResizeDirection>,
     cursor: PhysicalPosition<f64>,
     shown: bool,
+    /// Changes to egui's textures since the last frame that was drawn: a frame without a
+    /// surface to draw on must not lose them.
+    textures: egui::TexturesDelta,
     /// Dev capture (`UNBOUND_SHOT=<file.png>`): once the editor is idle and has settled, the
     /// frame is painted into an offscreen texture, saved, and the app exits. The window's own
     /// swapchain can't be read back by other processes (PrintWindow gives black on D3D12).
@@ -158,6 +161,7 @@ impl App {
             resize_edge: None,
             cursor: PhysicalPosition::new(0.0, 0.0),
             shown: false,
+            textures: egui::TexturesDelta::default(),
             shot: std::env::var_os("UNBOUND_SHOT").map(|p| Shot {
                 path: p.into(),
                 at: None,
@@ -335,6 +339,7 @@ impl Running {
             self.window.request_redraw();
         }
 
+        self.textures.append(output.textures_delta);
         let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
 
         // Dev capture: paint this frame offscreen instead of presenting it, save it, and quit.
@@ -352,7 +357,8 @@ impl Running {
         }
         if capture {
             let path = self.shot.take().expect("checked").path;
-            if let Err(e) = self.capture(&primitives, &output.textures_delta, &path) {
+            let textures = std::mem::take(&mut self.textures);
+            if let Err(e) = self.capture(&primitives, &textures, &path) {
                 eprintln!("UNBOUND_SHOT: {e}");
             }
             return true;
@@ -380,7 +386,7 @@ impl Running {
             [self.config.width, self.config.height],
             output.pixels_per_point,
             &primitives,
-            &output.textures_delta,
+            &std::mem::take(&mut self.textures),
             [clear[0], clear[1], clear[2], 1.0],
         );
         self.gpu.queue.submit([enc.finish()]);
