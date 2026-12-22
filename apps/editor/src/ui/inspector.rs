@@ -1,4 +1,5 @@
-//! The inspector: the selected object's transform, mesh, materials and components, editable.
+//! The inspector: the selected object's transform, mesh, materials and components, editable; and
+//! the same sections as panels of their own.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -10,8 +11,9 @@ use egui::{
 use renderer::uniforms::{euler_deg, euler_from_quat};
 use serde_json::{Value, json};
 
-use super::widgets::{self, button, elide, kv, panel_header, switch, thousands};
-use super::{Editor, Edits};
+use super::widgets::{self, button, elide, kv, switch, thousands};
+use super::{Editor, Edits, dock};
+use crate::dock::Pin;
 use crate::icons;
 use crate::project::Loaded;
 use crate::theme::{Palette, semibold};
@@ -164,22 +166,6 @@ impl InspectorUi {
 impl Editor {
     pub(super) fn inspector(&mut self, ui: &mut Ui) {
         let p = self.pal;
-        egui::Panel::right("inspector")
-            .exact_size(320.0)
-            .resizable(false)
-            .frame(Frame::new().fill(p.bg2))
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                let full = ui.max_rect();
-                ui.painter()
-                    .vline(full.left() + 0.5, full.y_range(), Stroke::new(1.0, p.line));
-                ui.spacing_mut().item_spacing.y = 0.0;
-                self.inspect(ui);
-            });
-    }
-
-    fn inspect(&mut self, ui: &mut Ui) {
-        let p = self.pal;
         let Editor {
             project,
             inspect: st,
@@ -191,7 +177,6 @@ impl Editor {
             return;
         };
         let Some(n) = scene.selected else {
-            panel_header(ui, &p, "Inspector", "");
             Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {
                 ui.label(
                     RichText::new("Select an object in the hierarchy or click it in the view.")
@@ -201,8 +186,6 @@ impl Editor {
             return;
         };
         st.refresh(&pr.session, n);
-        let name = pr.avatar().nodes[n].name.clone();
-        panel_header(ui, &p, "Inspector", &elide(&name, 30));
         let mut toggle = false;
         egui::ScrollArea::vertical()
             .id_salt(n)
@@ -218,6 +201,76 @@ impl Editor {
             self.new_toggle(vec![object]);
         }
     }
+
+    /// One section in a panel of its own.
+    pub(super) fn pinned(&mut self, ui: &mut Ui, pin: &Pin) {
+        let p = &self.pal;
+        let edits = &mut self.edits;
+        let Some(pr) = self.project.as_deref_mut() else {
+            return;
+        };
+        let st = self.pins.entry(pin.clone()).or_default();
+        let node = |pr: &Loaded, id: i64| {
+            let nodes = &pr.avatar().nodes;
+            nodes.iter().position(|n| n.game_object_id == id)
+        };
+        let shown = match pin {
+            Pin::Transform(id) => node(pr, *id).map(|n| {
+                scrolled(ui, |ui| transform_body(ui, p, pr, n, st, edits));
+            }),
+            Pin::Shapes(id) => node(pr, *id)
+                .and_then(|n| pr.avatar().renderers.iter().position(|r| r.node == n))
+                .map(|ri| body(ui, |ui| shapes_body(ui, p, pr, ri, st, edits, true))),
+            Pin::Material(g) => pr.avatar().materials.contains_key(g).then(|| {
+                // No object: only the material is read again after an edit.
+                st.refresh(&pr.session, usize::MAX);
+                body(ui, |ui| material_body(ui, p, pr, g, st, edits, true));
+            }),
+            Pin::Component(id) => pr.session.component(*id).ok().map(|c| c.node).map(|n| {
+                st.refresh(&pr.session, n);
+                scrolled(ui, |ui| {
+                    component_body(ui, p, &pr.session, *id, st, edits);
+                });
+            }),
+        };
+        if shown.is_none() {
+            body(ui, |ui| {
+                ui.label(RichText::new("The avatar no longer has this.").color(p.mute));
+            });
+        }
+    }
+}
+
+fn scrolled(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let area = egui::ScrollArea::vertical().auto_shrink(false);
+    area.show(ui, |ui| body(ui, add));
+}
+
+/// What of an object can have a panel of its own.
+pub(super) fn pins(pr: &Loaded, n: usize) -> Vec<(String, Pin)> {
+    let s = &pr.session;
+    let av = s.avatar();
+    let object = av.nodes[n].game_object_id;
+    let mut out = vec![("Transform".to_string(), Pin::Transform(object))];
+    let mesh = av.renderers.iter().position(|r| r.node == n);
+    if let Some(ri) = mesh {
+        if !s.blend_shapes(ri).is_empty() {
+            out.push(("Blend shapes".into(), Pin::Shapes(object)));
+        }
+        for g in av.renderers[ri].materials.iter().flatten() {
+            let pin = Pin::Material(g.clone());
+            if let Some(m) = av.materials.get(g)
+                && !out.iter().any(|(_, p)| *p == pin)
+            {
+                out.push((format!("Material · {}", m.material.name), pin));
+            }
+        }
+    }
+    let own = mesh.map(|ri| av.renderers[ri].component_id);
+    let components = s.components().iter();
+    let listed = components.filter(|c| c.node == n && Some(c.id) != own);
+    out.extend(listed.map(|c| (title(&c.kind), Pin::Component(c.id))));
+    out
 }
 
 fn object_section(
@@ -308,9 +361,20 @@ fn transform_section(
     collapsed: &mut HashSet<String>,
     edits: &mut Edits,
 ) {
-    if !component(ui, p, collapsed, "Transform", "") {
-        return;
+    let pin = Pin::Transform(pr.avatar().nodes[n].game_object_id);
+    if component(ui, p, collapsed, "Transform", "", Some(pin)) {
+        body(ui, |ui| transform_body(ui, p, pr, n, st, edits));
     }
+}
+
+fn transform_body(
+    ui: &mut Ui,
+    p: &Palette,
+    pr: &Loaded,
+    n: usize,
+    st: &mut InspectorUi,
+    edits: &mut Edits,
+) {
     let s = &pr.session;
     let node = &s.avatar().nodes[n];
     let mut op = |position, rotation, scale| {
@@ -321,25 +385,23 @@ fn transform_section(
             scale,
         });
     };
-    body(ui, |ui| {
-        let mut position = node.position;
-        if drags(ui, p, "Position", &mut position, 0.002) {
-            op(Some(position), None, None);
-        }
-        let mut angles = match st.euler {
-            Some((m, q, e)) if m == n && q == node.rotation => e,
-            _ => euler_from_quat(node.rotation),
-        };
-        if drags(ui, p, "Rotation", &mut angles, 0.5) {
-            let q = euler_deg(angles);
-            st.euler = Some((n, q, angles));
-            op(None, Some(q), None);
-        }
-        let mut scale = node.scale;
-        if drags(ui, p, "Scale", &mut scale, 0.005) {
-            op(None, None, Some(scale));
-        }
-    });
+    let mut position = node.position;
+    if drags(ui, p, "Position", &mut position, 0.002) {
+        op(Some(position), None, None);
+    }
+    let mut angles = match st.euler {
+        Some((m, q, e)) if m == n && q == node.rotation => e,
+        _ => euler_from_quat(node.rotation),
+    };
+    if drags(ui, p, "Rotation", &mut angles, 0.5) {
+        let q = euler_deg(angles);
+        st.euler = Some((n, q, angles));
+        op(None, Some(q), None);
+    }
+    let mut scale = node.scale;
+    if drags(ui, p, "Scale", &mut scale, 0.005) {
+        op(None, None, Some(scale));
+    }
 }
 
 /// Three numbers in a row; whether one changed.
@@ -381,7 +443,7 @@ fn mesh_section(
     let mesh = r.mesh.as_ref().and_then(|(g, _)| av.meshes.get(g)).cloned();
     let tris = mesh.as_ref().map_or(0, |m| m.indices.len() / 3);
     let facts = format!("{} tris", thousands(tris));
-    if component(ui, p, collapsed, "Skinned mesh", &facts) {
+    if component(ui, p, collapsed, "Skinned mesh", &facts, None) {
         body(ui, |ui| {
             row(ui, p, "Enabled", "", |ui| {
                 let mut enabled = r.enabled;
@@ -401,48 +463,69 @@ fn mesh_section(
     if !shapes.is_empty() {
         let set = r.blend_shape_weights.iter().filter(|w| **w != 0.0).count();
         let facts = format!("{} · {set} set", shapes.len());
-        if component(ui, p, collapsed, "Blend shapes", &facts) {
-            body(ui, |ui| {
-                if shapes.len() > 8 {
-                    search(ui, &mut st.shapes);
-                }
-                let f = st.shapes.to_lowercase();
-                let mut hits: Vec<usize> = (0..shapes.len())
-                    .filter(|&i| shapes.len() <= 8 || shapes[i].to_lowercase().contains(&f))
-                    .collect();
-                // Without a search, those in use come first.
-                if f.is_empty() {
-                    hits.sort_by_key(|&i| r.blend_shape_weights.get(i).is_none_or(|w| *w == 0.0));
-                }
-                let height = (hits.len() as f32 * 30.0).min(260.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("shapes")
-                    .max_height(height)
-                    .show_rows(ui, 22.0, hits.len(), |ui, range| {
-                        for &i in &hits[range] {
-                            let mut w = r.blend_shape_weights.get(i).copied().unwrap_or(0.0);
-                            row(ui, p, &shapes[i], &shapes[i], |ui| {
-                                ui.spacing_mut().slider_width = ui.available_width() - 76.0;
-                                let slider = egui::Slider::new(&mut w, 0.0..=100.0)
-                                    .clamping(egui::SliderClamping::Never)
-                                    .max_decimals(1)
-                                    .update_while_editing(false);
-                                if ui.add(slider).changed() {
-                                    edits.live(Op::SetBlendShape {
-                                        object: object.clone(),
-                                        shape: shapes[i].clone(),
-                                        weight: w,
-                                    });
-                                }
-                            });
-                        }
-                    });
-            });
+        if component(
+            ui,
+            p,
+            collapsed,
+            "Blend shapes",
+            &facts,
+            Some(Pin::Shapes(pr.avatar().nodes[n].game_object_id)),
+        ) {
+            body(ui, |ui| shapes_body(ui, p, pr, ri, st, edits, false));
         }
     }
     for (slot, g) in r.materials.iter().enumerate() {
         material_section(ui, p, pr, &object, slot, g.as_deref(), st, collapsed, edits);
     }
+}
+
+/// The blend shapes of a renderer, in a list as tall as the panel when it is to `fill` it.
+fn shapes_body(
+    ui: &mut Ui,
+    p: &Palette,
+    pr: &Loaded,
+    ri: usize,
+    st: &mut InspectorUi,
+    edits: &mut Edits,
+    fill: bool,
+) {
+    let r = &pr.avatar().renderers[ri];
+    let object = pr.session.address(r.node);
+    let shapes = pr.session.blend_shapes(ri);
+    if shapes.len() > 8 {
+        search(ui, &mut st.shapes);
+    }
+    let f = st.shapes.to_lowercase();
+    let mut hits: Vec<usize> = (0..shapes.len())
+        .filter(|&i| shapes.len() <= 8 || shapes[i].to_lowercase().contains(&f))
+        .collect();
+    // Without a search, those in use come first.
+    if f.is_empty() {
+        hits.sort_by_key(|&i| r.blend_shape_weights.get(i).is_none_or(|w| *w == 0.0));
+    }
+    let height = (hits.len() as f32 * 30.0).min(if fill { f32::INFINITY } else { 260.0 });
+    egui::ScrollArea::vertical()
+        .id_salt("shapes")
+        .max_height(height)
+        .show_rows(ui, 22.0, hits.len(), |ui, range| {
+            for &i in &hits[range] {
+                let mut w = r.blend_shape_weights.get(i).copied().unwrap_or(0.0);
+                row(ui, p, &shapes[i], &shapes[i], |ui| {
+                    ui.spacing_mut().slider_width = ui.available_width() - 76.0;
+                    let slider = egui::Slider::new(&mut w, 0.0..=100.0)
+                        .clamping(egui::SliderClamping::Never)
+                        .max_decimals(1)
+                        .update_while_editing(false);
+                    if ui.add(slider).changed() {
+                        edits.live(Op::SetBlendShape {
+                            object: object.clone(),
+                            shape: shapes[i].clone(),
+                            weight: w,
+                        });
+                    }
+                });
+            }
+        });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -463,7 +546,14 @@ fn material_section(
         .map_or("none".to_string(), |m| m.material.name.clone());
     let open = ui
         .push_id(("material", slot), |ui| {
-            component(ui, p, collapsed, &format!("Material {slot} · {name}"), "")
+            component(
+                ui,
+                p,
+                collapsed,
+                &format!("Material {slot} · {name}"),
+                "",
+                guid.map(|g| Pin::Material(g.into())),
+            )
         })
         .inner;
     if !open {
@@ -481,39 +571,57 @@ fn material_section(
                 });
             }
         });
-        let (Some(guid), Some(m)) = (guid, &material) else {
-            return;
-        };
-        let shader = m
-            .shader
-            .as_ref()
-            .map_or("none".into(), |s| asset_name(&pr.session, s));
-        kv(ui, p, "Shader", elide(&shader, 26));
-        row(ui, p, "Render queue", "−1: the shader's own", |ui| {
-            let mut queue = m.material.custom_render_queue;
-            let r = ui.add(
-                DragValue::new(&mut queue)
-                    .range(-1..=5000)
-                    .update_while_editing(false),
-            );
-            if r.changed() {
-                edits.live(Op::SetRenderQueue {
-                    material: guid.to_string(),
-                    queue,
-                });
-            }
-        });
-        if !st.materials.contains_key(guid) {
-            let list = pr.session.material_properties(guid).unwrap_or_default();
-            let reads = pr.scene.material_reads(guid);
-            st.materials.insert(guid.to_string(), (list, reads));
+        if let Some(guid) = guid.filter(|_| material.is_some()) {
+            ui.push_id(("material", slot), |ui| {
+                material_body(ui, p, pr, guid, st, edits, false);
+            });
         }
-        let (list, reads) = &st.materials[guid];
-        let works = |x: &MaterialProperty| reads.as_ref().is_none_or(|r| r.contains(&x.name));
-        search(ui, &mut st.properties);
-        let baked = list.iter().filter(|x| !x.hidden && !works(x)).count();
-        if baked > 0 {
-            ui.checkbox(
+    });
+}
+
+/// A material's shader, queue and properties.
+fn material_body(
+    ui: &mut Ui,
+    p: &Palette,
+    pr: &mut Loaded,
+    guid: &str,
+    st: &mut InspectorUi,
+    edits: &mut Edits,
+    fill: bool,
+) {
+    let Some(m) = pr.avatar().materials.get(guid).cloned() else {
+        return;
+    };
+    let shader = m
+        .shader
+        .as_ref()
+        .map_or("none".into(), |s| asset_name(&pr.session, s));
+    kv(ui, p, "Shader", elide(&shader, 26));
+    row(ui, p, "Render queue", "−1: the shader's own", |ui| {
+        let mut queue = m.material.custom_render_queue;
+        let r = ui.add(
+            DragValue::new(&mut queue)
+                .range(-1..=5000)
+                .update_while_editing(false),
+        );
+        if r.changed() {
+            edits.live(Op::SetRenderQueue {
+                material: guid.to_string(),
+                queue,
+            });
+        }
+    });
+    if !st.materials.contains_key(guid) {
+        let list = pr.session.material_properties(guid).unwrap_or_default();
+        let reads = pr.scene.material_reads(guid);
+        st.materials.insert(guid.to_string(), (list, reads));
+    }
+    let (list, reads) = &st.materials[guid];
+    let works = |x: &MaterialProperty| reads.as_ref().is_none_or(|r| r.contains(&x.name));
+    search(ui, &mut st.properties);
+    let baked = list.iter().filter(|x| !x.hidden && !works(x)).count();
+    if baked > 0 {
+        ui.checkbox(
                 &mut st.baked,
                 RichText::new(format!("Show {baked} the shader doesn't read"))
                     .size(12.0)
@@ -522,41 +630,40 @@ fn material_section(
             .on_hover_text(
                 "A locked shader has most properties compiled in, so changing them does nothing until it is unlocked and locked again in Unity",
             );
-        }
-        let f = st.properties.to_lowercase();
-        let hits: Vec<&MaterialProperty> = list
-            .iter()
-            .filter(|x| !x.hidden && (st.baked || works(x)))
-            .filter(|x| {
-                f.is_empty()
-                    || x.label.to_lowercase().contains(&f)
-                    || x.name.to_lowercase().contains(&f)
-            })
-            .collect();
-        if hits.is_empty() {
-            ui.label(
-                RichText::new("No property matches")
-                    .size(12.0)
-                    .color(p.mute),
-            );
-        }
-        let height = (hits.len() as f32 * 30.0).min(360.0);
-        egui::ScrollArea::vertical()
-            .id_salt(("properties", slot))
-            .max_height(height)
-            .show_rows(ui, 22.0, hits.len(), |ui, range| {
-                for x in &hits[range] {
-                    let label = if x.label.is_empty() {
-                        &x.name
-                    } else {
-                        &x.label
-                    };
-                    row(ui, p, label, &x.name, |ui| {
-                        property(ui, &pr.session, guid, x, &mut st.picker, edits);
-                    });
-                }
-            });
-    });
+    }
+    let f = st.properties.to_lowercase();
+    let hits: Vec<&MaterialProperty> = list
+        .iter()
+        .filter(|x| !x.hidden && (st.baked || works(x)))
+        .filter(|x| {
+            f.is_empty()
+                || x.label.to_lowercase().contains(&f)
+                || x.name.to_lowercase().contains(&f)
+        })
+        .collect();
+    if hits.is_empty() {
+        ui.label(
+            RichText::new("No property matches")
+                .size(12.0)
+                .color(p.mute),
+        );
+    }
+    let height = (hits.len() as f32 * 30.0).min(if fill { f32::INFINITY } else { 360.0 });
+    egui::ScrollArea::vertical()
+        .id_salt("properties")
+        .max_height(height)
+        .show_rows(ui, 22.0, hits.len(), |ui, range| {
+            for x in &hits[range] {
+                let label = if x.label.is_empty() {
+                    &x.name
+                } else {
+                    &x.label
+                };
+                row(ui, p, label, &x.name, |ui| {
+                    property(ui, &pr.session, guid, x, &mut st.picker, edits);
+                });
+            }
+        });
 }
 
 fn property(
@@ -715,11 +822,33 @@ pub(super) fn component_section(
     let Ok(c) = s.component(id) else { return };
     let off = if c.enabled { "" } else { "off" };
     let open = ui
-        .push_id(id, |ui| component(ui, p, collapsed, &title(&c.kind), off))
+        .push_id(id, |ui| {
+            component(
+                ui,
+                p,
+                collapsed,
+                &title(&c.kind),
+                off,
+                Some(Pin::Component(id)),
+            )
+        })
         .inner;
-    if !open {
-        return;
+    if open {
+        ui.push_id(id, |ui| {
+            body(ui, |ui| component_body(ui, p, s, id, st, edits));
+        });
     }
+}
+
+fn component_body(
+    ui: &mut Ui,
+    p: &Palette,
+    s: &Session,
+    id: i64,
+    st: &mut InspectorUi,
+    edits: &mut Edits,
+) {
+    let Ok(c) = s.component(id) else { return };
     let InspectorUi { fields, picker, .. } = st;
     let Some((_, fields)) = fields.iter().find(|(i, _)| *i == id) else {
         return;
@@ -729,40 +858,36 @@ pub(super) fn component_section(
         c.kind.as_str(),
         "Animator" | "VRCAvatarDescriptor" | "PipelineManager"
     );
-    ui.push_id(id, |ui| {
-        body(ui, |ui| {
-            if !fixed {
-                row(ui, p, "Enabled", "", |ui| {
-                    let mut on = c.enabled;
-                    if switch(ui, p, &mut on).changed() {
-                        edits.push(set_field(id, "m_Enabled", json!(on)));
-                    }
-                });
-            }
-            ui.add_enabled_ui(c.kind != "PipelineManager", |ui| {
-                // Which sections Unity's own inspector shows open.
-                for f in fields.iter().filter(|f| !f.name.starts_with("foldout_")) {
-                    let v = &f.value;
-                    field(
-                        ui,
-                        p,
-                        s,
-                        id,
-                        &f.name,
-                        &pretty(&f.name),
-                        Some(&f.kind),
-                        v,
-                        f.options,
-                        picker,
-                        edits,
-                    );
-                }
-            });
-            if !fixed && button(ui, p, "Remove component").clicked() {
-                edits.push(Op::RemoveComponent { component: id });
+    if !fixed {
+        row(ui, p, "Enabled", "", |ui| {
+            let mut on = c.enabled;
+            if switch(ui, p, &mut on).changed() {
+                edits.push(set_field(id, "m_Enabled", json!(on)));
             }
         });
+    }
+    ui.add_enabled_ui(c.kind != "PipelineManager", |ui| {
+        // Which sections Unity's own inspector shows open.
+        for f in fields.iter().filter(|f| !f.name.starts_with("foldout_")) {
+            let v = &f.value;
+            field(
+                ui,
+                p,
+                s,
+                id,
+                &f.name,
+                &pretty(&f.name),
+                Some(&f.kind),
+                v,
+                f.options,
+                picker,
+                edits,
+            );
+        }
     });
+    if !fixed && button(ui, p, "Remove component").clicked() {
+        edits.push(Op::RemoveComponent { component: id });
+    }
 }
 
 fn set_field(component: i64, field: &str, value: Value) -> Op {
@@ -1071,17 +1196,35 @@ fn section(ui: &mut Ui, p: &Palette, add: impl FnOnce(&mut Ui)) {
     );
 }
 
-/// A component header (34 px); returns whether it is expanded.
+/// A component header (34 px); returns whether it is expanded. With a `pin` it can be dragged
+/// out to a panel.
 fn component(
     ui: &mut Ui,
     p: &Palette,
     collapsed: &mut HashSet<String>,
     title: &str,
     right: &str,
+    pin: Option<Pin>,
 ) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    let sense = if pin.is_some() {
+        Sense::click_and_drag()
+    } else {
+        Sense::click()
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), sense);
+    if let Some(pin) = &pin {
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            dock::offer(ui, pin, true);
+        }
+        resp.context_menu(|ui| {
+            if ui.button("Open as a panel").clicked() {
+                dock::offer(ui, pin, false);
+            }
+        });
+    }
+    let fill = if resp.hovered() { p.bg4 } else { p.bg3 };
     let open = !collapsed.contains(title);
-    ui.painter().rect_filled(rect, CornerRadius::ZERO, p.bg3);
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
     ui.painter().hline(
         rect.x_range(),
         rect.bottom() - 0.5,

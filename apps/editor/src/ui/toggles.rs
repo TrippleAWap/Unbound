@@ -1,5 +1,5 @@
-//! The Toggles page: expression parameters, the action menu and the avatar running on the
-//! values tried (mockup F8); and the form that makes a toggle.
+//! The panels that change what the avatar shows in VRChat: expression parameters and the action
+//! menu (mockup F8); and the form that makes a toggle.
 
 use avatar::{MAX_PARAMETER_BITS, Op, Session, Toggle, ToggleShape, param_bits};
 use egui::{
@@ -7,17 +7,17 @@ use egui::{
     Stroke, Ui, UiBuilder, vec2,
 };
 use import::controller::ExpressionParameter;
+use import::menu::MenuTree;
 use serde_json::Value;
 
 use super::inspector::{Picker, row};
 use super::menu::{self, Params};
-use super::widgets::{button, elide, panel_header, primary, switch, text_field};
+use super::widgets::{button, elide, primary, switch, text_field};
 use super::{Editor, Edits};
-use crate::painter::Painter;
 use crate::theme::{Palette, semibold};
 
-/// Column widths of the parameter table.
-const COLS: [f32; 7] = [172.0, 72.0, 76.0, 64.0, 48.0, 48.0, 28.0];
+/// Column widths of the parameter table; the names take what is left.
+const COLS: [f32; 7] = [130.0, 72.0, 76.0, 64.0, 48.0, 48.0, 28.0];
 const TYPES: [&str; 3] = ["Int", "Float", "Bool"];
 
 impl Editor {
@@ -33,82 +33,75 @@ impl Editor {
         });
     }
 
-    pub(super) fn toggles_page(&mut self, ui: &mut Ui, painter: &mut Painter) {
+    pub(super) fn parameters(&mut self, ui: &mut Ui) {
         let p = self.pal;
-        let Editor {
-            project,
-            toggles,
-            menu: st,
-            draft,
-            edits,
-            ..
-        } = self;
-        let Some(pr) = project.as_deref() else {
+        let Some(pr) = self.project.as_deref() else {
             return;
         };
-        let s = &pr.session;
-        // The menu is edited in a copy: it becomes one edit when a gesture or a text ends.
-        if draft.as_ref().is_none_or(|(r, _)| *r != s.revision()) {
-            *draft = Some((s.revision(), s.menu().clone()));
-        }
-        let tree = &mut draft.as_mut().expect("just made").1;
-        let mut form = false;
-        egui::Panel::left("parameters")
-            .exact_size(COLS.iter().sum::<f32>() + 24.0)
-            .resizable(false)
-            .frame(Frame::new().fill(p.bg1))
-            .show_separator_line(false)
+        let list = pr.session.parameters();
+        // Too narrow for the columns, the table scrolls sideways.
+        let least = COLS.iter().sum::<f32>() + 24.0;
+        let size = vec2(ui.available_width().max(least), ui.available_height());
+        let form = egui::ScrollArea::horizontal()
+            .auto_shrink(false)
             .show(ui, |ui| {
-                let full = ui.max_rect();
-                ui.painter()
-                    .vline(full.right() - 0.5, full.y_range(), Stroke::new(1.0, p.line));
-                ui.spacing_mut().item_spacing.y = 0.0;
-                form = parameters(ui, &p, s.parameters(), toggles, edits);
-            });
-        let mut params = Params {
-            defs: s.parameters(),
-            values: toggles,
-        };
-        let picker = &mut self.inspect.picker;
-        egui::Panel::right("menu-inspector")
-            .exact_size(300.0)
-            .resizable(false)
-            .frame(Frame::new().fill(p.bg2))
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                let full = ui.max_rect();
-                ui.painter()
-                    .vline(full.left() + 0.5, full.y_range(), Stroke::new(1.0, p.line));
-                ui.spacing_mut().item_spacing.y = 0.0;
-                egui::ScrollArea::vertical()
-                    .auto_shrink(false)
-                    .show(ui, |ui| {
-                        menu::inspector(ui, &p, s, tree, st, &mut params, picker);
-                        memory(ui, &p, s.parameters());
-                    });
-            });
-        egui::Panel::bottom("menu-preview")
-            .exact_size((ui.available_height() * 0.5).clamp(330.0, 480.0))
-            .resizable(false)
-            .frame(Frame::new().fill(p.bg1))
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                menu::preview(ui, &p, s.project(), tree, st, &mut params);
-            });
-        let editing = ui.input(|i| i.pointer.any_down()) || ui.ctx().egui_wants_keyboard_input();
-        if !editing && tree != s.menu() {
-            edits.push(Op::SetMenus {
-                menus: tree.clone(),
-            });
-            // Read back, also when the edit is refused.
-            *draft = None;
-        }
+                ui.set_min_width(size.x);
+                ui.set_max_width(size.x);
+                parameters(ui, &p, list, &mut self.toggles, &mut self.edits)
+            })
+            .inner;
         if form {
             self.new_toggle(Vec::new());
         }
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(p.viewport))
-            .show(ui, |ui| self.view(ui, ui.max_rect(), painter, false));
+    }
+
+    pub(super) fn menu_preview(&mut self, ui: &mut Ui) {
+        let p = self.pal;
+        let Some(pr) = self.project.as_deref() else {
+            return;
+        };
+        let s = &pr.session;
+        let tree = drafted(&mut self.draft, s);
+        let mut params = Params {
+            defs: s.parameters(),
+            values: &mut self.toggles,
+        };
+        menu::preview(ui, &p, s.project(), tree, &mut self.menu, &mut params);
+    }
+
+    /// The selected menu control, and what the parameters cost.
+    pub(super) fn menu_control(&mut self, ui: &mut Ui) {
+        let p = self.pal;
+        let Some(pr) = self.project.as_deref() else {
+            return;
+        };
+        let s = &pr.session;
+        let tree = drafted(&mut self.draft, s);
+        let mut params = Params {
+            defs: s.parameters(),
+            values: &mut self.toggles,
+        };
+        let picker = &mut self.inspect.picker;
+        let area = egui::ScrollArea::vertical().auto_shrink(false);
+        area.show(ui, |ui| {
+            menu::inspector(ui, &p, s, tree, &mut self.menu, &mut params, picker);
+            memory(ui, &p, s.parameters());
+        });
+    }
+
+    /// Turns the menu's draft into an edit once a gesture or a text ends.
+    pub(super) fn commit_menu(&mut self, ctx: &egui::Context) {
+        let (Some(pr), Some((revision, tree))) = (&self.project, &self.draft) else {
+            return;
+        };
+        let editing = ctx.input(|i| i.pointer.any_down()) || ctx.egui_wants_keyboard_input();
+        if editing || *revision != pr.session.revision() || tree == pr.session.menu() {
+            return;
+        }
+        let menus = tree.clone();
+        self.edits.push(Op::SetMenus { menus });
+        // Read back, also when the edit is refused.
+        self.draft = None;
     }
 
     /// The form of [`Self::new_toggle`], over any page.
@@ -181,6 +174,14 @@ impl Editor {
             self.toggle_form = None;
         }
     }
+}
+
+/// The menu is edited in a copy, made again after every edit.
+fn drafted<'a>(draft: &'a mut Option<(u64, MenuTree)>, s: &Session) -> &'a mut MenuTree {
+    if draft.as_ref().is_none_or(|(r, _)| *r != s.revision()) {
+        *draft = Some((s.revision(), s.menu().clone()));
+    }
+    &mut draft.as_mut().expect("just made").1
 }
 
 /// The objects a toggle switches, with a picker for more.
@@ -270,6 +271,12 @@ fn shapes(ui: &mut Ui, p: &Palette, s: &Session, picker: &mut Picker, list: &mut
     });
 }
 
+fn columns(width: f32) -> [f32; 7] {
+    let mut cols = COLS;
+    cols[0] += (width - 24.0 - COLS.iter().sum::<f32>()).max(0.0);
+    cols
+}
+
 /// The parameter table. Returns whether a new toggle was asked for.
 fn parameters(
     ui: &mut Ui,
@@ -279,8 +286,6 @@ fn parameters(
     edits: &mut Edits,
 ) -> bool {
     let mut form = false;
-    let count = format!("{} parameters", list.len());
-    panel_header(ui, p, "Expression parameters", &count);
     Frame::new()
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
@@ -314,7 +319,8 @@ fn parameters(
     let (head, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
     let mut x = head.left() + 12.0;
     let titles = ["Name", "Type", "Now", "Default", "Saved", "Synced", ""];
-    for (t, c) in titles.iter().zip(COLS) {
+    let cols = columns(w);
+    for (t, c) in titles.iter().zip(cols) {
         ui.painter().text(
             egui::pos2(x, head.center().y),
             Align2::LEFT_CENTER,
@@ -357,10 +363,11 @@ fn parameter(
     let old = &list[i];
     let mut new = old.clone();
     let mut removed = false;
+    let cols = columns(rect.width());
     let mut x = rect.left() + 12.0;
     let mut cell = |ui: &mut Ui, c: usize, add: &mut dyn FnMut(&mut Ui)| {
-        let r = Rect::from_min_size(egui::pos2(x, rect.top()), vec2(COLS[c] - 8.0, 34.0));
-        x += COLS[c];
+        let r = Rect::from_min_size(egui::pos2(x, rect.top()), vec2(cols[c] - 8.0, 34.0));
+        x += cols[c];
         let mut ui = ui.new_child(
             UiBuilder::new()
                 .id_salt((i, c))

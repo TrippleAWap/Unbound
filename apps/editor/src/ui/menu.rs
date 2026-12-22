@@ -15,7 +15,7 @@ use import::project::Project;
 
 use super::inspector::{Picker, asset_name};
 use super::toggles::picked_asset;
-use super::widgets::{button, elide, panel_header};
+use super::widgets::{button, elide};
 use crate::theme::{Palette, semibold};
 
 /// Menu UI state: the open menu, the selected control and decoded icons.
@@ -901,10 +901,6 @@ pub fn inspector(
         return;
     }
     let sel = st.sel.filter(|&i| i < tree.menus[st.at].controls.len());
-    let title = sel
-        .map(|i| tree.menus[st.at].controls[i].name.clone())
-        .unwrap_or_else(|| tree.menus[st.at].name.clone());
-    panel_header(ui, p, "Inspector", &title);
     let Some(i) = sel else {
         menu_inspector(ui, p, tree, st);
         return;

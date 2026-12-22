@@ -18,6 +18,8 @@ mod bundle;
 #[cfg(windows)]
 mod dialog;
 #[cfg(windows)]
+mod dock;
+#[cfg(windows)]
 mod gizmo;
 #[cfg(windows)]
 mod icons;

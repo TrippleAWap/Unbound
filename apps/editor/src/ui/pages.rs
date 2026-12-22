@@ -1,4 +1,4 @@
-//! Home, Toggles, PhysBones, Animator, Build and Settings pages (mockups F7–F9).
+//! The Home and Settings pages, and the panels about animators and building (mockups F7–F9).
 
 use egui::{
     Align, Align2, CornerRadius, FontId, Frame, Layout, Margin, RichText, Sense, Stroke, vec2,
@@ -6,7 +6,7 @@ use egui::{
 
 use avatar::perf;
 
-use super::widgets::{button, panel_header, primary, switch, thousands};
+use super::widgets::{button, primary, switch, thousands};
 use super::{Editor, Folder, LogLevel, Page, WindowCmd};
 use crate::icons;
 use crate::theme::{Palette, semibold};
@@ -189,32 +189,20 @@ impl Editor {
             });
     }
 
-    pub(super) fn animator_page(&mut self, ui: &mut egui::Ui) {
+    /// The descriptor's playable layers.
+    pub(super) fn layers(&mut self, ui: &mut egui::Ui) {
         let p = self.pal;
         let Some(pr) = self.project.as_deref_mut() else {
             return;
         };
-        let states = pr.live.states();
         let layers = pr.layers();
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(p.bg1))
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                panel_header(
-                    ui,
-                    &p,
-                    "Playable layers",
-                    &format!("{} layers", layers.len()),
-                );
                 let w = ui.available_width();
                 let cols = [w * 0.2, w * 0.5, w * 0.15, w * 0.15];
-                table_row(
-                    ui,
-                    &p,
-                    &cols,
-                    &["Layer", "Controller", "Layers", "States"],
-                    true,
-                );
+                let head = ["Layer", "Controller", "Layers", "States"];
+                table_row(ui, &p, &cols, &head, true);
                 for l in layers {
                     let cells = match &l.controller {
                         Some((name, layers, states)) => [
@@ -233,36 +221,117 @@ impl Editor {
                     let refs: Vec<&str> = cells.iter().map(String::as_str).collect();
                     table_row(ui, &p, &cols, &refs, false);
                 }
+
                 if layers.is_empty() {
                     Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {
-                        ui.label(
-                            RichText::new("This avatar has no VRC Avatar Descriptor layers.")
-                                .color(p.mute),
-                        );
+                        let text = "This avatar has no VRC Avatar Descriptor layers.";
+                        ui.label(RichText::new(text).color(p.mute));
                     });
                 }
-                panel_header(
-                    ui,
-                    &p,
-                    "Current states",
-                    &format!("{} layers", states.len()),
-                );
-                let cols = [w * 0.2, w * 0.4, w * 0.4];
-                table_row(ui, &p, &cols, &["Playable", "Layer", "State"], true);
-                egui::ScrollArea::vertical().auto_shrink(false).show_rows(
-                    ui,
-                    34.0,
-                    states.len(),
-                    |ui, range| {
-                        for (kind, layer, state) in &states[range] {
-                            table_row(ui, &p, &cols, &[kind, layer, state], false);
-                        }
-                    },
-                );
             });
     }
 
-    pub(super) fn build_page(&mut self, ui: &mut egui::Ui) {
+    /// The state each animator layer is in.
+    pub(super) fn states(&mut self, ui: &mut egui::Ui) {
+        let p = self.pal;
+        let Some(pr) = self.project.as_deref() else {
+            return;
+        };
+        let states = pr.live.states();
+        let w = ui.available_width();
+        let cols = [w * 0.2, w * 0.4, w * 0.4];
+        table_row(ui, &p, &cols, &["Playable", "Layer", "State"], true);
+        egui::ScrollArea::vertical().auto_shrink(false).show_rows(
+            ui,
+            34.0,
+            states.len(),
+            |ui, range| {
+                for (kind, layer, state) in &states[range] {
+                    table_row(ui, &p, &cols, &[kind, layer, state], false);
+                }
+            },
+        );
+    }
+
+    /// Problems from the log on top, then what passed.
+    pub(super) fn checks(&mut self, ui: &mut egui::Ui) {
+        let p = self.pal;
+        let Some(pr) = &self.project else { return };
+        let issues: Vec<&(LogLevel, String)> = self
+            .log
+            .iter()
+            .filter(|(l, _)| *l != LogLevel::Info)
+            .collect();
+        let materials = pr.scene.material_summary();
+        let passed = [
+            (
+                "Avatar descriptor",
+                if pr.session.descriptor().is_some() {
+                    "found".to_string()
+                } else {
+                    "missing".into()
+                },
+            ),
+            (
+                "Shaders compile for PC",
+                format!("{} materials", materials.len()),
+            ),
+            (
+                "Expression parameters",
+                format!("{} parameters", pr.session.parameters().len()),
+            ),
+        ];
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    ui.label(
+                        RichText::new(format!("ISSUES · {}", issues.len()))
+                            .size(11.0)
+                            .family(semibold())
+                            .color(p.mute),
+                    );
+                    for (level, msg) in &issues {
+                        ui.horizontal_top(|ui| {
+                            let (r, _) =
+                                ui.allocate_exact_size(egui::Vec2::splat(14.0), Sense::hover());
+                            if *level == LogLevel::Error {
+                                icons::ERROR.paint(ui.painter(), r, p.bad);
+                            } else {
+                                icons::WARN.paint(ui.painter(), r, p.warn);
+                            }
+                            ui.add(
+                                egui::Label::new(RichText::new(msg).size(12.0).color(p.fg)).wrap(),
+                            );
+                        });
+                    }
+                    if issues.is_empty() {
+                        ui.label(RichText::new("None").size(12.0).color(p.mute));
+                    }
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("PASSED")
+                            .size(11.0)
+                            .family(semibold())
+                            .color(p.mute),
+                    );
+                    for (name, fact) in passed {
+                        ui.horizontal(|ui| {
+                            let (r, _) =
+                                ui.allocate_exact_size(egui::Vec2::splat(14.0), Sense::hover());
+                            icons::CHECK.paint(ui.painter(), r, p.mute);
+                            ui.label(RichText::new(name).size(12.0).color(p.fg2));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(RichText::new(fact).size(12.0).color(p.mute));
+                            });
+                        });
+                    }
+                });
+            });
+    }
+
+    pub(super) fn performance(&mut self, ui: &mut egui::Ui) {
         let p = self.pal;
         let Some(pr) = &self.project else { return };
         let mut stats = pr.stats.clone();
@@ -273,182 +342,129 @@ impl Editor {
             limits: [40, 75, 110, 150],
         });
         let rank = perf::overall(&stats);
-        // Checks: problems from the log on top, then what passed.
-        egui::Panel::left("checks")
-            .exact_size(340.0)
-            .resizable(false)
-            .frame(Frame::new().fill(p.bg2))
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                let full = ui.max_rect();
-                ui.painter()
-                    .vline(full.right() - 0.5, full.y_range(), Stroke::new(1.0, p.line));
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let issues: Vec<&(LogLevel, String)> = self
-                    .log
-                    .iter()
-                    .filter(|(l, _)| *l != LogLevel::Info)
-                    .collect();
-                let materials = pr.scene.material_summary();
-                let passed = [
-                    (
-                        "Avatar descriptor",
-                        if pr.session.descriptor().is_some() {
-                            "found".to_string()
+        padded(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Performance")
+                        .family(semibold())
+                        .size(14.0)
+                        .color(p.fg),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(rank.name()).color(if rank >= perf::Rank::Poor {
+                            p.warn
                         } else {
-                            "missing".into()
-                        },
-                    ),
-                    (
-                        "Shaders compile for PC",
-                        format!("{} materials", materials.len()),
-                    ),
-                    (
-                        "Expression parameters",
-                        format!("{} parameters", pr.session.parameters().len()),
-                    ),
-                ];
-                panel_header(ui, &p, "Checks", &format!("{} issues", issues.len()));
-                egui::ScrollArea::vertical()
-                    .auto_shrink(false)
-                    .show(ui, |ui| {
-                        Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 8.0;
-                            ui.label(
-                                RichText::new(format!("ISSUES · {}", issues.len()))
-                                    .size(11.0)
-                                    .family(semibold())
-                                    .color(p.mute),
-                            );
-                            for (level, msg) in &issues {
-                                ui.horizontal_top(|ui| {
-                                    let (r, _) = ui.allocate_exact_size(
-                                        egui::Vec2::splat(14.0),
-                                        Sense::hover(),
-                                    );
-                                    if *level == LogLevel::Error {
-                                        icons::ERROR.paint(ui.painter(), r, p.bad);
-                                    } else {
-                                        icons::WARN.paint(ui.painter(), r, p.warn);
-                                    }
-                                    ui.add(
-                                        egui::Label::new(RichText::new(msg).size(12.0).color(p.fg))
-                                            .wrap(),
-                                    );
-                                });
-                            }
-                            if issues.is_empty() {
-                                ui.label(RichText::new("None").size(12.0).color(p.mute));
-                            }
-                            ui.add_space(8.0);
-                            ui.label(
-                                RichText::new("PASSED")
-                                    .size(11.0)
-                                    .family(semibold())
-                                    .color(p.mute),
-                            );
-                            for (name, fact) in passed {
-                                ui.horizontal(|ui| {
-                                    let (r, _) = ui.allocate_exact_size(
-                                        egui::Vec2::splat(14.0),
-                                        Sense::hover(),
-                                    );
-                                    icons::CHECK.paint(ui.painter(), r, p.mute);
-                                    ui.label(RichText::new(name).size(12.0).color(p.fg2));
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.label(RichText::new(fact).size(12.0).color(p.mute));
-                                    });
-                                });
-                            }
-                        });
-                    });
-            });
-        egui::Panel::right("upload")
-            .exact_size(300.0)
-            .resizable(false)
-            .frame(Frame::new().fill(p.bg2).inner_margin(Margin::same(16)))
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                let full = ui.max_rect().expand(16.0);
-                ui.painter().vline(full.left() + 0.5, full.y_range(), Stroke::new(1.0, p.line));
-                ui.label(RichText::new("Upload to VRChat").family(semibold()).size(14.0).color(p.fg));
-                ui.add_space(8.0);
-                ui.label(RichText::new("Uploading is not built yet. Save the avatar bundle (.vrca), or export a package with your edits to finish in Unity. Audio clips are not in the bundle yet.").size(12.0).color(p.mute));
-                ui.add_space(12.0);
-                if let Some(b) = &self.bundle {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().size(12.0).color(p.mute));
-                        ui.label(
-                            RichText::new(format!("{} · {:.0} s", b.status, b.started.elapsed().as_secs_f32()))
-                                .size(12.0)
-                                .color(p.fg2),
-                        );
-                    });
-                } else if let Some((path, summary)) = &self.last_bundle {
-                    let file = path.file_name().map_or_else(String::new, |f| f.to_string_lossy().into_owned());
-                    ui.label(RichText::new(format!("Saved {file}")).size(12.0).color(p.fg2))
-                        .on_hover_text(path.display().to_string());
-                    ui.label(RichText::new(summary).size(12.0).color(p.mute));
-                }
-                if self.export.is_some() {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().size(12.0).color(p.mute));
-                        ui.label(RichText::new("Exporting the package").size(12.0).color(p.fg2));
-                    });
-                }
-                let building = self.bundle.is_some();
-                ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.add_enabled_ui(false, |ui| {
-                        ui.set_width(ui.available_width());
-                        primary(ui, &p, "Upload", false);
-                    });
-                    ui.add_space(6.0);
-                    ui.add_enabled_ui(!building, |ui| {
-                        ui.set_width(ui.available_width());
-                        if button(ui, &p, "Save .vrca only").clicked() {
-                            self.cmds.push(WindowCmd::SaveBundle);
-                        }
-                    });
-                    ui.add_space(6.0);
-                    ui.add_enabled_ui(self.export.is_none(), |ui| {
-                        ui.set_width(ui.available_width());
-                        if button(ui, &p, "Export .unitypackage").clicked() {
-                            self.cmds.push(WindowCmd::ExportPackage);
-                        }
-                    });
+                            p.fg
+                        }),
+                    );
+                    ui.label(RichText::new("PC rank").color(p.mute));
                 });
             });
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(p.bg1).inner_margin(Margin::symmetric(20, 16)))
-            .show(ui, |ui| {
+            ui.add_space(10.0);
+            Frame::new()
+                .fill(p.bg3)
+                .stroke(Stroke::new(1.0, p.line))
+                .corner_radius(CornerRadius::same(8))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let w = ui.available_width();
+                    let cols = [w * 0.4, w * 0.2, w * 0.2, w * 0.2];
+                    table_row(
+                        ui,
+                        &p,
+                        &cols,
+                        &["Stat", "Value", "Good limit", "Rank"],
+                        true,
+                    );
+                    for s in &stats {
+                        let r = s.rank();
+                        let cells = [
+                            s.name.to_string(),
+                            thousands(s.value),
+                            thousands(s.limits[1]),
+                            r.name().to_string(),
+                        ];
+                        let refs: Vec<&str> = cells.iter().map(String::as_str).collect();
+                        table_row(ui, &p, &cols, &refs, false);
+                    }
+                });
+            ui.add_space(8.0);
+            ui.label(RichText::new("Overall rank is the worst row. Not counted: bounds, basic meshes, constraint depth, live particles, trails, cloth and physics.").size(12.0).color(p.mute));
+        });
+    }
+
+    pub(super) fn upload(&mut self, ui: &mut egui::Ui) {
+        let p = self.pal;
+        padded(ui, |ui| {
+            ui.label(
+                RichText::new("Upload to VRChat")
+                    .family(semibold())
+                    .size(14.0)
+                    .color(p.fg),
+            );
+            ui.add_space(8.0);
+            ui.label(RichText::new("Uploading is not built yet. Save the avatar bundle (.vrca), or export a package with your edits to finish in Unity. Audio clips are not in the bundle yet.").size(12.0).color(p.mute));
+            ui.add_space(12.0);
+            if let Some(b) = &self.bundle {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Performance").family(semibold()).size(14.0).color(p.fg));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new(rank.name()).color(if rank >= perf::Rank::Poor { p.warn } else { p.fg }));
-                        ui.label(RichText::new("PC rank").color(p.mute));
-                    });
+                    ui.add(egui::Spinner::new().size(12.0).color(p.mute));
+                    ui.label(
+                        RichText::new(format!(
+                            "{} · {:.0} s",
+                            b.status,
+                            b.started.elapsed().as_secs_f32()
+                        ))
+                        .size(12.0)
+                        .color(p.fg2),
+                    );
                 });
-                ui.add_space(10.0);
-                Frame::new()
-                    .fill(p.bg3)
-                    .stroke(Stroke::new(1.0, p.line))
-                    .corner_radius(CornerRadius::same(8))
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        let w = ui.available_width();
-                        let cols = [w * 0.4, w * 0.2, w * 0.2, w * 0.2];
-                        table_row(ui, &p, &cols, &["Stat", "Value", "Good limit", "Rank"], true);
-                        for s in &stats {
-                            let r = s.rank();
-                            let cells = [s.name.to_string(), thousands(s.value), thousands(s.limits[1]), r.name().to_string()];
-                            let refs: Vec<&str> = cells.iter().map(String::as_str).collect();
-                            table_row(ui, &p, &cols, &refs, false);
-                        }
-                    });
-                ui.add_space(8.0);
-                ui.label(RichText::new("Overall rank is the worst row. Not counted: bounds, basic meshes, constraint depth, live particles, trails, cloth and physics.").size(12.0).color(p.mute));
+            } else if let Some((path, summary)) = &self.last_bundle {
+                let file = path
+                    .file_name()
+                    .map_or_else(String::new, |f| f.to_string_lossy().into_owned());
+                ui.label(
+                    RichText::new(format!("Saved {file}"))
+                        .size(12.0)
+                        .color(p.fg2),
+                )
+                .on_hover_text(path.display().to_string());
+                ui.label(RichText::new(summary).size(12.0).color(p.mute));
+            }
+            if self.export.is_some() {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(12.0).color(p.mute));
+                    ui.label(
+                        RichText::new("Exporting the package")
+                            .size(12.0)
+                            .color(p.fg2),
+                    );
+                });
+            }
+            let building = self.bundle.is_some();
+            ui.add_space(8.0);
+            ui.with_layout(Layout::top_down(Align::Center), |ui| {
+                ui.set_width(ui.available_width());
+                ui.add_enabled_ui(false, |ui| {
+                    ui.set_width(ui.available_width());
+                    primary(ui, &p, "Upload", false);
+                });
+                ui.add_space(6.0);
+                ui.add_enabled_ui(!building, |ui| {
+                    ui.set_width(ui.available_width());
+                    if button(ui, &p, "Save .vrca only").clicked() {
+                        self.cmds.push(WindowCmd::SaveBundle);
+                    }
+                });
+                ui.add_space(6.0);
+                ui.add_enabled_ui(self.export.is_none(), |ui| {
+                    ui.set_width(ui.available_width());
+                    if button(ui, &p, "Export .unitypackage").clicked() {
+                        self.cmds.push(WindowCmd::ExportPackage);
+                    }
+                });
             });
+        });
     }
 
     pub(super) fn settings_page(&mut self, ui: &mut egui::Ui) {
@@ -587,6 +603,18 @@ fn card(ui: &mut egui::Ui, p: &Palette, title: &str, sub: &str, enabled: bool) -
     );
     ui.add_space(4.0);
     resp
+}
+
+fn padded(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let area = egui::ScrollArea::vertical().auto_shrink(false);
+    area.show(ui, |ui| {
+        let frame = Frame::new().inner_margin(Margin::same(16));
+        frame.show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.set_width(ui.available_width());
+            add(ui);
+        });
+    });
 }
 
 fn table_row(ui: &mut egui::Ui, p: &Palette, cols: &[f32], cells: &[&str], header: bool) {

@@ -24,26 +24,10 @@ pub struct Icon {
 use Part::*;
 
 pub const HOME: Icon = rail(&[Path("M4 11l8-7 8 7v9H4z"), Path("M10 20v-6h4v6")]);
-pub const SCENE: Icon = rail(&[
-    Path("M12 3l8 4.5v9L12 21l-8-4.5v-9z"),
-    Path("M12 12l8-4.5M12 12v9M12 12L4 7.5"),
-]);
-pub const TOGGLES: Icon = rail(&[Circle(12.0, 12.0, 8.0), Path("M12 4v16M4 12h16")]);
-pub const PHYSBONES: Icon = rail(&[
-    Path("M6 4c0 6 12 6 12 12M18 16v4"),
-    Circle(6.0, 4.0, 1.5),
-    Circle(12.0, 10.0, 1.5),
-    Circle(18.0, 16.0, 1.5),
-]);
-pub const ANIMATOR: Icon = rail(&[
-    Rect(3.0, 5.0, 7.0, 5.0, 1.0),
-    Rect(14.0, 14.0, 7.0, 5.0, 1.0),
-    Path("M10 7.5h3a2 2 0 012 2V14"),
-]);
+/// A gear: eight teeth and a hub.
 pub const BUILD: Icon = rail(&[Path(
     "M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3",
 )]);
-/// A gear: eight teeth and a hub.
 pub const SETTINGS: Icon = rail(&[
     Circle(12.0, 12.0, 3.0),
     Path(

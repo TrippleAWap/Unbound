@@ -19,6 +19,8 @@ pub struct Settings {
     pub backend: renderer::backend::BackendKind,
     /// Draw a simplified preview while the camera moves.
     pub simplify_moving: bool,
+    /// The docking layouts, as [`crate::dock::save`] writes them.
+    pub workspaces: Value,
 }
 
 impl Settings {
@@ -52,6 +54,7 @@ impl Settings {
                 .get("simplify_moving")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            workspaces: v["workspaces"].clone(),
         }
     }
 
@@ -67,6 +70,7 @@ impl Settings {
             "light": self.light,
             "backend": self.backend.name(),
             "simplify_moving": self.simplify_moving,
+            "workspaces": self.workspaces,
         });
         if let Some(dir) = f.parent() {
             let _ = std::fs::create_dir_all(dir);

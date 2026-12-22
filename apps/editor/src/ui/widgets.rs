@@ -9,32 +9,6 @@ use egui::{
 use crate::icons::Icon;
 use crate::theme::{Palette, semibold};
 
-/// A panel header: small caps title on the left, a muted fact on the right, a line below.
-pub fn panel_header(ui: &mut Ui, p: &Palette, title: &str, right: &str) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
-    let painter = ui.painter();
-    painter.text(
-        rect.left_center() + vec2(12.0, 0.0),
-        egui::Align2::LEFT_CENTER,
-        title.to_uppercase(),
-        egui::FontId::new(11.0, semibold()),
-        p.mute,
-    );
-    painter.text(
-        rect.right_center() - vec2(12.0, 0.0),
-        egui::Align2::RIGHT_CENTER,
-        right,
-        egui::FontId::proportional(11.0),
-        p.mute,
-    );
-    hline(ui, rect.bottom() - 0.5, rect.x_range(), p.line);
-}
-
-/// A 1 px horizontal line.
-pub fn hline(ui: &Ui, y: f32, x: egui::Rangef, color: Color32) {
-    ui.painter().hline(x, y, Stroke::new(1.0, color));
-}
-
 /// A key/value row: key on the left in the secondary color, value right-aligned.
 pub fn kv(ui: &mut Ui, p: &Palette, key: &str, value: impl Into<WidgetText>) {
     ui.horizontal(|ui| {
@@ -53,6 +27,15 @@ pub fn button(ui: &mut Ui, p: &Palette, text: &str) -> Response {
             .stroke(Stroke::new(1.0, p.line2))
             .corner_radius(CornerRadius::same(6))
             .min_size(vec2(0.0, 28.0)),
+    )
+}
+
+/// A button without a box.
+pub fn flat(ui: &mut Ui, p: &Palette, text: &str) -> Response {
+    ui.add(
+        egui::Button::new(RichText::new(text).size(13.0).color(p.mute))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE),
     )
 }
 

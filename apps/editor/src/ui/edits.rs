@@ -1,4 +1,4 @@
-//! Editing around the pages: the queue of edits, undo and redo, saving and exporting, and the
+//! Editing around the panels: the queue of edits, undo and redo, saving and exporting, and the
 //! preview that follows.
 
 use std::collections::HashMap;
@@ -8,6 +8,7 @@ use std::sync::mpsc::{TryRecvError, channel};
 use avatar::{Op, Session};
 use egui::{Align, Key, Layout, Modifiers, RichText};
 
+use super::inspector::InspectorUi;
 use super::{Editor, Page, WindowCmd, widgets};
 use crate::project::lower_priority;
 use crate::theme::semibold;
@@ -108,11 +109,7 @@ impl Editor {
 
     /// Whether the avatar's animators run.
     pub(super) fn playing(&self) -> bool {
-        match self.page {
-            Page::Toggles | Page::Animator => true,
-            Page::Scene | Page::PhysBones => self.play,
-            _ => false,
-        }
+        self.page == Page::Work && self.dock.playing()
     }
 
     /// Start of a frame: shortcuts, undo steps and the preview.
@@ -178,6 +175,7 @@ impl Editor {
         }
         if did.rebuilt {
             self.inspect.forget();
+            self.pins.values_mut().for_each(InspectorUi::forget);
         }
         for w in did.warnings {
             // A new scene repeats what it can't draw.

@@ -34,9 +34,9 @@ enum Chip {
 }
 
 impl Editor {
-    /// Draws the avatar in `rect`. `edit`: clicks select objects, and the selected one gets
-    /// handles (while the avatar's animators don't move it).
-    pub(super) fn view(&mut self, ui: &mut Ui, rect: Rect, painter: &mut Painter, edit: bool) {
+    /// Draws the avatar in `rect`. Clicks select objects, and the selected one gets handles
+    /// (while the avatar's animators don't move it).
+    pub(super) fn view(&mut self, ui: &mut Ui, rect: Rect, painter: &mut Painter) {
         let p = self.pal;
         let gpu = self.gpu.clone();
         let playing = self.playing();
@@ -50,8 +50,7 @@ impl Editor {
         let (av, state) = (pr.session.avatar(), &pr.live.state);
         let orbit = view.orbit.expect("shown");
 
-        if edit
-            && current
+        if current
             && !view.hold
             && response.clicked()
             && let Some(q) = response.interact_pointer_pos()
@@ -65,7 +64,7 @@ impl Editor {
         let keys = !ui.ctx().egui_wants_keyboard_input();
         let pressed = |ui: &Ui, k| keys && ui.input(|i| i.modifiers.is_none() && i.key_pressed(k));
         let mut frame = pressed(ui, Key::F) || response.double_clicked();
-        let selected = self.scene.selected.filter(|_| edit && current);
+        let selected = self.scene.selected.filter(|_| current);
         if let Some(n) = selected {
             let overlay = ui.painter_at(rect);
             let bounds = bounds(pr, n);
@@ -85,19 +84,17 @@ impl Editor {
             self.viewport.frame_all(&pr.scene);
         }
         self.viewport.hold = false;
-        if edit {
-            for (k, tool) in [
-                (Key::W, Tool::Move),
-                (Key::E, Tool::Rotate),
-                (Key::R, Tool::Scale),
-            ] {
-                if pressed(ui, k) {
-                    self.gizmo.tool = tool;
-                }
+        for (k, tool) in [
+            (Key::W, Tool::Move),
+            (Key::E, Tool::Rotate),
+            (Key::R, Tool::Scale),
+        ] {
+            if pressed(ui, k) {
+                self.gizmo.tool = tool;
             }
-            if pressed(ui, Key::X) {
-                self.gizmo.local = !self.gizmo.local;
-            }
+        }
+        if pressed(ui, Key::X) {
+            self.gizmo.local = !self.gizmo.local;
         }
         if let Some(n) = selected.filter(|_| !playing) {
             let (av, pose) = (pr.session.avatar(), &pr.live.state.pose);
@@ -122,25 +119,23 @@ impl Editor {
         // Options on the left, facts on the right.
         let shadows = self.viewport.lighting.shadows.is_some();
         let mut chips = Vec::new();
-        if edit {
-            chips.push((
-                Chip::Play,
-                if playing { "Stop" } else { "Play" },
-                playing,
-                "Run the avatar's animators on the values set on the Toggles page",
-            ));
-            if !playing {
-                let g = &self.gizmo;
-                for (tool, name, help) in [
-                    (Tool::Move, "Move", "W"),
-                    (Tool::Rotate, "Rotate", "E"),
-                    (Tool::Scale, "Scale", "R"),
-                ] {
-                    chips.push((Chip::Tool(tool), name, g.tool == tool, help));
-                }
-                let axes = if g.local { "Local" } else { "World" };
-                chips.push((Chip::Local, axes, false, "Handles' axes · X"));
+        chips.push((
+            Chip::Play,
+            if playing { "Stop" } else { "Play" },
+            playing,
+            "Run the avatar's animators on the values tried in Parameters and the action menu",
+        ));
+        if !playing {
+            let g = &self.gizmo;
+            for (tool, name, help) in [
+                (Tool::Move, "Move", "W"),
+                (Tool::Rotate, "Rotate", "E"),
+                (Tool::Scale, "Scale", "R"),
+            ] {
+                chips.push((Chip::Tool(tool), name, g.tool == tool, help));
             }
+            let axes = if g.local { "Local" } else { "World" };
+            chips.push((Chip::Local, axes, false, "Handles' axes · X"));
         }
         chips.push((Chip::Shadows, "Shadows", shadows, ""));
         chips.push((
@@ -171,7 +166,7 @@ impl Editor {
             }
             if resp.clicked() {
                 match chip {
-                    Chip::Play => self.play = !self.play,
+                    Chip::Play => self.dock.space().play = !playing,
                     Chip::Tool(t) => self.gizmo.tool = t,
                     Chip::Local => self.gizmo.local = !self.gizmo.local,
                     Chip::Shadows => {
@@ -199,14 +194,12 @@ impl Editor {
             ui.painter()
                 .text(r.center(), Align2::CENTER_CENTER, facts, mono, p.fg2);
         }
-        if edit {
-            ui.painter().text(
-                rect.left_bottom() + vec2(12.0, -10.0),
-                Align2::LEFT_BOTTOM,
-                "Click to select · Drag to orbit · Shift or middle drag to pan · Scroll to zoom · Double-click to frame",
-                FontId::proportional(11.0),
-                p.mute,
-            );
+        let help = "Click to select · Drag to orbit · Shift or middle drag to pan · Scroll to zoom · Double-click to frame";
+        let font = FontId::proportional(11.0);
+        if text_width(ui, help, &font) + 24.0 < rect.width() {
+            let at = rect.left_bottom() + vec2(12.0, -10.0);
+            ui.painter()
+                .text(at, Align2::LEFT_BOTTOM, help, font, p.mute);
         }
     }
 }
