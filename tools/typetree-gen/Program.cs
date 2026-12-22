@@ -14,6 +14,9 @@
 // Usage:
 //   typetree-gen --dump <InfoJson> --out <file.json> --classes 1,4,... \
 //                --dll <a.dll> [--dll ...] --script <Namespace.Class> [--script ...]
+//
+// `--keep <file.json>` starts from an earlier output: its scripts and classes stay unless this
+// run writes them again, so classes can be added without the SDK's DLLs.
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -25,7 +28,7 @@ const int HideInEditor = 0x1;          // [HideInInspector]; inherited by the wh
 const int TreatAsBool = 0x100;         // bool; inherited by the whole field subtree
 const int FlowStyle = 0x200000;        // YAML flow mapping (Vector3f, Quaternionf, ...)
 
-string? dumpPath = null, outPath = null;
+string? dumpPath = null, outPath = null, keepPath = null;
 var classIds = new List<int>();
 var dlls = new List<string>();
 var scripts = new List<string>();
@@ -35,6 +38,7 @@ for (int i = 0; i < args.Length; i++)
     {
         case "--dump": dumpPath = args[++i]; break;
         case "--out": outPath = args[++i]; break;
+        case "--keep": keepPath = args[++i]; break;
         case "--classes": classIds.AddRange(args[++i].Split(',').Select(int.Parse)); break;
         case "--dll": dlls.Add(args[++i]); break;
         case "--script": scripts.Add(args[++i]); break;
@@ -95,7 +99,10 @@ var output = new JsonObject
 };
 
 // ---- built-in classes
-var classesOut = new JsonObject();
+var kept = keepPath == null ? null : JsonNode.Parse(File.ReadAllText(keepPath))!;
+// Some dumps have no version of their own.
+output["unity_version"] ??= kept?["unity_version"]?.DeepClone();
+var classesOut = kept?["classes"]!.DeepClone().AsObject() ?? new JsonObject();
 foreach (var id in classIds)
 {
     var nodes = new List<Node>();
@@ -119,7 +126,7 @@ TypeDefinition? TryResolve(TypeReference r)
     try { return r.Resolve(); } catch { return null; }
 }
 
-var scriptsOut = new JsonArray();
+var scriptsOut = kept?["scripts"]!.DeepClone().AsArray() ?? new JsonArray();
 var defaults = new JsonArray();
 foreach (var name in scripts)
 {
@@ -130,6 +137,8 @@ foreach (var name in scripts)
     Flatten(DumpRoot(114), 0, nodes);
     EmitFields(type, 1, nodes, 0);
     FixFlags(nodes);
+    if (scriptsOut.FirstOrDefault(s => (string)s!["class"]! == type.Name && (string)s["namespace"]! == type.Namespace) is JsonNode old)
+        scriptsOut.Remove(old);
     scriptsOut.Add(new JsonObject
     {
         ["class"] = type.Name,

@@ -62,13 +62,16 @@ Regenerate:
 ```powershell
 # <base> = com.vrchat.base/Runtime/VRCSDK/Plugins, <avatars> = com.vrchat.avatars/Runtime/VRCSDK/Plugins
 dotnet run -c Release --project tools/typetree-gen -- --dump <InfoJson> --out crates/builder/data/typetrees-2022.3.22f1.json `
-  --classes 1,4,21,23,28,33,43,48,74,82,90,91,95,108,114,115,137,142,198,199,206,319,1001,1101,1102,1107,1109,1660057539 `
+  --classes 1,4,20,21,23,28,33,43,48,54,59,64,65,74,82,83,84,86,89,90,91,95,96,108,111,114,115,117,120,121,124,134,135,136,137,138,142,144,145,153,183,187,198,199,206,221,319,1001,1101,1102,1107,1109,895512359,1183024399,1660057539,1773428102,1818360608,1818360609,1818360610 `
   --dll <avatars>/VRCSDK3A.dll --dll <base>/VRCSDKBase.dll --dll <base>/VRCCore-Editor.dll --dll <base>/VRC.Dynamics.dll `
   --dll <base>/VRC.SDK3.Dynamics.PhysBone.dll --dll <base>/VRC.SDK3.Dynamics.Contact.dll --dll <base>/VRC.SDK3.Dynamics.Constraint.dll `
   --script VRC.Core.PipelineManager --script VRC.SDK3.VRCTestMarker `
   --script <every public class in the namespaces VRC.SDK3.Avatars.Components, VRC.SDK3.Avatars.ScriptableObjects,
             VRC.SDK3.Dynamics.PhysBone.Components, VRC.SDK3.Dynamics.Contact.Components, VRC.SDK3.Dynamics.Constraint.Components>
 ```
+
+Add `--keep crates/builder/data/typetrees-2022.3.22f1.json` to start from the committed file: classes can
+then be added (`--classes <new ones>`) without the SDK DLLs.
 
 ## Checked against a Unity-built reference (2026-12-13)
 
