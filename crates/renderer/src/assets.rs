@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use builder::shader_library::ShaderLibrary;
 use import::avatar::MaterialAsset;
+use import::hdr;
 use import::pack_source::ShaderDirs;
 use import::project::Project;
 use import::texture::{self, Image, ImportSettings};
@@ -102,18 +103,20 @@ pub struct TextureData {
     /// Mip chain per layer (one layer, or six cubemap faces +X, −X, +Y, −Y, +Z, −Z); one
     /// level when mipmaps are off. Empty when [`TextureData::encoded`] holds the texels.
     pub layers: Vec<Vec<Image>>,
-    /// Texel data in a GPU format, uploaded as is (2D only).
+    /// Texel data in a GPU format, uploaded as is.
     pub encoded: Option<Encoded>,
 }
 
-/// A 2D texture's mips in a GPU format, rows bottom to top.
+/// A texture's mips in a GPU format, rows bottom to top (top to bottom in cubemap faces).
 #[derive(Debug, Clone)]
 pub struct Encoded {
     /// Format.
     pub format: wgpu::TextureFormat,
     /// Mip 0 size.
     pub size: (u32, u32),
-    /// Mip levels, largest first, tightly packed.
+    /// 6 for a cubemap.
+    pub layers: usize,
+    /// Mip levels, largest first, tightly packed; every level of a layer, then the next's.
     pub levels: Vec<Vec<u8>>,
 }
 
@@ -178,6 +181,7 @@ pub fn load_unity_texture(
         encoded: Some(Encoded {
             format,
             size: (w, h),
+            layers: 1,
             levels,
         }),
     }))
@@ -186,7 +190,14 @@ pub fn load_unity_texture(
 impl TextureData {
     /// Whether this is a cubemap.
     pub fn is_cube(&self) -> bool {
-        self.layers.len() == 6 && self.settings.cubemap
+        self.layer_count() == 6 && self.settings.cubemap
+    }
+
+    /// 6 for a cubemap, else 1.
+    pub fn layer_count(&self) -> usize {
+        self.encoded
+            .as_ref()
+            .map_or(self.layers.len(), |e| e.layers)
     }
 }
 
@@ -202,11 +213,38 @@ pub fn load_texture(project: &Project, guid: &str) -> Result<TextureData, String
     let meta = a.meta.as_deref().ok_or("texture has no .meta")?;
     let settings = ImportSettings::from_meta(meta)?;
     let data = a.data.as_deref().ok_or("texture asset has no data")?;
+    if hdr::is_hdr(data) {
+        return load_hdr(data, &settings, None).map_err(|e| format!("{}: {e}", a.path));
+    }
     let layers = texture::import_layers(data, &settings).map_err(|e| format!("{}: {e}", a.path))?;
     Ok(TextureData {
         settings,
         layers,
         encoded: None,
+    })
+}
+
+/// What the avatar bundle gets of a texture with colors beyond 0-1.
+fn load_hdr(
+    data: &[u8],
+    settings: &ImportSettings,
+    cache: Option<&Path>,
+) -> Result<TextureData, String> {
+    let t = texture::import_2d_pc_cached(data, settings, cache)?;
+    let format = match t.format {
+        texture::format::BC6H => wgpu::TextureFormat::Bc6hRgbUfloat,
+        _ => wgpu::TextureFormat::Rgba16Float,
+    };
+    let encoded = Encoded {
+        format,
+        size: (t.width, t.height),
+        layers: if settings.cubemap { 6 } else { 1 },
+        levels: t.levels,
+    };
+    Ok(TextureData {
+        settings: t.settings,
+        layers: Vec::new(),
+        encoded: Some(encoded),
     })
 }
 
@@ -226,6 +264,12 @@ pub fn load_texture_compressed(
         .assets
         .get(guid)
         .ok_or_else(|| format!("texture {guid} is not in the package"))?;
+    if let (Some(meta), Some(data)) = (a.meta.as_deref(), a.data.as_deref())
+        && hdr::is_hdr(data)
+    {
+        let settings = ImportSettings::from_meta(meta)?;
+        return load_hdr(data, &settings, cache).map_err(|e| format!("{}: {e}", a.path));
+    }
     let path = match (cache, a.meta.as_deref(), a.data.as_deref()) {
         (Some(dir), Some(meta), Some(data)) => {
             let mut h = Md4::new();
@@ -268,6 +312,7 @@ pub fn load_texture_compressed(
     let encoded = Encoded {
         format,
         size: (base.width, base.height),
+        layers: 1,
         levels: mips
             .iter()
             .map(|m| import::bc::compress(&m.rgba, m.width, m.height, alpha))
@@ -329,6 +374,7 @@ fn decode_cached(mut b: &[u8]) -> Option<Encoded> {
     b.is_empty().then_some(Encoded {
         format,
         size,
+        layers: 1,
         levels,
     })
 }

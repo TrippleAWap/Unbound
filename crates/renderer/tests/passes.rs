@@ -64,6 +64,18 @@ SubShader {
 
 const RED_GUID: &str = "00000000000000000000000000000001";
 const SWAP_GUID: &str = "00000000000000000000000000000002";
+const BRIGHT_GUID: &str = "00000000000000000000000000000003";
+
+/// A cubemap as a strip of six 4x4 faces, all (0, 3, 0).
+fn bright_cube() -> PackageAsset {
+    let mut file = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 24\n".to_vec();
+    file.extend([0, 192, 0, 130].repeat(4 * 24));
+    PackageAsset {
+        path: "Assets/Bright.hdr".into(),
+        data: Some(file.into()),
+        meta: Some(b"TextureImporter:\n  textureShape: 2\n".to_vec().into()),
+    }
+}
 
 fn builtin() -> Option<PathBuf> {
     let p = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -146,7 +158,14 @@ fn draw(name: &str, top: &str, all: Option<&str>, backend: BackendKind) -> Optio
         SWAP_GUID.to_string(),
         shader_asset("All", all.unwrap_or(RED), SWAP_GUID),
     );
+    assets.insert(BRIGHT_GUID.to_string(), bright_cube());
     let project = Project::from_assets(assets);
+    let mut first = material("Red", RED_GUID);
+    if top.contains("_Bright") {
+        first
+            .textures
+            .insert("_Bright".into(), BRIGHT_GUID.to_string());
+    }
     let av = Avatar {
         nodes: vec![Node {
             name: "root".into(),
@@ -176,7 +195,7 @@ fn draw(name: &str, top: &str, all: Option<&str>, backend: BackendKind) -> Optio
         }],
         meshes: BTreeMap::from([("mesh".to_string(), quads().into())]),
         materials: BTreeMap::from([
-            ("red".to_string(), material("Red", RED_GUID)),
+            ("red".to_string(), first),
             ("swap".to_string(), material("Swap", SWAP_GUID)),
         ]),
         animator_avatar: None,
@@ -243,6 +262,41 @@ SubShader { UsePass "Test/Red/BODY" }
         return;
     };
     assert_eq!(at(&px, 32, 8), [255, 0, 0]);
+}
+
+#[test]
+fn a_pass_without_code_draws() {
+    let green = r#"Shader "Test/Green" {
+SubShader { Pass { Lighting Off Color (0, 1, 0) Fog { Mode Off } } }
+}"#;
+    let Some(px) = draw("fixed_function", green, None, BackendKind::from_env()) else {
+        return;
+    };
+    assert_eq!(at(&px, 32, 8), [0, 255, 0]);
+}
+
+#[test]
+fn hdr_cubemaps_keep_their_brightness() {
+    let shader = r#"Shader "Test/Bright" {
+Properties { _Bright ("Cube", Cube) = "" {} }
+SubShader { Pass {
+    CGPROGRAM
+    #pragma vertex vert
+    #pragma fragment frag
+    #include "UnityCG.cginc"
+    samplerCUBE _Bright;
+    float4 vert(float4 v : POSITION) : SV_POSITION { return UnityObjectToClipPos(v); }
+    fixed4 frag() : SV_Target {
+        float4 c = texCUBE(_Bright, float3(0, 0, 1));
+        return abs(c.g - 3) < 0.1 && c.r < 0.1 ? fixed4(0, 1, 0, 1) : fixed4(1, 0, 0, 1);
+    }
+    ENDCG
+} }
+}"#;
+    let Some(px) = draw("hdr_cube", shader, None, BackendKind::from_env()) else {
+        return;
+    };
+    assert_eq!(at(&px, 32, 8), [0, 255, 0]);
 }
 
 /// Moves the quad from the top half to the bottom half, green, a tessellated or geometry

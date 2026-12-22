@@ -174,7 +174,9 @@ pub fn decode_png(bytes: &[u8]) -> Result<Image, String> {
 }
 
 /// Texture file extensions [`decode`] reads.
-pub const EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "tga", "bmp", "tif", "tiff", "psd"];
+pub const EXTENSIONS: [&str; 10] = [
+    "png", "jpg", "jpeg", "tga", "bmp", "tif", "tiff", "psd", "exr", "hdr",
+];
 
 /// Whether `path` is a texture file [`decode`] reads.
 pub fn is_texture(path: &str) -> bool {
@@ -185,6 +187,9 @@ pub fn is_texture(path: &str) -> bool {
 /// Decodes a texture file to RGBA8, by its content (TGA, which has no signature, is what is
 /// left).
 pub fn decode(bytes: &[u8]) -> Result<Image, String> {
+    if crate::hdr::is_hdr(bytes) {
+        return crate::hdr::decode_clamped(bytes);
+    }
     use image::ImageFormat as F;
     let format = match bytes {
         [0x89, b'P', b'N', b'G', ..] => return decode_png(bytes),
@@ -320,55 +325,76 @@ pub fn dilate_transparent(img: &mut Image) {
 /// [uncertain] Crosses and panoramas are resampled from the usual conventions (the panorama as
 /// `Skybox/Panoramic` reads one), not checked against Unity's importer.
 pub fn cube_faces(img: &Image) -> Result<Vec<Image>, String> {
+    let blend = |[a, b, c, d]: [[u8; 4]; 4], fx: f32, fy: f32| {
+        [0, 1, 2, 3].map(|i| {
+            let [a, b, c, d] = [a, b, c, d].map(|t| f32::from(t[i]));
+            let top = a + (b - a) * fx;
+            let bottom = c + (d - c) * fx;
+            (top + (bottom - top) * fy + 0.5) as u8
+        })
+    };
     let (w, h) = (img.width as usize, img.height as usize);
-    // Top-left of each face in faces; a vertical cross has −Z upside down.
+    let (size, faces) = cube_face_pixels(w, h, img.rgba.as_chunks::<4>().0, blend)?;
+    let face = |pixels: Vec<[u8; 4]>| Image {
+        width: size as u32,
+        height: size as u32,
+        rgba: pixels.into_flattened(),
+    };
+    Ok(faces.into_iter().map(face).collect())
+}
+
+/// [`cube_faces`] for any kind of pixel: the size of a face and each one's pixels. `blend`
+/// mixes the pixels around a point (top left, top right, bottom left, bottom right) by its
+/// distance from the first.
+pub fn cube_face_pixels<P: Copy>(
+    w: usize,
+    h: usize,
+    pixels: &[P],
+    blend: impl Fn([P; 4], f32, f32) -> P,
+) -> Result<(usize, Vec<Vec<P>>), String> {
+    // Top-left of each face in faces; a vertical cross has the last one upside down.
     let (size, at, turned): (usize, [(usize, usize); 6], bool) = if h == 6 * w {
         (w, [(0, 0), (0, 1), (0, 2), (0, 3), (0, 4), (0, 5)], false)
     } else if w == 6 * h {
         (h, [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0)], false)
-    } else if w * 3 == h * 4 && w % 4 == 0 {
+    } else if w * 3 == h * 4 && w.is_multiple_of(4) {
         let at = [(2, 1), (0, 1), (1, 0), (1, 2), (1, 1), (3, 1)];
         (w / 4, at, false)
-    } else if w * 4 == h * 3 && w % 3 == 0 {
+    } else if w * 4 == h * 3 && w.is_multiple_of(3) {
         let at = [(2, 1), (0, 1), (1, 0), (1, 2), (1, 1), (1, 3)];
         (w / 3, at, true)
     } else if w == 2 * h && w >= 4 {
-        return Ok(panorama_faces(img));
+        return Ok(panorama_faces(w, h, pixels, blend));
     } else {
         return Err(format!(
             "cubemap layout {w}x{h} is not a strip, a cross or a panorama"
         ));
     };
-    Ok(at
-        .iter()
-        .enumerate()
-        .map(|(f, &(fx, fy))| {
-            let mut rgba = Vec::with_capacity(size * size * 4);
-            for y in 0..size {
-                let i = ((fy * size + y) * w + fx * size) * 4;
-                rgba.extend_from_slice(&img.rgba[i..i + size * 4]);
-            }
-            if turned && f == 5 {
-                rgba = rgba.rchunks_exact(4).flatten().copied().collect();
-            }
-            Image {
-                width: size as u32,
-                height: size as u32,
-                rgba,
-            }
-        })
-        .collect())
+    let face = |(f, &(fx, fy)): (usize, &(usize, usize))| {
+        let mut out = Vec::with_capacity(size * size);
+        for y in 0..size {
+            let i = (fy * size + y) * w + fx * size;
+            out.extend_from_slice(&pixels[i..i + size]);
+        }
+        if turned && f == 5 {
+            out.reverse();
+        }
+        out
+    };
+    Ok((size, at.iter().enumerate().map(face).collect()))
 }
 
 /// Cubemap faces of a latitude/longitude panorama, a quarter of its width each.
-fn panorama_faces(img: &Image) -> Vec<Image> {
+fn panorama_faces<P: Copy>(
+    w: usize,
+    h: usize,
+    pixels: &[P],
+    blend: impl Fn([P; 4], f32, f32) -> P,
+) -> (usize, Vec<Vec<P>>) {
     use std::f32::consts::PI;
-    let (w, h) = (img.width as i32, img.height as i32);
-    let size = (img.width / 4).next_power_of_two();
-    let texel = |x: i32, y: i32| {
-        let i = ((y.clamp(0, h - 1) * w + x.rem_euclid(w)) * 4) as usize;
-        [0, 1, 2, 3].map(|c| f32::from(img.rgba[i + c]))
-    };
+    let size = (w / 4).next_power_of_two();
+    let (w, h) = (w as i32, h as i32);
+    let texel = |x: i32, y: i32| pixels[(y.clamp(0, h - 1) * w + x.rem_euclid(w)) as usize];
     let at = |d: [f32; 3]| {
         let len = d.iter().map(|x| x * x).sum::<f32>().sqrt();
         let u = 0.5 - d[2].atan2(d[0]) / (2.0 * PI);
@@ -376,40 +402,34 @@ fn panorama_faces(img: &Image) -> Vec<Image> {
         let (x, y) = (u * w as f32 - 0.5, v * h as f32 - 0.5);
         let (fx, fy) = (x - x.floor(), y - y.floor());
         let (x, y) = (x.floor() as i32, y.floor() as i32);
-        let (a, b) = (texel(x, y), texel(x + 1, y));
-        let (c, d) = (texel(x, y + 1), texel(x + 1, y + 1));
-        [0, 1, 2, 3].map(|i| {
-            let top = a[i] + (b[i] - a[i]) * fx;
-            let bottom = c[i] + (d[i] - c[i]) * fx;
-            (top + (bottom - top) * fy + 0.5) as u8
-        })
+        let around = [
+            texel(x, y),
+            texel(x + 1, y),
+            texel(x, y + 1),
+            texel(x + 1, y + 1),
+        ];
+        blend(around, fx, fy)
     };
-    (0..6)
-        .map(|f| {
-            let mut rgba = Vec::with_capacity((size * size * 4) as usize);
-            for y in 0..size {
-                for x in 0..size {
-                    let u = (x as f32 + 0.5) / size as f32 * 2.0 - 1.0;
-                    let v = (y as f32 + 0.5) / size as f32 * 2.0 - 1.0;
-                    rgba.extend_from_slice(&at(match f {
-                        0 => [1.0, -v, -u],
-                        1 => [-1.0, -v, u],
-                        2 => [u, 1.0, v],
-                        3 => [u, -1.0, -v],
-                        4 => [u, -v, 1.0],
-                        _ => [-u, -v, -1.0],
-                    }));
-                }
+    let face = |f: usize| {
+        let mut out = Vec::with_capacity(size * size);
+        for y in 0..size {
+            for x in 0..size {
+                let u = (x as f32 + 0.5) / size as f32 * 2.0 - 1.0;
+                let v = (y as f32 + 0.5) / size as f32 * 2.0 - 1.0;
+                out.push(at(match f {
+                    0 => [1.0, -v, -u],
+                    1 => [-1.0, -v, u],
+                    2 => [u, 1.0, v],
+                    3 => [u, -1.0, -v],
+                    4 => [u, -v, 1.0],
+                    _ => [-u, -v, -1.0],
+                }));
             }
-            Image {
-                width: size,
-                height: size,
-                rgba,
-            }
-        })
-        .collect()
+        }
+        out
+    };
+    (size, (0..6).map(face).collect())
 }
-
 /// The next smaller mip level (2×2 box filter; sRGB images should be filtered in linear, see
 /// [`mip_chain`]).
 pub fn half(img: &Image) -> Image {
@@ -520,6 +540,10 @@ pub fn mip_chain(base: Image, srgb: bool) -> Vec<Image> {
 pub mod format {
     /// 24-bit RGB.
     pub const RGB24: i32 = 3;
+    /// Half-float RGBA.
+    pub const RGBA_HALF: i32 = 17;
+    /// Half-float RGB in blocks.
+    pub const BC6H: i32 = 24;
     /// 32-bit RGBA.
     pub const RGBA32: i32 = 4;
     /// BC1.
@@ -583,11 +607,19 @@ pub fn import_layers(file: &[u8], settings: &ImportSettings) -> Result<Vec<Vec<I
 /// quality; RGBA32/RGB24 uncompressed and when a side isn't a multiple of 4.
 ///
 /// [uncertain] Whether "uses alpha" is any texel below 255 (what this does) or the source
-/// having an alpha channel; and explicit `textureFormat` overrides are not honored yet.
+/// having an alpha channel. An explicit format counts when it is one we write.
 pub fn pc_format(settings: &ImportSettings, base: &Image) -> i32 {
+    const BLOCKS: [i32; 3] = [format::DXT1, format::DXT5, format::BC7];
+    let has_blocks = base.width.is_multiple_of(4) && base.height.is_multiple_of(4);
+    let is_written = match settings.format {
+        format::RGB24 | format::RGBA32 => true,
+        f => has_blocks && BLOCKS.contains(&f),
+    };
+    if is_written {
+        return settings.format;
+    }
     let alpha = settings.normal_map || base.rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 255);
-    if settings.compression == 0 || !base.width.is_multiple_of(4) || !base.height.is_multiple_of(4)
-    {
+    if settings.compression == 0 || !has_blocks {
         return if alpha { format::RGBA32 } else { format::RGB24 };
     }
     match (settings.compression, alpha) {
@@ -598,7 +630,11 @@ pub fn pc_format(settings: &ImportSettings, base: &Image) -> i32 {
 }
 
 /// Imports a texture file for PC: [`import_layers`], [`pc_format`], then encodes each level.
+/// Files with colors beyond 0-1 go through [`crate::hdr`] instead.
 pub fn import_2d_pc(file: &[u8], settings: &ImportSettings) -> Result<Imported2D, String> {
+    if crate::hdr::is_hdr(file) {
+        return crate::hdr::import_pc(file, settings);
+    }
     let layers = import_layers(file, settings)?;
     let base = &layers.first().ok_or("no image layers")?[0];
     // One format for all faces: the one of a face using alpha, if any does.
@@ -634,7 +670,7 @@ pub fn import_2d_pc(file: &[u8], settings: &ImportSettings) -> Result<Imported2D
 
 /// Bump when [`import_2d_pc`]'s output changes (decoder, import steps, BC encoders) or the
 /// record format does.
-const PC_CACHE_VERSION: &[u8] = b"pc-texture-cache-1";
+const PC_CACHE_VERSION: &[u8] = b"pc-texture-cache-2";
 
 /// [`import_2d_pc`] through an on-disk cache in `cache_dir` (`None`: no cache), keyed by the
 /// file's bytes and every import setting: BC7 encoding a large texture takes seconds.
@@ -703,8 +739,12 @@ fn decode_pc_record(b: &[u8], settings: &ImportSettings) -> Option<Imported2D> {
         levels.push(b.get(..len)?.to_vec());
         b = &b[len..];
     }
+    let is_linear = matches!(format, self::format::BC6H | self::format::RGBA_HALF);
     b.is_empty().then(|| Imported2D {
-        settings: settings.clone(),
+        settings: ImportSettings {
+            srgb: settings.srgb && !is_linear,
+            ..settings.clone()
+        },
         format,
         width,
         height,

@@ -2192,6 +2192,8 @@ fn upload_texture(d: &ID3D11Device, t: &TextureData) -> Result<Texture, String> 
                 wgpu::TextureFormat::Bc1RgbaUnormSrgb => (DXGI_FORMAT_BC1_UNORM_SRGB, 8),
                 wgpu::TextureFormat::Bc3RgbaUnorm => (DXGI_FORMAT_BC3_UNORM, 16),
                 wgpu::TextureFormat::Bc3RgbaUnormSrgb => (DXGI_FORMAT_BC3_UNORM_SRGB, 16),
+                wgpu::TextureFormat::Bc6hRgbUfloat => (DXGI_FORMAT_BC6H_UF16, 16),
+                wgpu::TextureFormat::Rgba16Float => (DXGI_FORMAT_R16G16B16A16_FLOAT, 0),
                 f => return Err(format!("texture format {f:?} not supported on D3D11")),
             };
             (
@@ -2219,11 +2221,12 @@ fn upload_texture(d: &ID3D11Device, t: &TextureData) -> Result<Texture, String> 
                     .collect(),
             )
         };
-    let layers = t.layers.len().max(1) as u32;
-    let mips = if t.encoded.is_some() {
-        levels.len() as u32
+    let layers = t.layer_count() as u32;
+    let mips = levels.len() as u32 / layers;
+    let texel_size = if format == DXGI_FORMAT_R16G16B16A16_FLOAT {
+        8
     } else {
-        t.layers[0].len() as u32
+        4
     };
     let subs: Vec<D3D11_SUBRESOURCE_DATA> = levels
         .iter()
@@ -2234,7 +2237,7 @@ fn upload_texture(d: &ID3D11Device, t: &TextureData) -> Result<Texture, String> 
             let pitch = if block > 0 {
                 w.div_ceil(4) * block
             } else {
-                w * 4
+                w * texel_size
             };
             D3D11_SUBRESOURCE_DATA {
                 pSysMem: data.as_ptr().cast(),

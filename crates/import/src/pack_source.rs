@@ -450,7 +450,6 @@ fn stem(path: &str) -> &str {
 fn binary_kind(path: &str) -> &'static str {
     let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
-        "exr" | "hdr" => "HDR textures are not packed yet",
         "fbx" | "obj" | "blend" | "dae" => "model files are not packed yet",
         "shader" => "shaders are built only with PackageSource::with_shaders",
         "cginc" => "include files are not assets",

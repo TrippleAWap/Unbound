@@ -16,6 +16,7 @@ pub mod controller;
 pub mod controller_build;
 mod controller_size;
 pub mod flatten;
+pub mod hdr;
 pub mod humanoid;
 pub mod math;
 pub mod menu;

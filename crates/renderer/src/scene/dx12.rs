@@ -1515,7 +1515,12 @@ impl Blit {
 fn upload_texture(gpu: &Gpu, t: &TextureData) -> GpuTexture {
     use wgpu::util::DeviceExt;
     let (size, format, mips, data) = if let Some(e) = &t.encoded {
-        (e.size, e.format, e.levels.len(), e.levels.concat())
+        (
+            e.size,
+            e.format,
+            e.levels.len() / e.layers,
+            e.levels.concat(),
+        )
     } else {
         let base = &t.layers[0][0];
         let format = if t.settings.srgb {
@@ -1540,7 +1545,7 @@ fn upload_texture(gpu: &Gpu, t: &TextureData) -> GpuTexture {
             size: wgpu::Extent3d {
                 width: size.0,
                 height: size.1,
-                depth_or_array_layers: t.layers.len().max(1) as u32,
+                depth_or_array_layers: t.layer_count() as u32,
             },
             mip_level_count: mips as u32,
             sample_count: 1,
