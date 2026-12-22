@@ -1,0 +1,19 @@
+{
+  "title": "Unbound editor: docking layouts",
+  "subtitle": "Eight ways to put any panels you want in one view and drag them around. D0 is today's editor, with fixed pages. The avatar is a placeholder drawing and the data is made up.",
+  "columns": 3,
+  "viewport": { "width": 1440, "height": 900 },
+  "sheetWidth": 2400,
+  "theme": "dark",
+  "items": [
+    { "label": "D0 Today", "file": "app.html", "caption": "Fixed pages on the left rail. Parameters, the action menu and PhysBones each live on a page of their own." },
+    { "label": "D1 Docked tabs", "file": "app.html?v=tabs", "caption": "Every panel is a tab. Drag one and a compass shows where it can go: a side of any panel, or in with its tabs. Works like Unity and Visual Studio." },
+    { "label": "D2 Panel rail", "file": "app.html?v=drawer", "caption": "The page rail becomes a shelf of panels: drag an icon into the view to add it. A dot marks the ones already open." },
+    { "label": "D3 Split areas", "file": "app.html?v=areas", "caption": "Like Blender: the view is cut into areas, and a menu in each header changes what the area shows. Nothing is dragged except the borders." },
+    { "label": "D4 Floating over 3D", "file": "app.html?v=float", "caption": "The avatar fills the window and panels float on top, snapping to each other. The biggest 3D view, but panels cover it." },
+    { "label": "D5 Workspaces", "file": "app.html?v=spaces", "caption": "Docked tabs plus named layouts along the top. Each one remembers its panels; + makes your own." },
+    { "label": "D6 Side stacks", "file": "app.html?v=stacks", "caption": "The 3D view stays in the middle. Panels stack in two side columns, where you reorder and fold them. Simple, but nothing docks below or beside the view." },
+    { "label": "D7 Pinned components", "file": "app.html?v=pins", "caption": "Right-click an object and pin just one part of it, such as a material, PhysBone or blend shapes, as its own panel. It stays when you select something else." },
+    { "label": "D8 Free board", "file": "app.html?v=board", "caption": "Panels lie anywhere on a canvas you pan and zoom, with lines showing what drives what. The most freedom, and the most tidying up." }
+  ]
+}

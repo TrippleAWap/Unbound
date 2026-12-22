@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Unbound docking</title><link rel="stylesheet" href="base.css"></head>
+<body>
+<svg width="0" height="0" style="position:absolute"><symbol id="av" viewBox="0 0 200 400">
+<path d="M70 52 L78 20 L92 44 Z M130 52 L122 20 L108 44 Z" fill="#c9b7f0"/><ellipse cx="100" cy="70" rx="34" ry="38" fill="#e9cbb8"/>
+<path d="M66 66 Q100 20 134 66 L134 84 Q120 60 100 58 Q80 60 66 84 Z" fill="#c9b7f0"/><circle cx="88" cy="76" r="4" fill="#3b3f4a"/><circle cx="112" cy="76" r="4" fill="#3b3f4a"/>
+<path d="M84 104 L116 104 L132 128 L128 200 L72 200 L68 128 Z" fill="#4c8dff" stroke="#ffb84d" stroke-width="2.5"/>
+<path d="M68 128 L48 200 L56 204 L78 140 Z M132 128 L152 200 L144 204 L122 140 Z" fill="#e9cbb8"/><path d="M72 200 L128 200 L136 260 L64 260 Z" fill="#2b2f38"/>
+<path d="M80 260 L94 260 L92 370 L82 370 Z M106 260 L120 260 L118 370 L108 370 Z" fill="#e9cbb8"/><path d="M78 366 L96 366 L96 380 L74 380 Z M104 366 L122 366 L126 380 L104 380 Z" fill="#2b2f38"/>
+</symbol></svg>
+<script>
+const V = new URLSearchParams(location.search).get('v') || 'base';
+const ic = (d, s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="${d}"/></svg>`;
+const I = {
+  home: 'M4 11l8-7 8 7v9H4z', view: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9', hier: 'M5 5h6M9 12h10M9 19h10M5 5v14h4M5 12h4',
+  insp: 'M4 6h16M4 12h16M4 18h16M9 4v4M15 10v4M8 16v4', params: 'M4 5h16v14H4zM4 10h16M10 10v9', menu: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M12 4v16M4 12h16',
+  phys: 'M5 5l5 6M10 11l4 3M14 14l5 5', anim: 'M4 5h6v5H4zM14 14h6v5h-6zM10 8h7v6', console: 'M4 5h16v14H4zM7 9l3 3-3 3M12 15h5', perf: 'M4 19V9M10 19V5M16 19v-7M21 19H3', mat: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16', plus: 'M12 5v14M5 12h14',
+};
+const N = { view: '3D view', hier: 'Hierarchy', insp: 'Inspector', params: 'Parameters', menu: 'Action menu', phys: 'PhysBones', anim: 'Animator', console: 'Console', perf: 'Performance', mat: 'Material · sweater', tail: 'PhysBone · Tail', shapes: 'Blend shapes · Face', face: '3D view · Face' };
+const icon = k => ic(I[k] || { tail: I.phys, shapes: I.insp, face: I.view }[k]);
+const sw = on => `<span class="sw ${on ? 'on' : ''}"></span>`;
+const sl = p => `<div class="sl"><b style="width:${p}%"></b></div>`;
+const kv = (k, v) => `<div class="kv"><span>${k}</span>${v}</div>`;
+const box = t => `<div class="box">${t}</div>`;
+const tri = (...a) => `<div class="tri">${a.map(box).join('')}</div>`;
+
+function radial(s) {
+  const n = ['Back', 'Outfit', 'Hair', 'Sweater', 'Ears', 'Lights', 'Emotes'], c = 100;
+  let o = `<svg width="${s}" height="${s}" viewBox="0 0 200 200"><circle cx="100" cy="100" r="96" fill="#0f1013"/>`;
+  n.forEach((t, i) => {
+    const a = i / n.length * 6.2832, w = Math.PI / n.length, p = (r, x) => `${c + r * Math.sin(x)} ${c - r * Math.cos(x)}`;
+    if (i == 3) o += `<path d="M${p(34, a - w)} L${p(96, a - w)} A96 96 0 0 1 ${p(96, a + w)} L${p(34, a + w)} Z" fill="#159468"/>`;
+    o += `<path d="M${p(34, a - w)} L${p(96, a - w)}" stroke="#000"/>`;
+    const [x, y] = p(68, a).split(' ').map(Number);
+    o += `<circle cx="${x}" cy="${y - 7}" r="7" fill="none" stroke="#ddd" stroke-width="1.5"/><text x="${x}" y="${y + 11}" fill="#fff" font-size="8.5" text-anchor="middle" font-weight="600">${t}</text>`;
+  });
+  return o + `<circle cx="100" cy="100" r="33" fill="#17161a" stroke="#000"/><circle cx="100" cy="100" r="18" fill="none" stroke="#1d805e" stroke-width="3"/><circle cx="100" cy="100" r="9" fill="none" stroke="#1d805e" stroke-width="3"/></svg>`;
+}
+const view = close => `<div class="view"><div class="floor"></div><svg class="fig" viewBox="${close ? '45 10 110 110' : '0 0 200 400'}" ${close ? 'style="height:96%"' : ''}><use href="#av" width="200" height="400"/></svg><div class="chips"><span>Play</span><span class="on">Move</span><span>Rotate</span><span>Scale</span></div></div>`;
+const tree = [[0, 'Avatar', ''], [1, 'Armature', ''], [2, 'Hips', ''], [3, 'Tail', ''], [1, 'Face', '18.2k'], [1, 'Hair', '24.0k'], [1, 'Sweater', '11.6k', 'on'], [1, 'Skirt', '2.8k'], [1, 'Boots', '10.8k', 'off'], [1, 'Fur boots', '50.6k'], [1, 'Ears', '3.1k'], [1, 'Cat beanie', '6.2k', 'off'], [1, 'Choker', '1.1k'], [1, 'Belts', '12.8k'], [1, 'Knit socks', '11.3k'], [1, 'Leg warmers', '43.3k', 'off'], [1, 'Bracelet', '1.6k'], [1, 'Rings', '160'], [1, 'Glasses', '2.2k', 'off'], [1, 'Lights', '']];
+const P = {
+  view: () => view(), face: () => view(1),
+  hier: () => `<div class="search">Filter…</div><div class="tree">${tree.map(([d, t, c, k]) => `<div class="${k || ''}" style="padding-left:${8 + d * 14}px">${t}<em>${c}</em></div>`).join('')}</div>`,
+  insp: () => `<div class="pad"><div style="display:flex;gap:8px;align-items:center">${sw(1)}<b style="font-size:14px">Sweater</b></div><div class="sec">Transform</div>${kv('Position', tri('0.000', '0.000', '0.000'))}${kv('Rotation', tri('-90.0', '0.0', '0.0'))}${kv('Scale', tri('1.000', '1.000', '1.000'))}<div class="sec">Skinned mesh<small>11,562 tris</small></div>${kv('Enabled', sw(1))}${kv('Material 0', box('sweater'))}<div class="sec">Blend shapes<small>3 · 1 set</small></div>${kv('Sleeves long', sl(62))}${kv('Loose', sl(0))}${kv('Tucked', sl(0))}<div class="sec">Material 0 · sweater</div>${P.mat(true)}</div>`,
+  mat: bare => (r => bare === true ? r : `<div class="pad">${r}</div>`)(`${kv('Color', box('<i class="sw16" style="background:#4c8dff"></i>4C8DFF'))}${kv('Texture', box('sweater_base.png'))}${kv('Normal', box('sweater_normal.png'))}${kv('Emission', box('<i class="sw16" style="background:#ffb84d"></i>FFB84D × 1.6'))}${kv('Rim light', sl(35))}${kv('Smoothness', sl(20))}`),
+  tail: () => `<div class="pad">${kv('Root', box('Tail'))}${kv('Pull', sl(40))}${kv('Spring', sl(22))}${kv('Stiffness', sl(12))}${kv('Gravity', sl(55))}${kv('Radius', box('0.050'))}${kv('Grabbable', sw(1))}</div>`,
+  shapes: () => `<div class="pad">${[['Smile', 70], ['Blink', 0], ['Fangs', 100], ['Ears down', 0], ['Pupil small', 30], ['Blush', 55]].map(([k, v]) => kv(k, sl(v))).join('')}</div>`,
+  params: () => `<table><tr><th>Name</th><th>Type</th><th>Now</th><th>Saved</th><th>Synced</th></tr>${[['Outfit', 'Int', '<span class="box" style="width:42px">2</span>', 1, 1], ['Sweater', 'Bool', sw(1), 1, 1], ['Ears', 'Bool', sw(1), 1, 1], ['Hair', 'Int', '<span class="box" style="width:42px">0</span>', 1, 1], ['HairColor', 'Float', '<span class="box" style="width:42px">0.35</span>', 1, 0], ['Lights', 'Bool', sw(0), 0, 1], ['Glasses', 'Bool', sw(0), 1, 1], ['TailWag', 'Bool', sw(1), 0, 0], ['Boots', 'Bool', sw(0), 1, 1], ['Beanie', 'Bool', sw(0), 1, 0]].map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td>${sw(r[3])}</td><td>${sw(r[4])}</td></tr>`).join('')}</table>`,
+  menu: (w, h) => `<div class="center">${radial(Math.min(w, h - 34) - 22)}</div>`,
+  phys: () => `<div class="search">Filter…</div><div class="tree">${['Tail', 'Hair_front', 'Hair_back_L', 'Hair_back_R', 'Ear_L', 'Ear_R', 'Skirt root', 'Chest collider', 'Hand_L contact', 'Hand_R contact', 'Head pat contact'].map((t, i) => `<div class="${i ? '' : 'on'}">${icon('phys')}${t}<em>${i < 7 ? 'PhysBone' : i == 7 ? 'Collider' : 'Contact'}</em></div>`).join('')}</div>`,
+  anim: () => `<div class="body" style="position:absolute;inset:0;background:var(--bg1)"><svg width="100%" height="100%" style="position:absolute" stroke="#5a6270" fill="none" stroke-width="1.5"><path d="M138 47h60M138 47q30 0 30 40t30 40M316 47q40 40 0 80"/></svg><div class="node" style="left:20px;top:32px">Entry</div><div class="node on" style="left:198px;top:32px">Sweater on</div><div class="node" style="left:198px;top:112px">Sweater off</div></div>`,
+  console: () => `<div class="log"><i>▲</i>Rings: shader not in the package<br><i>▲</i>Lights pass 1: geometry stage not supported, skipped<br>Textures and shaders ready for upload: 42 in 5 s<br>Saved the edits to Mellow.unbound.json<br>Added toggle “Sweater” to Main menu</div>`,
+  perf: () => `<table><tr><th>Stat</th><th>Value</th><th>Rank</th></tr>${[['Triangles', '64,120', 'Good'], ['Material slots', '14', 'Medium'], ['Skinned meshes', '9', 'Poor'], ['Bones', '212', 'Medium'], ['PhysBones', '7', 'Good'], ['Texture memory', '68 MB', 'Good']].map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</table>`,
+};
+
+/* Groups: {tabs:[...], on, x, y, w, h, style}. Splits: {row|col:[[weight, child]...]} */
+const out = [];
+const style = { gap: 0, head: 'tabs' };
+function group(g, x, y, w, h, float) {
+  const t = g.t || [g], on = g.on || t[0];
+  let head = '';
+  if (style.head == 'tabs') head = `<div class="tabs">${t.map(k => `<span class="${k == on ? 'on' : ''}">${icon(k)}${N[k]}${k == on ? '<em>×</em>' : ''}</span>`).join('')}<span class="add">+</span><span class="more">⋯</span></div>`;
+  if (style.head == 'type') head = `<div class="tabs"><span style="color:var(--fg)">${icon(on)}${N[on]} ▾</span><span class="more">⋯</span></div>`;
+  if (style.head == 'plain') head = `<div class="tabs"><span style="border:0;font-weight:600;letter-spacing:.04em;font-size:11px">${N[on].toUpperCase()}</span></div>`;
+  out.push(`<div class="group ${float ? 'float' : ''}" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px">${head}<div class="body">${P[on](w, h - 30)}</div></div>`);
+}
+function lay(n, x, y, w, h) {
+  const kids = n.row || n.col;
+  if (!kids) return group(n, x, y, w, h);
+  const g = style.gap, len = (n.row ? w : h) - g * (kids.length - 1), fixed = kids.reduce((s, k) => s + (k[0] > 1 ? k[0] : 0), 0);
+  let at = 0;
+  for (const [k, c] of kids) {
+    const s = k > 1 ? k : k * (len - fixed);
+    n.row ? lay(c, x + at, y, s, h) : lay(c, x, y + at, w, s);
+    at += s + g;
+  }
+}
+const railItems = ['home', 'view', 'menu', 'phys', 'anim', 'perf'];
+let rail = null, ws = '', add = '<span class="btn dash">+ Panel</span>';
+const cursor = (x, y) => out.push(`<svg class="cursor" style="left:${x}px;top:${y}px" width="20" height="24" viewBox="0 0 20 24"><path d="M2 2v17l4.5-4 3 7 3-1.300-3-7H16z" fill="#fff" stroke="#111" stroke-width="1.3"/></svg>`);
+const ghost = (k, x, y, w, h) => out.push(`<div class="ghost" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px"><div class="tabs"><span class="on">${icon(k)}${N[k]}</span></div><div class="body">${P[k](w, h - 30)}</div></div>`);
+const drop = (x, y, w, h) => out.push(`<div class="drop" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px"></div>`);
+const T = 40, B = 832;
+
+const scenes = {
+  base() { style.head = 'plain'; rail = railItems.map(k => [k, k == 'view' ? 'on' : '']); add = '';
+    lay({ row: [[240, 'hier'], [1, { col: [[1, 'view'], [170, 'console']] }], [300, 'insp']] }, 52, T, 1388, B); },
+  tabs() {
+    lay({ row: [[250, { t: ['hier', 'phys'] }], [1, { col: [[1, { t: ['view', 'anim'] }], [210, { t: ['params', 'console', 'perf'] }]] }], [310, 'insp']] }, 0, T, 1440, B);
+    drop(690, T + 32, 438, 588); out.push('<div class="compass" style="left:690px;top:370px"><i style="left:46px;top:0;--h:45%"></i><i style="left:0;top:46px;--w:45%"></i><i style="left:46px;top:46px"></i><i class="hot" style="left:92px;top:46px;--w:45%;--p:100% 0"></i><i style="left:46px;top:92px;--h:45%;--p:0 100%"></i></div>');
+    ghost('menu', 770, 330, 300, 310); cursor(782, 344); },
+  drawer() { rail = ['hier', 'view', 'insp', 'params', 'menu', 'phys', 'anim', 'mat', 'perf', 'console'].map(k => [k, k == 'phys' ? 'on' : ['hier', 'view', 'insp', 'menu'].includes(k) ? 'open' : '']); add = '';
+    lay({ row: [[240, 'hier'], [1, { col: [[1, 'view'], [300, { row: [[.5, 'menu'], [.5, 'console']] }]] }], [300, 'insp']] }, 52, T, 1388, B);
+    drop(294, 574, 846, 8); out.push('<div class="note" style="left:640px;top:544px">Drop here: full-width row</div>'); ghost('phys', 330, 420, 250, 200); cursor(346, 434);
+    out.push('<div class="menu" style="left:58px;top:252px;width:172px"><div class="on">Drag into the view</div></div>'); },
+  areas() { style.head = 'type'; style.gap = 4; add = '';
+    lay({ row: [[.55, { col: [[.62, { row: [[.5, 'view'], [.5, 'face']] }], [.38, { row: [[.5, 'params'], [.5, 'anim']] }]] }], [.2, { col: [[.5, 'hier'], [.5, 'phys']] }], [.25, 'insp']] }, 0, T, 1440, B);
+    out.push(`<div class="menu" style="left:794px;top:488px;width:200px">${['view', 'hier', 'insp', 'params', 'menu', 'phys', 'anim', 'mat', 'perf', 'console'].map(k => `<div class="${k == 'menu' ? 'on' : ''}">${icon(k)}${N[k]}</div>`).join('')}</div>`); cursor(900, 618); },
+  float() { style.head = 'tabs';
+    out.push(`<div style="position:absolute;left:0;top:${T}px;width:1440px;height:${B}px">${view()}</div>`);
+    group('hier', 16, 96, 230, 470, 1); group('insp', 1124, 56, 300, 560, 1); group('menu', 262, 500, 330, 350, 1); group('tail', 1124, 628, 300, 230, 1); group('shapes', 846, 640, 262, 218, 1);
+    out.push('<div style="position:absolute;left:1116px;top:40px;width:0;height:832px;border-left:1px dashed var(--accent)"></div>'); cursor(1010, 654); },
+  spaces() { ws = `<div class="ws"><span>Model</span><span class="on">Toggles</span><span>Physics</span><span>Animate</span><span>Upload</span><span>+</span></div>`; add = '<span class="btn">Layout: saved ▾</span><span class="btn dash">+ Panel</span>';
+    lay({ row: [[430, { t: ['params'] }], [1, { col: [[.52, 'view'], [.48, 'menu']] }], [380, { col: [[.5, { t: ['anim', 'perf'] }], [.5, { t: ['insp', 'console'] }]] }]] }, 0, T, 1440, B); },
+  stacks() { style.head = 'none'; add = '<span class="btn dash">+ Panel</span>';
+    const col = (x, w, list) => { let y = T; for (const [k, h, c] of list) { out.push(`<div class="group" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;"><div class="tabs"><span style="border:0;color:var(--fg);font-weight:600">${c ? '▸' : '▾'} ${N[k]}</span><span class="more">⠿</span></div><div class="body">${c ? '' : P[k](w, h - 30)}</div></div>`); y += h; } };
+    out.push(`<div style="position:absolute;left:290px;top:${T}px;width:820px;height:${B}px">${view()}</div>`);
+    col(0, 290, [['hier', 370], ['phys', 200], ['params', 232], ['console', 30, 1]]); col(1110, 330, [['insp', 330], ['mat', 226], ['menu', 246], ['perf', 30, 1]]);
+    drop(1110, 594, 330, 5); ghost('tail', 1040, 610, 300, 170); cursor(1300, 622); },
+  pins() { add = '<span class="btn dash">+ Panel</span>';
+    lay({ row: [[230, 'hier'], [1, { col: [[1, 'view'], [250, { row: [[.34, 'shapes'], [.33, 'tail'], [.33, 'mat']] }]] }], [330, { col: [[.44, 'menu'], [.56, 'params']] }]] }, 0, T, 1440, B);
+    drop(231, 616, 879, 6); out.push(`<div class="menu" style="left:150px;top:206px;width:230px"><div>Select</div><div class="on">Pin to view<small>▸</small></div><div>Make a toggle…</div><div>Hide</div></div><div class="menu" style="left:384px;top:232px;width:190px"><div>${icon('insp')}Transform</div><div class="on">${icon('mat')}Material · sweater</div><div>${icon('insp')}Blend shapes</div><div>${icon('phys')}PhysBone</div></div>`); cursor(500, 276); },
+  board() { style.head = 'plain'; add = '<span class="btn dash">+ Panel</span><span class="btn">62%</span>';
+    out.push(`<div style="position:absolute;left:0;top:${T}px;width:1440px;height:${B}px;background:radial-gradient(var(--line2) 1px,transparent 1px) 0 0/24px 24px var(--bg1)"></div><svg style="position:absolute;z-index:0" width="1440" height="900" fill="none" stroke="#4c8dff" stroke-width="2"><path d="M330 330C390 330 360 330 420 330M840 300C900 300 900 220 950 220M840 420C890 420 890 580 950 580M600 640V690"/></svg>`);
+    group('params', 40, 90, 400, 330, 1); group('menu', 90, 470, 320, 350, 1); group('view', 470, 70, 400, 560, 1); group('mat', 950, 70, 300, 230, 1); group('tail', 950, 340, 300, 230, 1); group('anim', 470, 670, 400, 180, 1); group('shapes', 950, 610, 300, 230, 1); },
+};
+scenes[V]();
+const railHtml = rail ? `<div class="rail">${rail.map(([k, c]) => `<i class="${c}">${ic(I[k], 18)}</i>`).join('')}</div>` : '';
+document.body.insertAdjacentHTML('beforeend', out.join('') + railHtml + `<div class="title"><svg width="24" height="14" viewBox="0 10 48 28" fill="none" stroke="#e6e8eb" stroke-width="4"><rect x="4" y="18" width="24" height="14" rx="7"/><path d="M30.09 18.02L35.43 16.69A7 7 0 0 1 38.81 30.28L33.48 31.61"/></svg><b>Mellow</b>${ws}<div class="grow"></div>${add}<span class="btn">Undo</span><span class="btn">Redo</span><span class="btn">Save</span><span class="btn pri">Build &amp; upload</span><span class="cap">–</span><span class="cap">▢</span><span class="cap">✕</span></div><div class="status"><span>PC&nbsp; Poor</span><span>64,120 tris</span><span>14 material slots</span><span>2 warnings</span><span>62 / 256 parameter bits</span></div>`);
+</script></body></html>
