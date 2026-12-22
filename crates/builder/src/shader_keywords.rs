@@ -116,24 +116,48 @@ fn combos(list: &[&[&str]]) -> Dimension {
 /// (fog modes, instancing and lightmap keywords are stripped: the project has no scene using
 /// them and the avatar material does not enable instancing).
 fn builtin_set(b: &BuiltinSet, stage: KwStage) -> Result<(Vec<String>, Dimension), String> {
-    // `noshadow` drops the shadow keywords (Ref/SurfaceAlpha); other options are unknown.
-    let noshadow = match b.options.as_slice() {
-        [] => false,
-        [o] if o == "noshadow" => true,
-        _ => {
-            return Err(format!(
-                "#pragma {} {}: options not supported yet",
-                b.name,
-                b.options.join(" ")
-            ));
-        }
+    let noshadow = b.options.iter().any(|o| o == "noshadow");
+    let name = match b.name.as_str() {
+        "multi_compile_fwdadd_fullshadows" if noshadow => "multi_compile_fwdadd",
+        n => n,
     };
-    let name = match (b.name.as_str(), noshadow) {
-        ("multi_compile_fwdadd_fullshadows", true) => "multi_compile_fwdadd",
-        ("multi_compile_fwdbasealpha", true) => "multi_compile_fwdbasealpha noshadow",
-        (n, false) => n,
-        (n, true) => return Err(format!("#pragma {n} noshadow not supported yet")),
-    };
+    let (mut declared, mut kept) = whole_builtin_set(name, stage)?;
+    for o in &b.options {
+        let without = without_keywords(o)
+            .ok_or_else(|| format!("#pragma {} {o}: option not supported yet", b.name))?;
+        declared.retain(|k| !without.contains(&k.as_str()));
+        kept.retain(|v| !v.iter().any(|k| without.contains(&k.as_str())));
+    }
+    Ok((declared, kept))
+}
+
+/// The keywords an option of a built-in set leaves out. [uncertain] only `noshadow` is checked
+/// against Unity (Ref/SurfaceAlpha).
+fn without_keywords(option: &str) -> Option<&'static [&'static str]> {
+    Some(match option {
+        "noshadow" => &[
+            "SHADOWS_SCREEN",
+            "SHADOWS_SHADOWMASK",
+            "SHADOWS_DEPTH",
+            "SHADOWS_CUBE",
+            "SHADOWS_SOFT",
+        ],
+        "nolightmap" => &[
+            "LIGHTMAP_ON",
+            "DYNAMICLIGHTMAP_ON",
+            "DIRLIGHTMAP_COMBINED",
+            "LIGHTMAP_SHADOW_MIXING",
+            "SHADOWS_SHADOWMASK",
+        ],
+        "nodynlightmap" => &["DYNAMICLIGHTMAP_ON"],
+        "nodirlightmap" => &["DIRLIGHTMAP_COMBINED"],
+        "noshadowmask" => &["SHADOWS_SHADOWMASK", "LIGHTMAP_SHADOW_MIXING"],
+        "novertexlight" => &["VERTEXLIGHT_ON"],
+        _ => return None,
+    })
+}
+
+fn whole_builtin_set(name: &str, stage: KwStage) -> Result<(Vec<String>, Dimension), String> {
     const FWDBASE: [&str; 8] = [
         "DIRECTIONAL",
         "LIGHTPROBE_SH",
@@ -145,6 +169,10 @@ fn builtin_set(b: &BuiltinSet, stage: KwStage) -> Result<(Vec<String>, Dimension
         "SHADOWS_SCREEN",
     ];
     Ok(match name {
+        "multi_compile_particles" => (
+            words(&["SOFTPARTICLES_ON"]),
+            combos(&[&[], &["SOFTPARTICLES_ON"]]),
+        ),
         "multi_compile_fog" => (words(&["FOG_LINEAR", "FOG_EXP", "FOG_EXP2"]), vec![vec![]]),
         "multi_compile_instancing" => (words(&["INSTANCING_ON"]), vec![vec![]]),
         "multi_compile_fwdbase" => {
@@ -216,7 +244,7 @@ fn builtin_set(b: &BuiltinSet, stage: KwStage) -> Result<(Vec<String>, Dimension
                 &["LIGHTPROBE_SH", "UNITY_HDR_ON"],
             ]),
         ),
-        // Ref/SurfaceLambert; also `multi_compile_fwdadd_fullshadows noshadow` (Ref/SurfaceAlpha).
+        // Ref/SurfaceLambert.
         "multi_compile_fwdadd" => {
             let lights = [
                 "POINT",
@@ -232,7 +260,7 @@ fn builtin_set(b: &BuiltinSet, stage: KwStage) -> Result<(Vec<String>, Dimension
         }
         // Ref/SurfaceAlpha. [uncertain] why the vertex program has no `DIRECTIONAL
         // VERTEXLIGHT_ON` variant (fwdbase has one).
-        "multi_compile_fwdbasealpha noshadow" => {
+        "multi_compile_fwdbasealpha" => {
             let mut declared = words(&[
                 "DIRECTIONAL",
                 "LIGHTPROBE_SH",

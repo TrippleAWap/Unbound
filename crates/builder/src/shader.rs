@@ -6,7 +6,7 @@
 //!
 //! Passes have vertex and fragment programs and, on d3d11, geometry and tessellation ones, with
 //! keyword variants ([`crate::shader_keywords`]). A `UsePass` is replaced by the pass it names.
-//! Fixed-function passes are left out with a warning.
+//! Fixed-function passes get a program written for them ([`shaderlab::fixed`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ use shader_compiler::unity::{
     compile_variant_cached, compile_variant_keyed, off_platform_keywords, variant_key,
     variant_key_cached,
 };
-use shaderlab::{Arg, NormalPass, Pass, Property, PropertyKind, StateCommand, SubShader};
+use shaderlab::{Arg, NormalPass, Pass, Property, PropertyKind, StateCommand, SubShader, fixed};
 use unity_assets::typehash::Md4;
 
 use crate::shader_keywords::{
@@ -439,7 +439,45 @@ fn apply_state(state: &mut Json, c: &StateCommand) -> Result<(), String> {
                 }
             }
         }
+        "fog" => apply_fog(state, &c.block)?,
+        _ if fixed::COMMANDS
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case(&name)) => {}
         _ => return Err(format!("render state `{}` not supported yet", c.name)),
+    }
+    Ok(())
+}
+
+/// `Fog { Mode ... Color ... Density ... Range ... }`.
+fn apply_fog(state: &mut Json, block: &[StateCommand]) -> Result<(), String> {
+    let property = |p: &String| json!({ "val": 0.0, "name": p });
+    for c in block {
+        match (c.name.to_ascii_lowercase().as_str(), c.args.as_slice()) {
+            ("mode", [Arg::Word(w)]) => {
+                state["fogMode"] = json!(match w.to_ascii_lowercase().as_str() {
+                    "global" => -1,
+                    "off" => 0,
+                    "linear" => 1,
+                    "exp" => 2,
+                    "exp2" => 3,
+                    _ => return Err(format!("Fog Mode {w}")),
+                });
+            }
+            ("color", [Arg::Property(p)]) => state["fogColor"]["name"] = json!(p),
+            ("color", [Arg::Group(parts)]) => {
+                state["fogColor"]["name"] = json!("<noninit>");
+                for (axis, part) in ["x", "y", "z", "w"].iter().zip(parts) {
+                    state["fogColor"][axis] = arg_value("fog", part)?;
+                }
+            }
+            ("density", [a]) => state["fogDensity"] = arg_value("fog", a)?,
+            ("range", [Arg::Property(p)]) => state["fogEnd"] = property(p),
+            ("range", [start, end]) => {
+                state["fogStart"] = arg_value("fog", start)?;
+                state["fogEnd"] = arg_value("fog", end)?;
+            }
+            (n, a) => return Err(format!("Fog {n}: unsupported arguments {a:?}")),
+        }
     }
     Ok(())
 }
@@ -798,7 +836,7 @@ fn plan_pass<'a>(
     let program = pass
         .program
         .as_ref()
-        .ok_or("fixed-function passes not supported yet")?;
+        .ok_or("this fixed-function pass is not supported yet")?;
     let source = shader.program_source(sub, pass).expect("program present");
     let pragmas = shaderlab::pragmas::parse(&source);
     let entries = stage_entries(&pragmas)?;

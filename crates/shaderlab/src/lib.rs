@@ -3,6 +3,7 @@
 //! kept verbatim for `shader-compiler`; `#pragma` lines are read by [`pragmas`]. Render-state
 //! commands are kept generic ([`StateCommand`]) and interpreted by the consumer.
 
+pub mod fixed;
 mod lex;
 pub mod pragmas;
 pub mod surface;
@@ -169,7 +170,8 @@ pub struct NormalPass {
     pub tags: Vec<(String, String)>,
     /// State commands.
     pub state: Vec<StateCommand>,
-    /// The program; `None` for fixed-function passes.
+    /// The program; for a fixed-function pass one that does the same, or `None` when it
+    /// does something we can't express.
     pub program: Option<ProgramBlock>,
     /// Include blocks at pass level.
     pub includes: Vec<ProgramBlock>,
@@ -279,6 +281,16 @@ const COMMANDS: &[&str] = &[
     "Material",
     "SetTexture",
     "BindChannels",
+    "Bind",
+    "Color",
+    "Mode",
+    "Density",
+    "Range",
+    "Diffuse",
+    "Ambient",
+    "Specular",
+    "Shininess",
+    "Emission",
     "Tags",
     "Name",
     "LOD",
@@ -587,6 +599,10 @@ impl<'a> Parser<'a> {
             args: Vec::new(),
             block: Vec::new(),
         };
+        if eq(&cmd.name, "SetTexture") {
+            cmd.args = self.texture_stage()?;
+            return Ok(cmd);
+        }
         loop {
             let (t, l) = self.peek()?.clone();
             if l != line && !matches!(t, Tok::Open) {
@@ -639,6 +655,22 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(cmd)
+    }
+
+    /// `[_Texture] { ... }`: the property and the text of the block, which has a grammar of
+    /// its own.
+    fn texture_stage(&mut self) -> Result<Vec<Arg>> {
+        self.expect(Tok::LBracket)?;
+        let texture = match self.next()? {
+            (Tok::Word(w), _) => Arg::Property(w),
+            (t, line) => return self.err(line, format!("bad property ref {t:?}")),
+        };
+        self.expect(Tok::RBracket)?;
+        if !matches!(self.peek()?.0, Tok::Open) {
+            return Ok(vec![texture]);
+        }
+        self.next()?;
+        Ok(vec![texture, Arg::Str(self.lx.raw_until('}')?)])
     }
 
     /// Arguments up to the matching `)`.
@@ -777,9 +809,11 @@ impl<'a> Parser<'a> {
 
 /// Parses a `.shader` file.
 pub fn parse(text: &str) -> Result<Shader> {
-    Parser {
+    let mut shader = Parser {
         lx: Lexer::new(text),
         peeked: None,
     }
-    .shader()
+    .shader()?;
+    fixed::write_programs(&mut shader);
+    Ok(shader)
 }
