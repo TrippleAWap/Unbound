@@ -1,5 +1,9 @@
 //! Block decompression for UnityFS (spec §2.5).
 
+use std::io::Write;
+
+use lzma_rust2::{LzmaOptions, LzmaWriter};
+
 use crate::error::{Error, Result};
 
 /// Compression type stored in the low 6 bits of archive / storage-block flags.
@@ -112,16 +116,22 @@ fn decompress_lzma(src: &[u8], out_len: usize) -> Result<Vec<u8>> {
 
 /// Raw LZMA1 as Unity stores it: `[props u8][dictSize u32 LE]` then the stream, no size field.
 pub(crate) fn lzma_raw(data: &[u8]) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    let opts = lzma_rs::compress::Options {
-        unpacked_size: lzma_rs::compress::UnpackedSize::SkipWritingToHeader,
+    // Unity's settings: 8 MiB dictionary, lc 3, lp 0, pb 2.
+    let options = LzmaOptions::with_preset(6);
+    let pack = || {
+        let mut w = LzmaWriter::new_no_header(Vec::new(), &options, false)?;
+        w.write_all(data)?;
+        let props = w.props();
+        Ok((props, w.finish()?))
     };
-    lzma_rs::lzma_compress_with_options(&mut &data[..], &mut out, &opts).map_err(|e| {
-        Error::Decompression {
-            kind: "lzma",
-            reason: format!("compress: {e}"),
-        }
+    let (props, stream) = pack().map_err(|e: std::io::Error| Error::Decompression {
+        kind: "lzma",
+        reason: format!("compress: {e}"),
     })?;
+    let mut out = Vec::with_capacity(5 + stream.len());
+    out.push(props);
+    out.extend_from_slice(&options.dict_size.to_le_bytes());
+    out.extend_from_slice(&stream);
     Ok(out)
 }
 

@@ -4,6 +4,8 @@
 //! writer is tested by reading its output back. Only little-endian, type-tree-enabled v22
 //! SerializedFiles are written (the Unity 2022.3 player layout).
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use crate::bundle::archive_flags;
 use crate::error::{Error, Result};
 use crate::serialized::{FileIdentifier, ScriptType, SerializedType};
@@ -501,14 +503,18 @@ impl SerializedFileWriter {
 // ---------------------------------------------------------------------------------------------
 // UnityFS
 
+/// Uncompressed size of LZMA blocks: well over the 8 MiB dictionary, so splitting costs little.
+pub const LZMA_BLOCK_SIZE: usize = 32 << 20;
+
 /// Block compression for [`BundleWriter`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Compression {
     /// Stored.
     None,
     /// LZ4 block format, flagged as LZ4HC like Unity's default chunked bundles.
+    #[default]
     Lz4,
-    /// Raw LZMA1 (one block), like `BuildAssetBundleOptions.None`.
+    /// Raw LZMA1 in blocks of [`LZMA_BLOCK_SIZE`], like `BuildAssetBundleOptions.None`.
     Lzma,
 }
 
@@ -540,8 +546,12 @@ pub struct BundleWriter {
     pub unity_revision: String,
     /// Block compression.
     pub compression: Compression,
-    /// Uncompressed block size (LZ4 only; LZMA writes one block).
-    pub block_size: usize,
+    /// Uncompressed block size; [`DEFAULT_BLOCK_SIZE`] or [`LZMA_BLOCK_SIZE`] when `None`.
+    pub block_size: Option<usize>,
+    /// Threads compressing LZMA blocks, about 100 MB each.
+    pub workers: usize,
+    /// Runs first on each of them (to lower its priority).
+    pub on_worker: fn(),
     /// Files.
     pub nodes: Vec<BundleNode>,
 }
@@ -552,9 +562,36 @@ impl BundleWriter {
         Self {
             unity_revision: unity_revision.into(),
             compression: Compression::Lz4,
-            block_size: DEFAULT_BLOCK_SIZE,
+            block_size: None,
+            workers: 1,
+            on_worker: || {},
             nodes: Vec::new(),
         }
+    }
+
+    fn compress_on_workers(&self, chunks: &[&[u8]]) -> Result<Vec<(Vec<u8>, u16)>> {
+        let next = AtomicUsize::new(0);
+        let work = || {
+            (self.on_worker)();
+            let mut done = Vec::new();
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(c) = chunks.get(i) else {
+                    return done;
+                };
+                done.push((i, self.compression.apply(c)));
+            }
+        };
+        let mut all: Vec<_> = std::thread::scope(|s| {
+            let n = self.workers.clamp(1, chunks.len().max(1));
+            let threads: Vec<_> = (0..n).map(|_| s.spawn(work)).collect();
+            threads
+                .into_iter()
+                .flat_map(|t| t.join().expect("a compression thread panicked"))
+                .collect()
+        });
+        all.sort_by_key(|(i, _)| *i);
+        all.into_iter().map(|(_, r)| r).collect()
     }
 
     /// Serializes the archive.
@@ -571,13 +608,18 @@ impl BundleWriter {
             stream.extend_from_slice(&n.data);
         }
         let chunk = match self.compression {
-            Compression::Lzma => stream.len().max(1),
-            _ => self.block_size.max(1),
+            Compression::Lzma => LZMA_BLOCK_SIZE,
+            _ => DEFAULT_BLOCK_SIZE,
+        };
+        let chunk = self.block_size.unwrap_or(chunk).max(1);
+        let chunks: Vec<&[u8]> = stream.chunks(chunk).collect();
+        let packed = match self.compression {
+            Compression::Lzma => self.compress_on_workers(&chunks)?,
+            c => chunks.iter().map(|d| c.apply(d)).collect::<Result<_>>()?,
         };
         let mut blocks = Vec::new();
         let mut block_data = Vec::new();
-        for c in stream.chunks(chunk) {
-            let (cd, f) = self.compression.apply(c)?;
+        for (c, (cd, f)) in chunks.iter().zip(packed) {
             blocks.push((c.len() as u32, cd.len() as u32, f));
             block_data.extend_from_slice(&cd);
         }
@@ -791,5 +833,25 @@ mod tests {
             assert_eq!(nodes[0], file, "{c:?}");
             assert_eq!(nodes[1], big, "{c:?}");
         }
+    }
+
+    #[test]
+    fn lzma_blocks_compress_the_same_on_any_number_of_threads() {
+        let mut w = BundleWriter::new("2022.3.22f1");
+        w.compression = Compression::Lzma;
+        w.block_size = Some(50_000);
+        let data: Vec<u8> = (0..300_001u32)
+            .map(|i| (i.wrapping_mul(i) % 241) as u8)
+            .collect();
+        w.nodes.push(BundleNode {
+            path: "CAB-test".into(),
+            flags: 0,
+            data: data.clone(),
+        });
+        let one = w.build().unwrap();
+        w.workers = 3;
+        assert!(w.build().unwrap() == one);
+        let b = UnityFsBundle::parse(one, &LoadOptions::default()).unwrap();
+        assert!(b.read_all_nodes().unwrap()[0] == data);
     }
 }
