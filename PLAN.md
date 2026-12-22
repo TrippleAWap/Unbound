@@ -211,8 +211,9 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   ADPCM or PCM), AudioSource, Light, ParticleSystem, cubemaps, PSD/JPG/TGA and other textures, Unity's
   built-in meshes and materials, and shader passes with geometry and tessellation stages are
   packed. Unity 6000.0.67f1 (VRChat's player version) loads Manuka's bundle with every clip's
-  sound and no unsupported shader. Uploads use LZMA. Not packed: fixed-function passes, HDR/EXR
-  textures, sprites.
+  sound and no unsupported shader. Uploads use LZMA. Fixed-function passes
+  (written out as programs) and HDR/EXR textures are packed too. Not packed: the Sprite objects
+  that particle systems in Sprites mode use.
 - Clips (2026-12-16): `import::clip_build` compiles AnimationClips to the player form
   (streamed/dense/constant data, bindings, humanoid delta pose and start/stop roots) and
   matches Unity's bundles bit for bit on the `clip-weighted` and `clip-bindings` fixtures,
@@ -233,6 +234,13 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   controllers, 1776 clips and 998 MonoBehaviours. Not yet: synced layers' behaviour overrides.
 
 ### Phase 6: Editor-only tools (.NET compat layer, §9)
+- Status (2026-12-22): took the fallback of §5. `avatar::tools` reads Modular Avatar's and
+  VRCFury's serialized components and applies them in Rust to a copy of the avatar before every
+  build and upload; EditorOnly objects are left out too. What isn't supported is skipped with a
+  note (`NOT_HANDLED` in `tools/modular.rs` and `tools/fury.rs`). Two made-up avatars built this
+  way play as expected in Unity 6000.0.67f1; no real outfit has been compared with what the tools
+  themselves build. The preview shows the avatar without its tools applied. NDMF plugins, Avatar
+  Optimizer and lock-in are not run: unlocked materials are packed with the shader they have.
 - NDMF host → Modular Avatar → Avatar Optimizer → lilToon/Poiyomi lock-in → VRCFury.
 - **Exit:** a named list of N booth avatars (§6, still open) builds without manual fixes and passes
   the Phase 5 in-VRChat checks.
@@ -258,7 +266,7 @@ The list and its schemas are in `apps/mcp-server/src/schema.rs`: opening, saving
 package, listing and inspecting, edits to objects, materials, blend shapes, components,
 parameters, menus and toggles with undo and redo, `render_avatar`, `avatar_performance`,
 `build_avatar` and `upload_avatar` (which sends nothing until called with `confirm`). Missing:
-other import formats, humanoid mapping and visemes.
+humanoid mapping and visemes.
 
 ## 5. Key risks
 
@@ -275,7 +283,7 @@ other import formats, humanoid mapping and visemes.
 | Upload protocol changes on VRChat's side | Protocol documented + integration test against test account |
 | DXBC→SPIR-V translation gaps | vkd3d-shader primary, HLSLcc fallback; SPIR-V passthrough avoids naga |
 | Geometry/tessellation shaders | D3D11 runs them; compute emulation later for wgpu's backends |
-| Editor-only C# tooling (MA, VRCFury, lock-in) | Run it on .NET via our Unity API shim (§9); Rust rewrite as fallback |
+| Editor-only C# tooling (MA, VRCFury, lock-in) | Modular Avatar and VRCFury: rewritten in Rust (`avatar::tools`). The rest: .NET via our Unity API shim (§9), not started |
 
 ## 6. Decisions
 
@@ -317,6 +325,7 @@ Still open:
 
 Goal: run the real C# of Modular Avatar, NDMF plugins, VRCFury, lilToon/Poiyomi editor
 scripts, so we inherit that ecosystem instead of rewriting it.
+**Not started**, and needed only for tools `avatar::tools` doesn't cover (Phase 6 status).
 
 - **Process model:** a separate `dotnet-worker` child process (IPC to the Rust side), because
   CoreCLR can't be unloaded, has no per-plugin memory limits, and a StackOverflow kills its

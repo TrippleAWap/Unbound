@@ -104,7 +104,7 @@ fn project_tools() -> Vec<Value> {
         ),
         tool(
             "build_avatar",
-            "Builds the avatar bundle VRChat loads (.vrca). The first build of an avatar can take many minutes.",
+            "Builds the avatar bundle VRChat loads (.vrca), with Modular Avatar and VRCFury components applied (render_avatar shows the avatar without them). The first build of an avatar can take many minutes.",
             &["path"],
             json!({
                 "path": string("The .vrca to write."),

@@ -450,7 +450,9 @@ fn stem(path: &str) -> &str {
 fn binary_kind(path: &str) -> &'static str {
     let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
-        "fbx" | "obj" | "blend" | "dae" => "model files are not packed yet",
+        "fbx" | "obj" | "blend" | "dae" => {
+            "only the meshes, materials and avatars of model files are packed"
+        }
         "shader" => "shaders are built only with PackageSource::with_shaders",
         "cginc" => "include files are not assets",
         _ => "binary assets are not packed yet",
@@ -536,7 +538,7 @@ impl Source for PackageSource<'_> {
         };
         if doc.stripped {
             return Ok(Some(Loaded::Unsupported(
-                "nested prefab instances are not applied yet".into(),
+                "it belongs to a prefab that isn't in the package".into(),
             )));
         }
         if doc.class_id == 114 {

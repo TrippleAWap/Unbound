@@ -3,8 +3,8 @@
 Lightweight, Unity-free VRChat avatar tooling in Rust: import any avatar, render it with
 its real shaders (wgpu), edit by hand or via MCP, and build a PC `.vrca` bundle.
 
-**Status:** opens `.unitypackage` avatars, edits them in the editor or over MCP, and writes `.vrca`
-bundles. Uploading to VRChat is built and tested against a fake API, but has not been tried on a
+**Status:** opens `.unitypackage` avatars and VRM, glTF, FBX and PMX models, edits them in the editor or over MCP, and writes `.vrca`
+bundles, applying Modular Avatar and VRCFury components on the way. Uploading to VRChat is built and tested against a fake API, but has not been tried on a
 live account. See [PLAN.md](PLAN.md).
 
 ## Layout
@@ -21,7 +21,7 @@ live account. See [PLAN.md](PLAN.md).
 | `crates/unity-format` | Unity bundle/SerializedFile read + write |
 | `crates/builder` | Avatar → `.vrca` |
 | `crates/vrchat-api` | Upload (reverse-engineered SDK flow, PLAN Phase 7) |
-| `crates/dotnet-host` | Launches the .NET worker for Unity editor tools (IPC) |
+| `crates/dotnet-host` | Placeholder: the .NET worker for other Unity editor tools (IPC) |
 | `dotnet/` | C# Unity API shim + bridge (PLAN §9) |
 | `tools/unity-ref` | Dev-only Unity fixture generator (never used by the product) |
 
