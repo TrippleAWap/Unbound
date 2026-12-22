@@ -5,6 +5,7 @@
 //! MeshFilter pairs (only skinned renderers are collected), and MonoBehaviour components.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use unity_assets::classes::{GameObject, Material, PPtr, SkinnedMeshRenderer, Transform};
 use unity_assets::mesh::Mesh;
@@ -75,8 +76,8 @@ pub struct Avatar {
     pub nodes: Vec<Node>,
     /// Skinned mesh renderers.
     pub renderers: Vec<Renderer>,
-    /// Meshes by GUID.
-    pub meshes: BTreeMap<String, Mesh>,
+    /// Meshes by GUID; copies of an avatar share them.
+    pub meshes: BTreeMap<String, Arc<Mesh>>,
     /// Materials by GUID.
     pub materials: BTreeMap<String, MaterialAsset>,
     /// GUID of the Avatar asset on the root Animator (humanoid definition).
@@ -325,7 +326,7 @@ pub fn reload(
         };
         match mesh {
             Ok(m) => {
-                av.meshes.insert(g, m);
+                av.meshes.insert(g, Arc::new(m));
             }
             Err(e) => av.warnings.push(format!("mesh {g}: {e}")),
         }
