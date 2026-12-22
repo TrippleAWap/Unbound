@@ -12,6 +12,10 @@ png = "0.18"
 image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "tga", "tiff"] }
 # Decodes the sound files a bundle can't take as they are (pure Rust, MPL-2.0).
 symphonia = { version = "0.5", default-features = false, features = ["adpcm", "flac", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+# Reads FBX files (PLAN §3 Phase 2; C, MIT).
+ufbx = "0.11"
+# Tangents as Unity computes them for models.
+bevy_mikktspace = "1"
 # Already in the tree; the avatar crate stores menus and parameters in its recipe files.
 serde = { version = "1", features = ["derive"] }
 unity-format = { path = "../unity-format" }

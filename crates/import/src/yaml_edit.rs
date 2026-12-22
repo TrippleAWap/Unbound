@@ -162,6 +162,16 @@ pub fn flag(v: bool) -> Node {
     text(u8::from(v))
 }
 
+/// An array of integers as Unity packs it: the hex digits of its little-endian bytes.
+pub fn packed(values: impl IntoIterator<Item = u32>) -> Node {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for v in values {
+        write!(out, "{:08x}", v.swap_bytes()).expect("writing to a string");
+    }
+    Node::Scalar(out)
+}
+
 /// A mapping.
 pub fn map_of<const N: usize>(fields: [(&str, Node); N]) -> Node {
     Node::Map(fields.map(|(k, v)| (k.to_string(), v)).into())

@@ -19,6 +19,7 @@ pub mod humanoid;
 pub mod math;
 pub mod menu;
 mod mesh_cache;
+pub mod model;
 pub mod pack_source;
 pub mod project;
 pub mod psd;
