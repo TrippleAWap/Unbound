@@ -5,6 +5,7 @@
 
 use import::avatar::{Avatar, Renderer};
 use unity_assets::mesh::Mesh;
+pub use unity_assets::mesh::apply_blend_shapes;
 
 use crate::math::{self, Mat4};
 
@@ -69,63 +70,6 @@ pub struct Deformed {
     pub tangents: Vec<[f32; 4]>,
     /// `unity_ObjectToWorld`.
     pub object_to_world: Mat4,
-}
-
-/// Adds the blend-shape deltas for `weights` (0–100 per channel) to the mesh's streams.
-pub fn apply_blend_shapes(
-    mesh: &Mesh,
-    weights: &[f32],
-    pos: &mut [[f32; 3]],
-    nrm: &mut [[f32; 3]],
-    tan: &mut [[f32; 4]],
-) {
-    let bs = &mesh.blend_shapes;
-    for (ci, ch) in bs.channels.iter().enumerate() {
-        let w = weights.get(ci).copied().unwrap_or(0.0);
-        if w == 0.0 || ch.frame_count <= 0 {
-            continue;
-        }
-        let first = ch.frame_index as usize;
-        let count = ch.frame_count as usize;
-        let full = |f: usize| bs.full_weights.get(first + f).copied().unwrap_or(100.0);
-        // Pick the frame pair around `w` (Unity interpolates between frames, from zero below
-        // the first one, and extrapolates past the last).
-        let mut parts: Vec<(usize, f32)> = Vec::new();
-        if count == 1 || w <= full(0) {
-            parts.push((0, w / full(0)));
-        } else {
-            let mut k = 1;
-            while k + 1 < count && w > full(k) {
-                k += 1;
-            }
-            let (a, b) = (full(k - 1), full(k));
-            let t = (w - a) / (b - a);
-            parts.push((k - 1, 1.0 - t));
-            parts.push((k, t));
-        }
-        for (f, scale) in parts {
-            let Some(shape) = bs.shapes.get(first + f) else {
-                continue;
-            };
-            let start = shape.first_vertex as usize;
-            let end = start + shape.vertex_count as usize;
-            for d in bs.vertices.get(start..end).unwrap_or(&[]) {
-                let i = d.index as usize;
-                if i >= pos.len() {
-                    continue;
-                }
-                for c in 0..3 {
-                    pos[i][c] += d.vertex[c] * scale;
-                    if shape.has_normals && i < nrm.len() {
-                        nrm[i][c] += d.normal[c] * scale;
-                    }
-                    if shape.has_tangents && i < tan.len() {
-                        tan[i][c] += d.tangent[c] * scale;
-                    }
-                }
-            }
-        }
-    }
 }
 
 /// Blend shapes then skinning for one renderer, given world matrices from

@@ -22,7 +22,7 @@ pub mod humanoid;
 mod keyframes;
 pub mod math;
 pub mod menu;
-mod mesh_cache;
+pub mod mesh_cache;
 pub mod mesh_yaml;
 pub mod model;
 pub mod pack_source;
