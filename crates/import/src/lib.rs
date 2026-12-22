@@ -22,3 +22,4 @@ pub mod texture;
 pub mod to_value;
 pub mod unitypackage;
 pub mod yaml;
+pub mod yaml_edit;
