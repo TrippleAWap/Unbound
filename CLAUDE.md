@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-Building (the user said "build"). **PLAN.md is the source of truth**: read it before any work. Done so far: bundle writer + shader compile path (Phases 1–3 slices), `.unitypackage`/YAML import, and a preview renderer that draws real avatars with their compiled shaders (Unity's forward path: ForwardBase, ForwardAdd point/spot lights, screen-space directional shadows, GrabPass) and plays generic and humanoid clips (with foot IK). Geometry and tessellation stages can't run (wgpu's DXBC passthrough has no such stages): those passes are skipped with a warning. Not yet: egui editor, MCP server, `apps/*`.
+Building (the user said "build"). **PLAN.md is the source of truth**: read it before any work. Done so far: bundle writer + shader compile path (Phases 1–3 slices), `.unitypackage`/YAML import, and a preview renderer that draws real avatars with their compiled shaders (Unity's forward path: ForwardBase, ForwardAdd point/spot lights, screen-space directional shadows, GrabPass) and plays generic and humanoid clips (with foot IK). Geometry and tessellation stages can't run (wgpu's DXBC passthrough has no such stages): those passes are skipped with a warning. The editor (`apps/editor`, docked panels in workspaces) and the MCP server (`apps/mcp-server`) edit avatars through `crates/avatar`'s `Session`. Not yet: upload, audio clips in bundles, import of formats other than `.unitypackage`.
 
 ## Hard rules (PLAN §1)
 
@@ -36,6 +36,14 @@ Preview a `.unitypackage` avatar (Windows; first run compiles shaders with FXC, 
 ```powershell
 cargo run --release -p renderer --example render_avatar -- <pkg> <prefab path> fixtures/large/builtin_shaders-2022.3.22f1 <out dir>
 cargo run --release -p renderer --example animate -- <pkg> <prefab path> fixtures/large/builtin_shaders-2022.3.22f1 <out dir> [clip filter...]
+```
+
+Run the editor and the MCP server (edits are saved beside the package as `<package>.unbound.json`; the package itself never changes):
+
+```powershell
+cargo run --release -p editor -- <pkg> --page scene --select <object>   # UNBOUND_SHOT=<png> saves a frame and exits
+cargo build --release -p mcp-server
+claude mcp add unbound -- <repo>\target\release\unbound-mcp.exe
 ```
 
 Check against Unity (dev only): `tools/unity-ref/run-ref.ps1 -Method RefAvatar.Capture -Graphics ...` captures reference shots and `humanoid.json` (see `tools/unity-ref/README.md`); then the `reference` example scores our renders with SSIM (writes `cmp-*.png`: Unity | ours | diff) and `humanoid_check` reports humanoid pose error per bone.

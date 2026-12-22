@@ -108,7 +108,7 @@ pub struct Editor {
     bundle: Option<crate::bundle::BundleBuild>,
     /// A package export in progress, and its file.
     export: Option<(Receiver<Result<(), String>>, PathBuf)>,
-    /// The last bundle saved: path and summary, shown on the Build page.
+    /// The last bundle saved: path and summary, shown in the Upload panel.
     last_bundle: Option<(PathBuf, String)>,
     scene: SceneState,
     viewport: Viewport,

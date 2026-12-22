@@ -1,4 +1,4 @@
-//! The action (Expressions) menu on the Toggles page: a VRChat-style radial preview that
+//! The action (Expressions) menu: a VRChat-style radial preview that
 //! navigates sub-menus and tries controls on the parameters, and an inspector that edits the
 //! selected control (mockup F8).
 

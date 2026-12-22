@@ -3,13 +3,14 @@
 Lightweight, Unity-free VRChat avatar tooling in Rust: import any avatar, render it with
 its real shaders (wgpu), edit by hand or via MCP, and build a PC `.vrca` bundle.
 
-**Status:** planning/scaffold. See [PLAN.md](PLAN.md).
+**Status:** opens `.unitypackage` avatars, edits them in the editor or over MCP, and writes `.vrca`
+bundles. Uploading is not built. See [PLAN.md](PLAN.md).
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `apps/editor` | Native editor (egui + wgpu) |
+| `apps/editor` | Native editor (egui + wgpu), panels docked in workspaces |
 | `apps/mcp-server` | MCP server (stdio) |
 | `crates/avatar` | Avatar recipe model (`avatar.json`) |
 | `crates/import` | glTF/VRM/FBX/PMX/.unitypackage import |

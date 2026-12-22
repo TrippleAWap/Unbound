@@ -26,7 +26,7 @@ Status: **building.** See each phase's status notes.
 
 ```
 apps/editor        native UI (egui on wgpu): viewer, inspector, toggles, PhysBones
-apps/mcp-server    MCP server (rmcp, stdio): same operations as the editor, plus PNG renders
+apps/mcp-server    MCP server (stdio): same operations as the editor, plus PNG renders
         │
         ▼
 crates/avatar          avatar.json recipe: humanoid map, components, expressions, animators
@@ -169,7 +169,15 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   5/255), Unity's skinning arithmetic (ULP-level vertices; posed shots score as the rest
   pose), the runtime's quaternion normalization (≤ 2 ULP), the shadow map's own matrices and
   bias (stable fit, near-plane offset not traced), discrete (int/bool) float bindings
-  compiling as Unity's integer curves. Editor and MCP server not started.
+  compiling as Unity's integer curves.
+- **Editor and MCP server (2026-12-21):** both run on `crates/avatar`'s `Session`: edits are
+  operations with undo, written into the package's own YAML in memory (so preview, `.vrca` and
+  exported package all show them) and saved as a recipe beside the package
+  (`<package>.unbound.json`). The editor's panels dock in tab groups inside named workspaces,
+  and any section of the inspector can be dragged out to a panel of its own
+  (`apps/editor/src/dock.rs`, own code instead of `egui_dock`). Not built: the single owner
+  process (editor and server on one package overwrite each other's saved recipe), and audio
+  clips in the bundle.
 - **Render backends (2026-12-15):** like openvrc, the preview has selectable backends over one
   API-free core (`renderer::scene` prepares passes, layouts and frames; `scene/dx11.rs` and
   `scene/dx12.rs` record them). D3D11 (native, `windows` crate) binds the compiled DXBC at
@@ -234,20 +242,12 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
 - Quest/Android: ASTC textures, mobile shader fallbacks, stricter perf limits.
 - `.blend` import; geometry/tessellation shader emulation via compute.
 
-## 4. MCP server tools (draft)
+## 4. MCP server tools
 
-| Tool | Purpose |
-|---|---|
-| `project_open` / `project_save` | Load/save an avatar project (avatar.json + assets) |
-| `import_model` | glb/vrm/fbx/pmx/unitypackage |
-| `inspect` | Hierarchy, bones, meshes, blendshapes, materials |
-| `map_humanoid` | Auto-map + manual overrides |
-| `set_material` / `set_shader_property` | Material edits |
-| `add_toggle` / `add_physbone` / `add_contact` / `set_visemes` | VRChat features |
-| `render_preview` | Offscreen render → PNG (angle, lighting preset, size ≤ 1024) |
-| `perf_rank` | Estimated PC performance rank + what's driving it |
-| `build` | Write .vrca |
-| `upload` | Phase 6 only |
+The list and its schemas are in `apps/mcp-server/src/schema.rs`: opening, saving and exporting a
+package, listing and inspecting, edits to objects, materials, blend shapes, components,
+parameters, menus and toggles with undo and redo, `render_avatar`, `avatar_performance` and
+`build_avatar`. Missing: other import formats, humanoid mapping, visemes and upload.
 
 ## 5. Key risks
 
@@ -275,7 +275,7 @@ Decided 2026-12-13:
 | D1 | Upload | **In scope.** Reverse-engineer the SDK's upload flow (Phase 7). "Build .vrca locally" is the fallback if it can't be made to work. |
 | D2 | First priority | Vertical slice first (Phase 1: does VRChat load our bundle?). |
 | D3 | Unity version | 2022.3.22f1 now. Unity 6 is later (Phase 8); format tables stay version-keyed. |
-| D4 | UI | **egui on wgpu** (`egui-wgpu`), sharing the renderer's wgpu device. No GPUI. Why: lightest wgpu-native UI, draws only on input (0% CPU idle), sub-ms UI cost so the 3D viewport gets the GPU, viewport embeds as a plain wgpu texture, `egui_dock` for editor panels. Precedent: Rerun's viewer (egui + wgpu). Rejected: iced (heavier retained/Elm model, awkward custom 3D views), Slint (wgpu path less mature; licensing), Xilem (immature). |
+| D4 | UI | **egui on wgpu** (`egui-wgpu`), sharing the renderer's wgpu device. No GPUI. Why: lightest wgpu-native UI, draws only on input (0% CPU idle), sub-ms UI cost so the 3D viewport gets the GPU, viewport embeds as a plain wgpu texture, our own docking for editor panels. Precedent: Rerun's viewer (egui + wgpu). Rejected: iced (heavier retained/Elm model, awkward custom 3D views), Slint (wgpu path less mature; licensing), Xilem (immature). |
 | D5 | Legal review | Deferred by the user (creative/personal use). Account risk on upload is accepted by the user. |
 
 Still open:
