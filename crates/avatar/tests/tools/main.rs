@@ -1,6 +1,8 @@
 //! Modular Avatar's and VRCFury's components on made-up avatars: what the applied avatar looks
 //! like and how it plays.
 
+mod placing;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 

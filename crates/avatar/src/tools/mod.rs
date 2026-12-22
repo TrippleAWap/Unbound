@@ -9,12 +9,14 @@ mod animators;
 mod armature;
 mod built;
 mod clip_text;
+mod colliders;
 mod condition;
 mod docs;
 mod effects;
 mod fury;
 mod menu;
 mod modular;
+mod placing;
 mod scene;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -55,6 +57,14 @@ struct Avatar {
 
 fn parameter_names(a: &Avatar) -> HashSet<String> {
     a.parameters.iter().map(|p| p.name.clone()).collect()
+}
+
+/// What tools that pose the avatar work with.
+struct Body {
+    /// Objects by `HumanBodyBones` value.
+    bones: Vec<Option<usize>>,
+    /// Folder of the assets the tools make.
+    folder: String,
 }
 
 /// Properties that follow another's animation.
@@ -106,7 +116,11 @@ pub(crate) fn component_name(body: &Node) -> Option<String> {
     if let Some((name, _)) = modular::label(&guid) {
         return Some(format!("Modular Avatar {name}"));
     }
-    let name = fury::label(&guid).map(str::to_string);
+    let name = match guid.as_str() {
+        fury::GLOBAL_COLLIDER => Some("Global Collider"),
+        guid => fury::label(guid),
+    };
+    let name = name.map(str::to_string);
     let name = name.or_else(|| fury::feature_class(body).filter(|_| fury::is_component(&guid)));
     Some(format!("VRCFury {}", name?))
 }
@@ -229,6 +243,13 @@ fn run(
     let mut menus = Menus::new(session.menu().clone());
     let mut links = Links::default();
 
+    let stem = prefab.rsplit('/').next().unwrap_or("Avatar");
+    let stem = assets::file_name(stem.trim_end_matches(".prefab"));
+    let body = Body {
+        bones,
+        folder: format!("{}/{stem}/Build", assets::FOLDER),
+    };
+
     let renames = Renames::read(&scene);
     modular::mesh_settings(&mut scene);
     modular::add_parameters(&mut scene, &renames, &mut avatar);
@@ -239,6 +260,8 @@ fn run(
         scene: &mut scene,
         notes,
     };
+    colliders::rename_tags(w.scene);
+    let places = placing::Places::read(&mut w);
     modular::install_menus(&mut w, &mut menus, &items, &renames);
     let mut plan = fury::plan(
         &features,
@@ -271,10 +294,9 @@ fn run(
         let unknown = (Kind::Bool, own.unwrap_or(0.0));
         kinds.get(p).copied().unwrap_or(unknown)
     };
-    let stem = prefab.rsplit('/').next().unwrap_or("Avatar");
-    let stem = assets::file_name(stem.trim_end_matches(".prefab"));
-    let folder = format!("{}/{stem}/Build", assets::FOLDER);
-    let mut animators = Animators::load(&mut w, folder)?;
+    placing::adjust_scale(&mut w, &body)?;
+    colliders::add_global(&mut w)?;
+    let mut animators = Animators::load(&mut w, body.folder.clone())?;
     modular::merge_animators(&mut animators, &mut w, &renames)?;
     plan.merge_controllers(&mut animators, &mut w)?;
     let mut reactions = modular::reactions(&mut animators, &mut w, &items, &mut links)?;
@@ -290,12 +312,15 @@ fn run(
     modular::block_physbones(w.scene);
     modular::move_to(w.scene);
     let mut joined = Joined::default();
-    fury::link_armatures(&features, &mut w, &mut joined, &bones)?;
-    modular::move_bones(&mut w, &mut joined, &bones)?;
+    fury::link_armatures(&features, &mut w, &mut joined, &body.bones)?;
+    modular::move_bones(&mut w, &mut joined, &body.bones)?;
+    places.fix_to_world(&mut w, &mut links, &body)?;
     for (id, _) in tools(w.scene) {
         w.scene.remove_component(id);
     }
     clean_up(w.scene, &joined);
+    places.replace(&mut w, &mut joined);
+    places.adjust_floor(&mut w, &body)?;
     rename_paths(&mut animators, &mut w, &joined, &links)?;
     animators.save(w.project)?;
     scene.finish().save(&mut project, guid)?;

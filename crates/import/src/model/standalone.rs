@@ -481,6 +481,8 @@ fn point(v: Vec3) -> Yaml {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::humanoid::Humanoid;
+    use crate::model::reposed::reposed;
     use crate::yaml::Document;
 
     /// A stick figure with a face, one swaying lock of hair and a picture beside the file.
@@ -621,6 +623,56 @@ mod tests {
             assert!(p.guid_of(&path).is_some(), "{path}");
         }
         assert!(p.guid_of("Assets/Unbound/Toon/Toon.shader").is_some());
+    }
+
+    fn assert_close(a: &Yaml, b: &Yaml, at: &str) {
+        match (a, b) {
+            (Yaml::Map(a), Yaml::Map(b)) => {
+                assert_eq!(a.len(), b.len(), "{at}");
+                for ((name, a), (other, b)) in a.iter().zip(b) {
+                    assert_eq!(name, other, "{at}");
+                    assert_close(a, b, &format!("{at}.{name}"));
+                }
+            }
+            (Yaml::Seq(a), Yaml::Seq(b)) => {
+                assert_eq!(a.len(), b.len(), "{at}");
+                for (i, (a, b)) in a.iter().zip(b).enumerate() {
+                    assert_close(a, b, &format!("{at}[{i}]"));
+                }
+            }
+            (Yaml::Scalar(a), Yaml::Scalar(b)) if a != b => {
+                let [a, b] = [a, b].map(|v| v.parse::<f32>().unwrap());
+                assert!((a - b).abs() < 1e-5, "{at}: {a} {b}");
+            }
+            (Yaml::Scalar(_), Yaml::Scalar(_)) => {}
+            _ => panic!("{at}: different kinds"),
+        }
+    }
+
+    #[test]
+    fn a_humanoid_with_moved_bones_is_rebuilt() {
+        let mut p = build("Stick.vrm", &figure(), None, &beside).unwrap();
+        let guid = p.guid_of("Assets/Stick/Stick/StickAvatar.asset").unwrap();
+        let guid = guid.to_owned();
+        let written = p.documents(&guid).unwrap().unwrap()[0].body.clone();
+        let objects = p.objects(&guid).unwrap();
+        let avatar = objects[0].value.clone().unwrap();
+
+        let same = reposed(&avatar, &HashMap::new()).unwrap();
+        assert_close(&same, &written, "Avatar");
+
+        let hips = Humanoid::from_value(&avatar).unwrap().bones[0].clone();
+        let hips = hips.unwrap();
+        let mut lower = hips.local_position.unwrap();
+        lower[1] -= 0.1;
+        let moved = HashMap::from([(hips.path, lower)]);
+        let moved = reposed(&avatar, &moved).unwrap();
+        let scale = |avatar: &Yaml| {
+            let human = avatar.get("m_Avatar").unwrap().get("m_Human").unwrap();
+            let scale = human.get("data").unwrap().get("m_Scale").unwrap();
+            scale.as_str().unwrap().parse::<f32>().unwrap()
+        };
+        assert!((scale(&written) - scale(&moved) - 0.1).abs() < 1e-5);
     }
 
     #[test]

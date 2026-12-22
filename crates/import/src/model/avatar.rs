@@ -414,15 +414,31 @@ struct Human {
     nodes: Vec<usize>,
 }
 
+/// A description with its bones found among a model's nodes.
+pub(super) struct Rig<'a> {
+    pub description: &'a HumanDescription,
+    /// The node of each bone in [`BONE_NAMES`].
+    pub nodes: Vec<Option<usize>>,
+    /// Limits of the bones that don't have the default ones.
+    pub limits: Vec<Option<MuscleRange>>,
+    /// The T-pose; `None` takes the bind pose and straightens it.
+    pub t_pose: Option<Vec<Transform>>,
+}
+
 /// The Avatar object of a model. `human`: how it maps to a human; `None` for a generic rig.
 pub fn build(model: &Model, human: Option<&HumanDescription>) -> Result<Yaml, String> {
+    let rig = human.map(|h| find_rig(model, h)).transpose()?;
+    build_rigged(model, rig)
+}
+
+pub(super) fn build_rigged(model: &Model, rig: Option<Rig<'_>>) -> Result<Yaml, String> {
     let paths: Vec<String> = (0..model.nodes.len()).map(|n| model.path(n)).collect();
     let hashes: Vec<u32> = paths.iter().map(|p| crc32(p)).collect();
     let mut rest: Vec<Transform> = model.nodes.iter().map(|n| n.local).collect();
     rest[0] = Transform::IDENTITY;
     let mut pose = rest.clone();
-    let described = human
-        .map(|h| build_human(model, h, &hashes, &mut pose))
+    let described = rig
+        .map(|r| build_human(model, r, &hashes, &mut pose))
         .transpose()?;
     let Human { yaml: human, nodes } = described.unwrap_or_else(|| Human {
         yaml: empty_human(),
@@ -477,25 +493,20 @@ pub fn build(model: &Model, human: Option<&HumanDescription>) -> Result<Yaml, St
     ]))
 }
 
-fn build_human(
-    model: &Model,
-    description: &HumanDescription,
-    hashes: &[u32],
-    pose: &mut [Transform],
-) -> Result<Human, String> {
+fn find_rig<'a>(model: &Model, description: &'a HumanDescription) -> Result<Rig<'a>, String> {
     let by_name: HashMap<&str, usize> = {
         let named = model.nodes.iter().enumerate().skip(1).rev();
         named.map(|(i, n)| (n.name.as_str(), i)).collect()
     };
     let mut nodes = vec![None; BONE_NAMES.len()];
-    let mut limits: Vec<Option<&MuscleRange>> = vec![None; BONE_NAMES.len()];
+    let mut limits: Vec<Option<MuscleRange>> = vec![None; BONE_NAMES.len()];
     for b in &description.bones {
         let human = b.human.replace(' ', "");
         let Some(bone) = bone_index(&human) else {
             return Err(format!("unknown human bone {}", b.human));
         };
         nodes[bone] = by_name.get(b.bone.as_str()).copied();
-        limits[bone] = b.limit.as_ref();
+        limits[bone].clone_from(&b.limit);
     }
     let is_optional = |name: &str| {
         ["Chest", "Neck", "Shoulder", "Toes", "Eye", "Jaw"]
@@ -508,25 +519,51 @@ fn build_human(
             return Err(format!("no bone for {name}"));
         }
     }
-
-    if description.skeleton.is_empty() {
-        pose[1..].copy_from_slice(&model.bind_pose()[1..]);
-    }
-    for b in description.skeleton.iter().skip(1) {
-        if let Some(&n) = by_name.get(b.name.as_str()) {
-            pose[n] = Transform {
-                position: b.position,
-                rotation: qnorm(b.rotation),
-                scale: b.scale,
-            };
+    let t_pose = (!description.skeleton.is_empty()).then(|| {
+        let mut pose: Vec<Transform> = model.nodes.iter().map(|n| n.local).collect();
+        pose[0] = Transform::IDENTITY;
+        for b in description.skeleton.iter().skip(1) {
+            if let Some(&n) = by_name.get(b.name.as_str()) {
+                pose[n] = Transform {
+                    position: b.position,
+                    rotation: qnorm(b.rotation),
+                    scale: b.scale,
+                };
+            }
         }
+        pose
+    });
+    Ok(Rig {
+        description,
+        nodes,
+        limits,
+        t_pose,
+    })
+}
+
+fn build_human(
+    model: &Model,
+    rig: Rig<'_>,
+    hashes: &[u32],
+    pose: &mut [Transform],
+) -> Result<Human, String> {
+    let Rig {
+        description,
+        nodes,
+        limits,
+        t_pose,
+    } = rig;
+    let is_guessed = t_pose.is_none();
+    match t_pose {
+        Some(t_pose) => pose.copy_from_slice(&t_pose),
+        None => pose[1..].copy_from_slice(&model.bind_pose()[1..]),
     }
     let mut body = Body {
         model,
         nodes,
         posed: model.from_root(pose),
     };
-    if description.skeleton.is_empty() {
+    if is_guessed {
         straighten(&mut body, pose);
     }
 
@@ -556,7 +593,7 @@ fn build_human(
     let axes = skeleton.iter().filter(|&&n| n != top);
     let axes: Vec<Yaml> = axes
         .map(|n| match bone_at.get(n) {
-            Some(&b) => body.axes(b, limits[b]),
+            Some(&b) => body.axes(b, limits[b].as_ref()),
             None => {
                 let rest = Transform::IDENTITY.rotation;
                 axes_yaml(rest, rest, [1.0; 3], [[0.0; 3]; 2], DEFAULT_LENGTH)

@@ -127,7 +127,7 @@ pub struct Humanoid {
     pub leg_stretch: f32,
 }
 
-fn f3(v: Option<&Value>) -> Option<[f32; 3]> {
+pub(crate) fn f3(v: Option<&Value>) -> Option<[f32; 3]> {
     let v = v?;
     Some([
         v.get("x")?.as_f32()?,
@@ -136,7 +136,7 @@ fn f3(v: Option<&Value>) -> Option<[f32; 3]> {
     ])
 }
 
-fn f4(v: Option<&Value>) -> Option<[f32; 4]> {
+pub(crate) fn f4(v: Option<&Value>) -> Option<[f32; 4]> {
     let v = v?;
     Some([
         v.get("x")?.as_f32()?,
@@ -146,7 +146,7 @@ fn f4(v: Option<&Value>) -> Option<[f32; 4]> {
     ])
 }
 
-fn ints(v: Option<&Value>) -> Vec<i64> {
+pub(crate) fn ints(v: Option<&Value>) -> Vec<i64> {
     v.and_then(Value::as_array)
         .map(|a| a.iter().filter_map(Value::as_i64).collect())
         .unwrap_or_default()

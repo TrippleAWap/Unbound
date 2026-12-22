@@ -60,6 +60,11 @@ impl Joined {
         n
     }
 
+    /// Has `to` stand for an object that is removed.
+    pub fn replace(&mut self, n: usize, to: usize) {
+        self.into.insert(n, to);
+    }
+
     pub fn contains(&self, n: usize) -> bool {
         self.into.contains_key(&n)
     }

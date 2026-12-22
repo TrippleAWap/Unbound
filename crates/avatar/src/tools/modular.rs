@@ -21,7 +21,7 @@ const PC: &str = "VRChatAvatar30";
 
 macro_rules! scripts {
     ($($name:ident = $guid:literal, $label:literal;)*) => {
-        $(const $name: &str = $guid;)*
+        $(pub(super) const $name: &str = $guid;)*
         /// Script GUIDs and names of the components that are applied.
         const HANDLED: &[(&str, &str)] = &[$(($name, $label)),*];
     };
@@ -48,32 +48,33 @@ scripts! {
     PLATFORM_FILTER = "8c8a67d5c01849629fa90c3b2eded93f", "Platform Filter";
     OUTFIT_ROOT = "1895bf16884f4064f8e9550e7493c205", "Outfit Root";
     MOVE_INDEPENDENTLY = "a8d5b07828ba4eefb9acc305478369d0", "Move Independently";
+    SCALE_ADJUSTER = "09a660aa9d4e47d992adcac5a05dd808", "Scale Adjuster";
+    FLOOR_ADJUSTER = "ba18e6eae93342fd8774b3f3f132928a", "Floor Adjuster";
+    WORLD_FIXED_OBJECT = "0e2d9f1d69e34b92a96e6cc162770fad", "World Fixed Object";
+    WORLD_SCALE_OBJECT = "e113c01563a14226b5e863befe6fe769", "World Scale Object";
+    REPLACE_OBJECT = "7e949680c0864ee7b441d9b2c93b890b", "Replace Object";
+    GLOBAL_COLLIDER = "49bb23f95a7baca4186efa68bc5891b6", "Global Collider";
+    RENAME_COLLISION_TAGS = "04802bf95b218724a9f4b97003067857", "Rename VRChat Collision Tags";
 }
 
-const NOT_HANDLED: [(&str, &str); 19] = [
+/// Components with nothing to do: VRChat converts Unity's constraints when it loads an avatar,
+/// and the other two only matter to other platforms and to the editor.
+const NOTHING_TO_DO: [(&str, &str); 3] = [
     ("e362b3df8a3d478c82bf5ffe18f622e6", "Convert Constraints"),
-    ("ba18e6eae93342fd8774b3f3f132928a", "Floor Adjuster"),
-    ("49bb23f95a7baca4186efa68bc5891b6", "Global Collider"),
-    ("229dd561ca024a6588e388160921a70f", "Merge Motion"),
-    ("d1d979d3cedd4ddd969f414e2ea04fb8", "MMD Layer Control"),
-    ("cd2b9ca1994e4dfcb0745960305b0b5f", "Native Facial Tracking"),
-    (
-        "04802bf95b218724a9f4b97003067857",
-        "Rename VRChat Collision Tags",
-    ),
-    ("7e949680c0864ee7b441d9b2c93b890b", "Replace Object"),
     (
         "934543afe4744213b5621aa13a67e3b4",
         "Sync Parameter Sequence",
     ),
     ("89c938d7d8a741df99f2eda501b3a6fe", "VRChat Settings"),
-    ("0e2d9f1d69e34b92a96e6cc162770fad", "World Fixed Object"),
-    ("e113c01563a14226b5e863befe6fe769", "World Scale Object"),
+];
+
+const NOT_HANDLED: [(&str, &str); 8] = [
+    ("229dd561ca024a6588e388160921a70f", "Merge Motion"),
+    ("d1d979d3cedd4ddd969f414e2ea04fb8", "MMD Layer Control"),
+    ("cd2b9ca1994e4dfcb0745960305b0b5f", "Native Facial Tracking"),
     ("dc5f8bfae24244aeaedcd6c2bb7264f9", "Remove Vertex Color"),
     ("762726b8618cac7419e39bdc2b572b3d", "Mesh Cutter"),
     ("34bd6a44656b4f2aa58598c1d54e2454", "Reactive Move"),
-    ("09a660aa9d4e47d992adcac5a05dd808", "Scale Adjuster"),
-    ("208bfa7395e4c9f4292c64fb4545f1c0", "Material Changer"),
     ("660848d04d7443b5b6fcfb627e6be5ea", "Vertex Filter"),
     ("96a7b00b1dae4a02b61b29bf02241063", "Vertex Filter"),
 ];
@@ -88,11 +89,12 @@ pub(super) fn label(guid: &str) -> Option<(&'static str, bool)> {
         let mut list = list.iter();
         list.find(|(g, _)| *g == guid).map(|(_, l)| *l)
     };
-    let handled = find(HANDLED).map(|l| (l, true));
+    let handled = find(HANDLED).or_else(|| find(&NOTHING_TO_DO));
+    let handled = handled.map(|l| (l, true));
     handled.or_else(|| find(&NOT_HANDLED).map(|l| (l, false)))
 }
 
-fn components(scene: &Scene, script: &str) -> Vec<(usize, i64)> {
+pub(super) fn components(scene: &Scene, script: &str) -> Vec<(usize, i64)> {
     scene
         .components()
         .filter(|(_, d)| asset(&d.body, "m_Script").as_deref() == Some(script))
@@ -100,17 +102,17 @@ fn components(scene: &Scene, script: &str) -> Vec<(usize, i64)> {
         .collect()
 }
 
-fn component_of<'s>(scene: &'s Scene, n: usize, script: &str) -> Option<&'s Node> {
+pub(super) fn component_of<'s>(scene: &'s Scene, n: usize, script: &str) -> Option<&'s Node> {
     let mut parts = scene.parts(n).map(|d| &d.body);
     parts.find(|b| asset(b, "m_Script").as_deref() == Some(script))
 }
 
-fn body(scene: &Scene, id: i64) -> &Node {
+pub(super) fn body(scene: &Scene, id: i64) -> &Node {
     &scene.docs.get(id).expect("listed by the scene").body
 }
 
 /// The object an `AvatarObjectReference` field names.
-fn object(scene: &Scene, body: &Node, field: &str) -> Option<usize> {
+pub(super) fn object(scene: &Scene, body: &Node, field: &str) -> Option<usize> {
     let r = body.get(field)?;
     if let Some(n) = scene.target(r, "targetObject") {
         return Some(n);
@@ -1024,13 +1026,17 @@ pub(super) fn head_accessories(scene: &Scene) -> Vec<usize> {
 
 /// Keeps the PhysBones above a blocker from moving it.
 pub(super) fn block_physbones(scene: &mut Scene) {
-    let blocked = components(scene, PHYSBONE_BLOCKER);
+    let blockers = components(scene, PHYSBONE_BLOCKER).into_iter();
+    let blocked: Vec<usize> = blockers
+        .map(|(n, _)| n)
+        .chain(scene.made.iter().copied())
+        .collect();
     for (n, id) in scene.of_class("VRCPhysBone") {
         let root = scene.moving_root(n, id);
         let transforms: Vec<Node> = blocked
             .iter()
-            .filter(|(b, _)| *b != root && scene.is_inside(*b, root))
-            .map(|(b, _)| local_ref(scene.objects[*b].transform))
+            .filter(|&&b| b != root && scene.is_inside(b, root))
+            .map(|&b| local_ref(scene.objects[b].transform))
             .collect();
         if let Some(b) = scene.docs.body_mut(id).filter(|_| !transforms.is_empty()) {
             b.entry("ignoreTransforms").items_mut().extend(transforms);

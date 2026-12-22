@@ -26,8 +26,8 @@ use super::scene::Scene;
 use super::{Avatar, Links, parameter_names};
 
 const FEATURE: &str = "d9e94e501a2d4c95bff3d5601013d923";
-const NOT_HANDLED: [(&str, &str); 5] = [
-    ("8028d33728ef49f5b9d44b564480aeff", "Global Collider"),
+pub(super) const GLOBAL_COLLIDER: &str = "8028d33728ef49f5b9d44b564480aeff";
+const NOT_HANDLED: [(&str, &str); 4] = [
     ("2d4cd252f8c146639507ecd55bc2b48a", "Haptic Plug"),
     ("703106f8586c4f64b5aa39b6b4676684", "Haptic Socket"),
     ("f70fb861c8004cd4b5af94fd3fd7da0e", "Haptic Touch Receiver"),
@@ -46,7 +46,9 @@ const EDITOR_ONLY: [&str; 4] = [
 const IS_LOCAL: &str = "IsLocal";
 
 pub(super) fn is_component(guid: &str) -> bool {
-    guid == FEATURE || EDITOR_ONLY.contains(&guid) || label(guid).is_some()
+    [FEATURE, GLOBAL_COLLIDER].contains(&guid)
+        || EDITOR_ONLY.contains(&guid)
+        || label(guid).is_some()
 }
 
 /// The name of a component that isn't applied.

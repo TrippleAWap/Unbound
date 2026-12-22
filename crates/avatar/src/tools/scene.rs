@@ -11,6 +11,7 @@ use import::yaml_edit::{flag, local_ref, map_of, text, vector};
 use super::docs::{self, Docs, items, local, string};
 use crate::session::script_of;
 
+const GAME_OBJECT: i32 = 1;
 const TRANSFORM: i32 = 4;
 const RECT_TRANSFORM: i32 = 224;
 const MONO_BEHAVIOUR: i32 = 114;
@@ -82,6 +83,8 @@ pub(super) struct Scene {
     pub docs: Docs,
     pub objects: Vec<Object>,
     pub root: usize,
+    /// Objects the tools made, which PhysBones must leave alone.
+    pub made: Vec<usize>,
     of_id: HashMap<i64, usize>,
     scripts: HashMap<i64, String>,
 }
@@ -155,6 +158,7 @@ impl Scene {
             docs,
             objects,
             root,
+            made: Vec::new(),
             of_id,
             scripts,
         };
@@ -274,6 +278,60 @@ impl Scene {
         self.objects[n].local = parent.relative(world);
     }
 
+    fn free_name(&self, parent: usize, name: &str) -> String {
+        let numbered = (1..).map(|copy| format!("{name}${copy}"));
+        let mut names = std::iter::once(name.to_string()).chain(numbered);
+        let free = names.find(|name| self.child(parent, name).is_none());
+        free.expect("some name is free")
+    }
+
+    /// Makes an empty object under `parent`.
+    pub fn add_object(&mut self, parent: usize, name: &str, local: Pose) -> usize {
+        let n = self.objects.len();
+        let name = self.free_name(parent, name);
+        let above = &self.objects[parent];
+        let path = match above.path.as_str() {
+            "" => name.clone(),
+            path => format!("{path}/{name}"),
+        };
+        let layer = self.docs.get(above.game_object);
+        let layer = layer.map_or(0, |d| docs::integer(&d.body, "m_Layer"));
+        let game_object = self.docs.free_id(&["tool object", &path]);
+        let body = map_of([
+            ("m_ObjectHideFlags", text(0)),
+            ("serializedVersion", text(6)),
+            ("m_Layer", text(layer)),
+            ("m_TagString", text("Untagged")),
+        ]);
+        self.docs.push(GAME_OBJECT, game_object, "GameObject", body);
+        let transform = self.docs.free_id(&["tool transform", &path]);
+        let body = map_of([
+            ("m_ObjectHideFlags", text(0)),
+            ("m_GameObject", local_ref(game_object)),
+        ]);
+        self.docs.push(TRANSFORM, transform, "Transform", body);
+        self.of_id.extend([(game_object, n), (transform, n)]);
+        self.objects.push(Object {
+            name,
+            parent: Some(parent),
+            children: Vec::new(),
+            local,
+            active: true,
+            components: Vec::new(),
+            game_object,
+            transform,
+            path,
+            removed: false,
+        });
+        self.objects[parent].children.push(n);
+        self.made.push(n);
+        n
+    }
+
+    pub fn is_shown(&self, n: usize) -> bool {
+        self.ancestors(n).all(|a| self.objects[a].active)
+    }
+
     /// Moves `n` under `parent`, where it stays in the world. An animation couldn't tell two
     /// children of one name apart, so the newcomer is renamed.
     pub fn attach(&mut self, n: usize, parent: usize) {
@@ -281,12 +339,7 @@ impl Scene {
         if let Some(old) = self.objects[n].parent {
             self.objects[old].children.retain(|&c| c != n);
         }
-        let base = self.objects[n].name.clone();
-        let mut copy = 1;
-        while self.child(parent, &self.objects[n].name).is_some() {
-            self.objects[n].name = format!("{base}${copy}");
-            copy += 1;
-        }
+        self.objects[n].name = self.free_name(parent, &self.objects[n].name);
         self.objects[n].parent = Some(parent);
         self.objects[parent].children.push(n);
         self.set_world(n, &world);

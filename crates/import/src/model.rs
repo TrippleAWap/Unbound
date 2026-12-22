@@ -21,6 +21,7 @@ mod humanoid_map;
 pub mod ids;
 pub mod normals;
 pub mod pmx;
+pub mod reposed;
 pub mod settings;
 pub mod standalone;
 
