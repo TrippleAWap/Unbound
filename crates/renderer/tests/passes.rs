@@ -170,6 +170,7 @@ fn draw(name: &str, top: &str, all: Option<&str>, backend: BackendKind) -> Optio
                 .take(if all.is_some() { 2 } else { 1 }))
             .map(|m| Some(m.to_string()))
             .collect(),
+            skinned: true,
             blend_shape_weights: Vec::new(),
             component_id: 3,
         }],

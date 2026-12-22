@@ -60,6 +60,8 @@ pub fn write(assets: &BTreeMap<String, PackageAsset>, out: impl Write) -> Result
     let mut gz = flate2::write::GzEncoder::new(out, flate2::Compression::fast());
     for (guid, a) in assets {
         if let Some(d) = &a.data {
+            let converted = crate::mesh_cache::decode(d).map(|m| crate::mesh_yaml::file(&m));
+            let d = converted.as_deref().unwrap_or(d);
             entry(&mut gz, &format!("{guid}/asset"), d).map_err(io)?;
         }
         if let Some(m) = &a.meta {

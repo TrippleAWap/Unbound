@@ -5,6 +5,7 @@ use std::sync::Arc;
 use builder::typetrees::{Script, TypeTrees};
 use import::avatar::{Avatar, MaterialAsset, Node as AvatarNode, Renderer};
 use import::controller::{Descriptor, ExpressionParameter, descriptor, expression_parameters};
+use import::flatten::any_document;
 use import::menu::{MenuTree, expressions_menu};
 use import::project::Project;
 use import::unitypackage::PackageAsset;
@@ -245,13 +246,19 @@ fn component(trees: &TypeTrees, node: usize, d: &Document) -> Component {
     }
 }
 
-/// Every avatar prefab of a package (with a VRCAvatarDescriptor), by path.
+/// Every avatar prefab of a package (with a VRCAvatarDescriptor, its own or one of a prefab it
+/// is made of), by path.
 pub fn avatar_prefabs(project: &Project) -> Vec<String> {
+    let describes = |d: &Document| {
+        d.class_id == 114
+            && script_of(project.trees(), &d.body)
+                .is_some_and(|s| s.class_name == "VRCAvatarDescriptor")
+    };
     let mut all: Vec<String> = project
         .assets
         .iter()
         .filter(|(_, a)| a.path.ends_with(".prefab"))
-        .filter(|(g, _)| matches!(descriptor(project, g), Ok(Some(_))))
+        .filter(|(g, _)| any_document(project, g, &describes))
         .map(|(_, a)| a.path.clone())
         .collect();
     all.sort();
@@ -759,7 +766,7 @@ impl Session {
             .renderers
             .iter()
             .position(|r| r.node == n)
-            .ok_or_else(|| format!("{address} has no skinned mesh"))
+            .ok_or_else(|| format!("{address} has no mesh"))
     }
 
     /// Blend shape names of a renderer, by channel.
@@ -1145,7 +1152,7 @@ impl Session {
             *b = body;
             Ok(())
         })?;
-        if matches!(class, 95 | 137) {
+        if matches!(class, 23 | 33 | 95 | 137) {
             return self.reload();
         }
         self.refresh_component(id)?;
@@ -1276,7 +1283,7 @@ impl Session {
             })?;
             remove_objects(y, &HashSet::from([id]))
         })?;
-        if class == 137 {
+        if matches!(class, 23 | 33 | 137) {
             return self.reload();
         }
         self.reload_components()

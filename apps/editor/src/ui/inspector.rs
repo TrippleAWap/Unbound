@@ -444,7 +444,8 @@ fn mesh_section(
     let mesh = r.mesh.as_ref().and_then(|(g, _)| av.meshes.get(g)).cloned();
     let tris = mesh.as_ref().map_or(0, |m| m.indices.len() / 3);
     let facts = format!("{} tris", thousands(tris));
-    if component(ui, p, collapsed, "Skinned mesh", &facts, None) {
+    let title = if r.skinned { "Skinned mesh" } else { "Mesh" };
+    if component(ui, p, collapsed, title, &facts, None) {
         body(ui, |ui| {
             row(ui, p, "Enabled", "", |ui| {
                 let mut enabled = r.enabled;
@@ -457,7 +458,9 @@ fn mesh_section(
             });
             let name = mesh.as_ref().map_or("missing".into(), |m| m.name.clone());
             kv(ui, p, "Mesh", elide(&name, 28));
-            kv(ui, p, "Bones", r.bones.len().to_string());
+            if r.skinned {
+                kv(ui, p, "Bones", r.bones.len().to_string());
+            }
         });
     }
     let shapes = pr.session.blend_shapes(ri);

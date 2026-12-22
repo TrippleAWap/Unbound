@@ -141,6 +141,9 @@ impl Project {
         let Some(data) = &a.data else {
             return Ok(None);
         };
+        if let Some(mesh) = crate::mesh_cache::decode(data) {
+            return Ok(Some(vec![crate::mesh_yaml::document(&mesh)]));
+        }
         if !data.starts_with(b"%YAML") {
             return Ok(None);
         }

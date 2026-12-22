@@ -533,7 +533,7 @@ fn sample_curves(b: &Bindings, clip: &Clip, t: f32, out: &mut Sample) -> ApplyRe
             }
             continue;
         }
-        if !matches!(bind.class_id, 1 | 4 | 137) {
+        if !matches!(bind.class_id, 1 | 4 | 23 | 137) {
             rep.non_visual += 1;
             continue;
         }
@@ -546,8 +546,8 @@ fn sample_curves(b: &Bindings, clip: &Clip, t: f32, out: &mut Sample) -> ApplyRe
         let a = bind.attribute.as_str();
         let prop = match (bind.class_id, renderer) {
             (1, _) if a == "m_IsActive" => Some(Prop::Active(node)),
-            (137, Some(r)) if a == "m_Enabled" => Some(Prop::Enabled(r)),
-            (137, Some(r)) => {
+            (23 | 137, Some(r)) if a == "m_Enabled" => Some(Prop::Enabled(r)),
+            (23 | 137, Some(r)) => {
                 if let Some(name) = a.strip_prefix("blendShape.") {
                     channel(&b.channels[r], name).map(|ch| Prop::Blend(r, ch))
                 } else if let Some(prop) = a.strip_prefix("material.") {
@@ -1375,6 +1375,7 @@ mod tests {
                 bones: Vec::new(),
                 root_bone: None,
                 materials: vec![Some("a".into()), Some("b".into())],
+                skinned: true,
                 blend_shape_weights: Vec::new(),
                 component_id: 0,
             }],

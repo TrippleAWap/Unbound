@@ -2,7 +2,7 @@
 //!
 //! Limits: <https://creators.vrchat.com/avatars/avatar-performance-ranking-system/> (PC table,
 //! read Dec 21, 2026). Disabled objects count too. Past a stat's Poor limit the avatar is Very
-//! Poor. Not counted yet: bounds, basic meshes, constraint depth, particles in flight, trails,
+//! Poor. Not counted yet: bounds, constraint depth, particles in flight, trails,
 //! cloth, physics.
 
 use std::collections::BTreeSet;
@@ -102,6 +102,7 @@ pub fn stats(s: &Session) -> Vec<Stat> {
         }
         bones.extend(r.bones.iter().flatten());
     }
+    let skinned = av.renderers.iter().filter(|r| r.skinned).count();
     let kinds = |f: &dyn Fn(&str) -> bool| s.components().iter().filter(|c| f(&c.kind)).count();
     let physbones = || s.components().iter().filter(|c| c.kind == "VRCPhysBone");
     let transforms = physbones().map(|c| affected(av, c.node, &c.body)).sum();
@@ -115,7 +116,8 @@ pub fn stats(s: &Session) -> Vec<Stat> {
     };
     vec![
         stat(TRIANGLES, triangles, [32_000, 70_000, 70_000, 70_000]),
-        stat("Skinned meshes", av.renderers.len(), [1, 2, 8, 16]),
+        stat("Skinned meshes", skinned, [1, 2, 8, 16]),
+        stat("Basic meshes", av.renderers.len() - skinned, [4, 8, 16, 24]),
         stat(MATERIAL_SLOTS, slots, [4, 8, 16, 32]),
         stat("Bones", bones.len(), [75, 150, 256, 400]),
         stat("PhysBone components", physbones().count(), [4, 8, 16, 32]),

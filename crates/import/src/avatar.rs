@@ -1,13 +1,15 @@
 //! Assembles an avatar from a prefab: its transform hierarchy, renderers, and the meshes and
 //! materials they use (by asset GUID).
 //!
-//! Not yet: nested prefab instances (`PrefabInstance`, stripped objects), MeshRenderer +
-//! MeshFilter pairs (only skinned renderers are collected), and MonoBehaviour components.
+//! Prefabs made of other prefabs or model files are to be flattened first
+//! ([`crate::flatten`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use unity_assets::classes::{GameObject, Material, PPtr, SkinnedMeshRenderer, Transform};
+use unity_assets::classes::{
+    GameObject, Material, MeshFilter, MeshRenderer, PPtr, SkinnedMeshRenderer, Transform,
+};
 use unity_assets::mesh::Mesh;
 use unity_assets::reader::Endian;
 
@@ -37,7 +39,7 @@ pub struct Node {
     pub game_object_id: i64,
 }
 
-/// A skinned mesh renderer.
+/// A renderer of a mesh.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Renderer {
     /// Node of the renderer's GameObject.
@@ -52,6 +54,8 @@ pub struct Renderer {
     pub root_bone: Option<usize>,
     /// Material asset GUIDs per submesh slot.
     pub materials: Vec<Option<String>>,
+    /// SkinnedMeshRenderer (moved by bones and blend shapes), not MeshRenderer.
+    pub skinned: bool,
     /// Blend shape weights (0–100) per channel.
     pub blend_shape_weights: Vec<f32>,
     /// File ID of the component in the prefab.
@@ -74,7 +78,7 @@ pub struct MaterialAsset {
 pub struct Avatar {
     /// Transform nodes; index 0 is the root.
     pub nodes: Vec<Node>,
-    /// Skinned mesh renderers.
+    /// Mesh renderers.
     pub renderers: Vec<Renderer>,
     /// Meshes by GUID; copies of an avatar share them.
     pub meshes: BTreeMap<String, Arc<Mesh>>,
@@ -123,7 +127,8 @@ fn value(o: &Object) -> Result<&unity_assets::value::Value, String> {
         .ok_or_else(|| format!("no type tree for class {}", o.class_id))
 }
 
-/// Loads the prefab at `prefab_path` and everything its renderers reference.
+/// Loads the prefab at `prefab_path` and everything its renderers reference. In `project`, the
+/// prefab becomes a plain one ([`crate::flatten`]).
 pub fn load(project: &mut Project, prefab_path: &str) -> Result<Avatar, String> {
     load_cached(project, prefab_path, None)
 }
@@ -135,7 +140,10 @@ pub fn load_cached(
     prefab_path: &str,
     cache: Option<&std::path::Path>,
 ) -> Result<Avatar, String> {
-    reload(project, prefab_path, cache, Avatar::default())
+    let warnings = crate::flatten::flatten(project, prefab_path)?;
+    let mut avatar = reload(project, prefab_path, cache, Avatar::default())?;
+    avatar.warnings.splice(0..0, warnings);
+    Ok(avatar)
 }
 
 /// [`load_cached`], taking the meshes and materials already decoded in `old` instead of
@@ -158,7 +166,7 @@ pub fn reload(
     };
     if objects.iter().any(|o| o.class_id == 1001 || o.stripped) {
         av.warnings
-            .push("nested prefab instances are not applied yet".into());
+            .push("parts of the prefab that come from other prefabs are left out".into());
     }
     let by_id: HashMap<i64, &Object> = objects.iter().map(|o| (o.file_id, o)).collect();
 
@@ -235,7 +243,6 @@ pub fn reload(
         .map(|(i, n)| (n.game_object_id, i))
         .collect();
 
-    // Skinned mesh renderers.
     let guid_of = |p: &Project, ptr: &PPtr| -> Option<String> {
         p.guid_for_file_id(i64::from(ptr.file_id))
             .map(str::to_owned)
@@ -264,7 +271,37 @@ pub fn reload(
                 .iter()
                 .map(|m| guid_of(project, m))
                 .collect(),
+            skinned: true,
             blend_shape_weights: smr.blend_shape_weights.clone(),
+            component_id: o.file_id,
+        });
+    }
+    let mut mesh_of: HashMap<i64, PPtr> = HashMap::new();
+    for o in objects.iter().filter(|o| o.class_id == 33 && !o.stripped) {
+        let f = MeshFilter::from_value(value(o)?).map_err(|e| e.to_string())?;
+        mesh_of.insert(f.game_object.path_id, f.mesh);
+    }
+    for o in objects.iter().filter(|o| o.class_id == 23 && !o.stripped) {
+        let r = MeshRenderer::from_value(value(o)?).map_err(|e| e.to_string())?;
+        let object = r.base.game_object.path_id;
+        let Some(&node) = node_of_go.get(&object) else {
+            continue;
+        };
+        let mesh = mesh_of.get(&object).filter(|m| !m.is_null());
+        av.renderers.push(Renderer {
+            node,
+            enabled: r.base.enabled,
+            mesh: mesh.and_then(|m| Some((guid_of(project, m)?, m.path_id))),
+            bones: Vec::new(),
+            root_bone: None,
+            materials: r
+                .base
+                .materials
+                .iter()
+                .map(|m| guid_of(project, m))
+                .collect(),
+            skinned: false,
+            blend_shape_weights: Vec::new(),
             component_id: o.file_id,
         });
     }
@@ -295,6 +332,10 @@ pub fn reload(
     let cached: Vec<(Option<std::path::PathBuf>, Option<Mesh>)> = mesh_guids
         .iter()
         .map(|g| {
+            let made = project.assets.get(g).and_then(|a| a.data.as_deref());
+            if let Some(m) = made.and_then(crate::mesh_cache::decode) {
+                return (None, Some(m));
+            }
             let path = cache.and_then(|dir| mesh_cache_path(project, g, dir));
             let mesh = path
                 .as_deref()
@@ -426,7 +467,7 @@ fn mesh_from_objects(objects: &[Object]) -> Result<Mesh, String> {
     let o = objects
         .iter()
         .find(|o| o.class_id == 43)
-        .ok_or("no Mesh in the asset (model files are not imported yet)")?;
+        .ok_or("no Mesh in the asset")?;
     Mesh::from_value(value(o)?, Endian::Little, None).map_err(|e| e.to_string())
 }
 

@@ -34,6 +34,8 @@ pub struct Settings {
     pub blend_shapes: bool,
     pub visibility: bool,
     pub materials: bool,
+    /// Look for materials in the project before using the file's own.
+    pub search_materials: bool,
     pub build: BuildOptions,
     /// Materials used in place of the file's own, by name.
     pub remapped_materials: HashMap<String, AssetRef>,
@@ -120,6 +122,7 @@ impl Default for Settings {
             blend_shapes: true,
             visibility: true,
             materials: true,
+            search_materials: false,
             build: BuildOptions::default(),
             remapped_materials: HashMap::new(),
             rig: Rig::Generic,
@@ -149,6 +152,7 @@ impl Settings {
         s.visibility = switch("meshes", "importVisibility", true);
         s.materials = switch("materials", "materialImportMode", true)
             && switch("materials", "importMaterials", true);
+        s.search_materials = !switch("materials", "materialLocation", false);
         let normal_mode = |key: &str, or: f32| match number("tangentSpace", key, or) as i32 {
             1 => Normals::Calculate,
             2 => Normals::None,

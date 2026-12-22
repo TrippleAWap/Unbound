@@ -11,6 +11,7 @@ use unity_assets::mesh::{
 
 use crate::math::{Quat, Vec3, add, cross, dot, normalize, qconj, qmul, qrotate, scale, sub};
 
+pub mod assets;
 pub mod avatar;
 pub mod fbx;
 mod humanoid_map;
