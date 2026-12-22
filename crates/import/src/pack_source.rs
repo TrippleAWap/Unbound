@@ -6,8 +6,10 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use builder::pack::{Loaded, PACKED_VERSION, ShaderBuild, Source};
+use builder::pack::{BUILTIN_EXTRA_GUID, Loaded, PACKED_VERSION, ShaderBuild, Source};
+use builder::shader_library::{ShaderLibrary, shader_name};
 use unity_assets::typehash::{Md4, script_file_id, type_tree_hash};
 
 use crate::project::Project;
@@ -36,6 +38,36 @@ pub struct ShaderDirs {
     pub cg_includes: PathBuf,
     /// Per-variant compile cache.
     pub cache_dir: Option<PathBuf>,
+    /// The package's shaders and Unity's built-in ones (beside `cg_includes`), by name.
+    pub library: Arc<ShaderLibrary>,
+}
+
+impl ShaderDirs {
+    /// Finds the shaders of `project` and Unity's by name; writes nothing.
+    pub fn new(
+        project: &Project,
+        project_root: PathBuf,
+        cg_includes: PathBuf,
+        cache_dir: Option<PathBuf>,
+    ) -> Self {
+        let mut library = ShaderLibrary::default();
+        for a in project.assets.values() {
+            if a.path.to_ascii_lowercase().ends_with(".shader")
+                && let Some(data) = &a.data
+            {
+                library.insert(&String::from_utf8_lossy(data), project_root.join(&a.path));
+            }
+        }
+        if let Some(builtin) = cg_includes.parent() {
+            library.index(builtin);
+        }
+        ShaderDirs {
+            project_root,
+            cg_includes,
+            cache_dir,
+            library: Arc::new(library),
+        }
+    }
 }
 
 /// A package shader and the keyword sets of the materials using it.
@@ -78,14 +110,13 @@ pub fn shader_jobs<'m>(
 /// A package texture to encode for PC ahead of packing.
 #[derive(Debug, Clone)]
 pub struct TextureJob {
-    /// Asset path of the `.png`.
+    /// Asset path.
     pub path: String,
-    pub png: crate::unitypackage::Bytes,
+    pub file: crate::unitypackage::Bytes,
     pub settings: crate::texture::ImportSettings,
 }
 
-/// The package PNGs among `guids` (deduplicated, path order) that a pack encodes as Texture2D:
-/// cubemaps and other formats are skipped, as a pack leaves them out.
+/// The package textures among `guids` (deduplicated, path order) that a pack encodes.
 pub fn texture_jobs<'g>(
     project: &Project,
     guids: impl IntoIterator<Item = &'g str>,
@@ -95,23 +126,20 @@ pub fn texture_jobs<'g>(
         let Some(a) = project.assets.get(guid) else {
             continue;
         };
-        if !a.path.to_ascii_lowercase().ends_with(".png") || by_path.contains_key(&a.path) {
+        if !crate::texture::is_texture(&a.path) || by_path.contains_key(&a.path) {
             continue;
         }
-        let (Some(png), Some(meta)) = (&a.data, &a.meta) else {
+        let (Some(file), Some(meta)) = (&a.data, &a.meta) else {
             continue;
         };
         let Ok(settings) = crate::texture::ImportSettings::from_meta(meta) else {
             continue;
         };
-        if settings.cubemap {
-            continue;
-        }
         by_path.insert(
             a.path.clone(),
             TextureJob {
                 path: a.path.clone(),
-                png: png.clone(),
+                file: file.clone(),
                 settings,
             },
         );
@@ -121,7 +149,7 @@ pub fn texture_jobs<'g>(
 
 /// Encodes a [`TextureJob`] into `cache_dir` as a pack does.
 pub fn build_texture_job(job: &TextureJob, cache_dir: &Path) -> Result<(), String> {
-    crate::texture::import_2d_pc_cached(&job.png, &job.settings, Some(cache_dir))
+    crate::texture::import_2d_pc_cached(&job.file, &job.settings, Some(cache_dir))
         .map(|_| ())
         .map_err(|e| format!("{}: {e}", job.path))
 }
@@ -241,6 +269,8 @@ fn encode_object(class_id: i32, tree_hash: &[u8; 16], value: &[u8]) -> Vec<u8> {
 
 /// File ID of the Texture2D a texture importer makes.
 const TEXTURE_FILE_ID: i64 = 2_800_000;
+/// File ID of the Cubemap a texture importer makes.
+const CUBEMAP_FILE_ID: i64 = 8_900_000;
 /// File ID of the Shader a shader importer makes.
 const SHADER_FILE_ID: i64 = 4_800_000;
 
@@ -323,7 +353,7 @@ impl PackageSource<'_> {
             })
     }
 
-    /// A PNG imported for PC as a Texture2D.
+    /// A texture file imported for PC as a Texture2D or Cubemap.
     fn texture(&self, guid: &str, path: &str) -> Result<Loaded, String> {
         let a = &self.project.assets[guid];
         let meta = a
@@ -331,29 +361,20 @@ impl PackageSource<'_> {
             .as_deref()
             .ok_or_else(|| format!("{path}: no .meta"))?;
         let settings = crate::texture::ImportSettings::from_meta(meta)?;
-        if settings.cubemap {
-            return Ok(Loaded::Unsupported(format!(
-                "cubemaps are not packed yet: {path}"
-            )));
-        }
         let data = a
             .data
             .as_deref()
             .ok_or_else(|| format!("{path}: no data"))?;
         let t = crate::texture::import_2d_pc_cached(data, &settings, self.texture_cache.as_deref())
             .map_err(|e| format!("{path}: {e}"))?;
-        let name = path
-            .rsplit('/')
-            .next()
-            .and_then(|f| f.rsplit_once('.').map(|(n, _)| n))
-            .unwrap_or(path);
         let value = builder::texture::texture_2d(
             self.project.trees(),
             &builder::texture::Texture2DDesc {
-                name,
+                name: stem(path),
                 width: t.width,
                 height: t.height,
                 format: t.format,
+                cube: settings.cubemap,
                 levels: &t.levels,
                 srgb: settings.srgb,
                 filter: settings.filter as i32,
@@ -363,19 +384,73 @@ impl PackageSource<'_> {
             },
         )?;
         Ok(Loaded::Object {
-            class_id: builder::texture::TEXTURE_2D,
+            class_id: if settings.cubemap {
+                builder::texture::CUBEMAP
+            } else {
+                builder::texture::TEXTURE_2D
+            },
             value,
         })
     }
+
+    /// A sound file as an AudioClip.
+    fn audio(&self, guid: &str, path: &str) -> Result<Loaded, String> {
+        let a = &self.project.assets[guid];
+        let settings = match &a.meta {
+            Some(m) => crate::audio::ImportSettings::from_meta(m)?,
+            None => Default::default(),
+        };
+        let data = a.data.as_deref().ok_or("no data")?;
+        let ext = path.rsplit('.').next().unwrap_or("");
+        let clip = crate::audio::import(data, ext, &settings)?;
+        Ok(Loaded::Resource {
+            class_id: builder::audio::AUDIO_CLIP,
+            value: builder::audio::audio_clip(
+                self.project.trees(),
+                stem(path),
+                &clip,
+                settings.load,
+                settings.preload,
+            )?,
+            data: builder::audio::bank(&clip)?,
+        })
+    }
+
+    /// The `.shader` file of a shader asset, where [`Self::with_shaders`] can build it.
+    fn shader_file(&self, guid: &str, path_id: i64) -> Option<PathBuf> {
+        let dirs = self.shaders.as_ref()?;
+        if guid == BUILTIN_EXTRA_GUID {
+            let name = builder::builtin_shaders::shader_name(path_id)?;
+            return dirs.library.get(name).map(Path::to_path_buf);
+        }
+        Some(dirs.project_root.join(&self.project.assets.get(guid)?.path))
+    }
+
+    /// The shader asset called `name`, as (GUID, file ID): the package's, else Unity's.
+    fn shader_by_name(&self, name: &str) -> Option<(String, i64)> {
+        let file = self.shaders.as_ref()?.library.get(name)?;
+        let root = &self.shaders.as_ref()?.project_root;
+        if let Ok(path) = file.strip_prefix(root) {
+            let path = path.to_string_lossy().replace('\\', "/");
+            return Some((self.project.guid_of(&path)?.to_owned(), SHADER_FILE_ID));
+        }
+        let text = std::fs::read_to_string(file).ok()?;
+        let id = builder::builtin_shaders::shader_id(&shader_name(&text)?)?;
+        Some((BUILTIN_EXTRA_GUID.to_owned(), id))
+    }
+}
+
+/// The file name without its extension.
+fn stem(path: &str) -> &str {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    file.rsplit_once('.').map_or(file, |(n, _)| n)
 }
 
 /// What a binary (non-YAML) asset is, from its extension.
 fn binary_kind(path: &str) -> &'static str {
     let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
-        "png" | "tga" | "psd" | "jpg" | "jpeg" | "tif" | "tiff" | "bmp" | "exr" | "hdr" => {
-            "textures are not packed yet"
-        }
+        "exr" | "hdr" => "HDR textures are not packed yet",
         "fbx" | "obj" | "blend" | "dae" => "model files are not packed yet",
         "shader" => "shaders are built only with PackageSource::with_shaders",
         "cginc" => "include files are not assets",
@@ -386,6 +461,20 @@ fn binary_kind(path: &str) -> &'static str {
 impl Source for PackageSource<'_> {
     fn load(&mut self, guid: &str, path_id: i64) -> Result<Option<Loaded>, String> {
         let Some(asset) = self.project.assets.get(guid) else {
+            if guid == BUILTIN_EXTRA_GUID {
+                let loaded = crate::builtin::load(self.project.trees(), path_id)?;
+                return Ok(Some(match loaded {
+                    Some(Loaded::Shader) if self.shader_file(guid, path_id).is_none() => {
+                        Loaded::Unsupported(format!(
+                            "Unity's built-in shader {path_id}: its source is not in the built-in shaders folder"
+                        ))
+                    }
+                    Some(l) => l,
+                    None => Loaded::Unsupported(format!(
+                        "Unity's built-in asset {path_id} is not packed yet"
+                    )),
+                }));
+            }
             // A script in a DLL (the SDK's, chiefly): its file ID names the class.
             if let Some(script) = self.mono_script(path_id) {
                 return Ok(Some(script));
@@ -404,8 +493,21 @@ impl Source for PackageSource<'_> {
         self.parse(guid)?;
         let Some((docs, index)) = &self.docs[guid] else {
             let lower = path.to_ascii_lowercase();
-            if lower.ends_with(".png") && path_id == TEXTURE_FILE_ID {
-                return self.texture(guid, &path).map(Some);
+            if crate::texture::is_texture(&lower)
+                && matches!(path_id, TEXTURE_FILE_ID | CUBEMAP_FILE_ID)
+            {
+                // One bad file must not keep the avatar from being built.
+                return Ok(Some(match self.texture(guid, &path) {
+                    Ok(t) => t,
+                    Err(e) => Loaded::Unsupported(format!("texture not packed: {e}")),
+                }));
+            }
+            let ext = lower.rsplit('.').next().unwrap_or("");
+            if crate::audio::EXTENSIONS.contains(&ext) && path_id == crate::audio::AUDIO_FILE_ID {
+                return Ok(Some(match self.audio(guid, &path) {
+                    Ok(a) => a,
+                    Err(e) => Loaded::Unsupported(format!("sound not packed: {path}: {e}")),
+                }));
             }
             if lower.ends_with(".shader") && path_id == SHADER_FILE_ID && self.shaders.is_some() {
                 return Ok(Some(Loaded::Shader));
@@ -522,24 +624,44 @@ impl Source for PackageSource<'_> {
         }
     }
 
+    fn shader_fallbacks(&mut self, guid: &str, path_id: i64) -> Vec<(String, i64)> {
+        let mut chain: Vec<(String, i64)> = Vec::new();
+        let mut at = (guid.to_owned(), path_id);
+        loop {
+            let name = self
+                .shader_file(&at.0, at.1)
+                .and_then(|f| std::fs::read_to_string(f).ok())
+                .and_then(|t| shaderlab::parse(&t).ok())
+                .and_then(|s| s.fallback);
+            let Some(name) = name else { break };
+            // A name nothing has is no fallback, as in Unity.
+            let Some(next) = self.shader_by_name(&name) else {
+                break;
+            };
+            if next == (guid.to_owned(), path_id) || chain.contains(&next) {
+                break;
+            }
+            chain.push(next.clone());
+            at = next;
+        }
+        chain
+    }
+
     fn build_shader(
         &mut self,
         guid: &str,
-        _path_id: i64,
+        path_id: i64,
         material_keywords: &[Vec<String>],
     ) -> Result<ShaderBuild, String> {
         let dirs = self.shaders.as_ref().ok_or("shader building is off")?;
-        let path = self
-            .project
-            .assets
-            .get(guid)
-            .ok_or_else(|| format!("shader {guid} is not in the package"))?
-            .path
-            .clone();
+        let file = self
+            .shader_file(guid, path_id)
+            .ok_or_else(|| format!("shader {guid}:{path_id} is not in the package"))?;
+        let path = file.strip_prefix(&dirs.project_root).unwrap_or(&file);
         build_shader_job(
             dirs,
             &ShaderJob {
-                path,
+                path: path.to_string_lossy().replace('\\', "/"),
                 material_keywords: material_keywords.to_vec(),
             },
         )
@@ -563,11 +685,12 @@ fn build_shader_file(
         source_dir: file.parent().unwrap_or(Path::new(".")).to_path_buf(),
         material_keywords: material_keywords.to_vec(),
         cache_dir: dirs.cache_dir.clone(),
+        library: dirs.library.clone(),
     };
     let built = builder::shader::build_shader(&text, &opts)?;
     Ok(ShaderBuild {
         json: built.json,
-        builtin_dependencies: built.builtin_dependencies,
+        warnings: built.warnings,
     })
 }
 

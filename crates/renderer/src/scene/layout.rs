@@ -6,6 +6,7 @@
 use builder::shader::PassVariant;
 use serde_json::Value as Json;
 use shader_compiler::dxbc::{Binding, ConstantBuffer};
+use shader_compiler::unity::{Program, Stage};
 use shaderlab::PropertyKind;
 
 use crate::gpu::SamplerKey;
@@ -222,12 +223,15 @@ pub(crate) enum PassTarget {
 
 /// Everything a backend needs to build one compiled pass.
 pub(crate) struct PassLayout {
-    /// The original DXBC of the vertex and pixel programs.
-    pub dxbc: [Vec<u8>; 2],
+    /// The original DXBC of the vertex and pixel programs, then of the geometry, hull and
+    /// domain programs the pass has ([`Self::extra`]).
+    pub dxbc: Vec<Vec<u8>>,
+    /// What the programs after the first two are.
+    pub extra: Vec<Stage>,
     pub cbuffers: Vec<ConstantBuffer>,
     pub textures: Vec<TexSlot>,
-    /// [vertex, pixel].
-    pub stages: [StageMap; 2],
+    /// Registers of each program in [`Self::dxbc`].
+    pub stages: Vec<StageMap>,
     pub inputs: Vec<VertexInput>,
     pub state: PassState,
     /// The pass's `m_State`, which `state` was resolved from.
@@ -277,10 +281,13 @@ pub(crate) fn layout_pass(
     let is_depth = |name: &str, dim| {
         dim == TexDim::D2 && (name == CAMERA_DEPTH || (collector && name == SHADOW_MAP))
     };
-    let programs = [&v.vertex, &v.fragment];
+    let programs: Vec<&Program> = [&v.vertex, &v.fragment]
+        .into_iter()
+        .chain(v.extra.iter().map(|(_, p)| p))
+        .collect();
     let mut cbuffers: Vec<ConstantBuffer> = Vec::new();
     let mut tex_names: Vec<(String, TexDim)> = Vec::new();
-    let mut stages: [StageMap; 2] = Default::default();
+    let mut stages: Vec<StageMap> = programs.iter().map(|_| StageMap::default()).collect();
     for (si, p) in programs.iter().enumerate() {
         for b in &p.reflection.bindings {
             if b.bind_count != 1 {
@@ -410,7 +417,8 @@ pub(crate) fn layout_pass(
     }
     let state = resolve_state(&v.state, mv, target);
     Ok(PassLayout {
-        dxbc: [v.vertex.dxbc.clone(), v.fragment.dxbc.clone()],
+        dxbc: programs.iter().map(|p| p.dxbc.clone()).collect(),
+        extra: v.extra.iter().map(|(s, _)| *s).collect(),
         cbuffers,
         textures,
         stages,

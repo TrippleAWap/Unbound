@@ -1,5 +1,5 @@
-//! GrabPass: a transparent material grabs the frame drawn so far and redraws it with its
-//! channels swapped. Needs a D3D12 GPU and `fixtures/large/builtin_shaders-2022.3.22f1`.
+//! Kinds of passes: a GrabPass redrawn with its channels swapped, geometry and tessellation
+//! programs that move what they draw, and a UsePass. Needs a D3D12 GPU and `fixtures/large/builtin_shaders-2022.3.22f1`.
 #![cfg(feature = "gpu-tests")]
 
 use std::collections::BTreeMap;
@@ -10,6 +10,7 @@ use import::project::Project;
 use import::unitypackage::PackageAsset;
 use renderer::animate::AnimState;
 use renderer::assets::ShaderFiles;
+use renderer::backend::BackendKind;
 use renderer::scene::{Scene, SceneOptions};
 use renderer::shaders::ShaderCompiler;
 use renderer::uniforms::{Camera, Lighting};
@@ -73,8 +74,12 @@ fn builtin() -> Option<PathBuf> {
 fn shader_asset(name: &str, text: &str, guid: &str) -> PackageAsset {
     PackageAsset {
         path: format!("Assets/{name}.shader"),
-        data: Some(text.as_bytes().to_vec()),
-        meta: Some(format!("fileFormatVersion: 2\nguid: {guid}\n").into_bytes()),
+        data: Some(text.as_bytes().to_vec().into()),
+        meta: Some(
+            format!("fileFormatVersion: 2\nguid: {guid}\n")
+                .into_bytes()
+                .into(),
+        ),
     }
 }
 
@@ -128,15 +133,19 @@ fn quads() -> Mesh {
     }
 }
 
-#[test]
-fn grab_pass_sees_earlier_draws_right_side_up() {
+/// Draws two materials, one over the top half of the view and one (if any) over all of it.
+/// Pixels are 64×64 RGBA, rows from the top. `None`: no built-in shaders here.
+fn draw(name: &str, top: &str, all: Option<&str>, backend: BackendKind) -> Option<Vec<u8>> {
     let Some(builtin) = builtin() else {
         eprintln!("skipped: no builtin_shaders fixture");
-        return;
+        return None;
     };
     let mut assets = BTreeMap::new();
-    assets.insert(RED_GUID.to_string(), shader_asset("Red", RED, RED_GUID));
-    assets.insert(SWAP_GUID.to_string(), shader_asset("Swap", SWAP, SWAP_GUID));
+    assets.insert(RED_GUID.to_string(), shader_asset("Top", top, RED_GUID));
+    assets.insert(
+        SWAP_GUID.to_string(),
+        shader_asset("All", all.unwrap_or(RED), SWAP_GUID),
+    );
     let project = Project::from_assets(assets);
     let av = Avatar {
         nodes: vec![Node {
@@ -156,11 +165,15 @@ fn grab_pass_sees_earlier_draws_right_side_up() {
             mesh: Some(("mesh".into(), 0)),
             bones: Vec::new(),
             root_bone: None,
-            materials: vec![Some("red".into()), Some("swap".into())],
+            materials: (["red", "swap"]
+                .iter()
+                .take(if all.is_some() { 2 } else { 1 }))
+            .map(|m| Some(m.to_string()))
+            .collect(),
             blend_shape_weights: Vec::new(),
             component_id: 3,
         }],
-        meshes: BTreeMap::from([("mesh".to_string(), quads())]),
+        meshes: BTreeMap::from([("mesh".to_string(), quads().into())]),
         materials: BTreeMap::from([
             ("red".to_string(), material("Red", RED_GUID)),
             ("swap".to_string(), material("Swap", SWAP_GUID)),
@@ -169,9 +182,8 @@ fn grab_pass_sees_earlier_draws_right_side_up() {
         warnings: Vec::new(),
     };
 
-    let device =
-        renderer::backend::Device::open(renderer::backend::BackendKind::from_env(), None).unwrap();
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("grab_pass");
+    let device = renderer::backend::Device::open(backend, None).unwrap();
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let mut files = ShaderFiles::new(&project, &target.join("project"), &builtin).unwrap();
     let compiler = ShaderCompiler {
         env: Environment {
@@ -200,15 +212,97 @@ fn grab_pass_sees_earlier_draws_right_side_up() {
         far: 10.0,
         depth_texture: false,
     };
-    let (w, h) = (64u32, 64u32);
-    let px = scene.render(&camera, &Lighting::default(), 0.0, (w, h));
-    let at = |x: u32, y: u32| -> [u8; 3] {
-        let i = ((y * w + x) * 4) as usize;
-        [px[i], px[i + 1], px[i + 2]]
+    Some(scene.render(&camera, &Lighting::default(), 0.0, (64, 64)))
+}
+
+fn at(px: &[u8], x: usize, y: usize) -> [u8; 3] {
+    let i = (y * 64 + x) * 4;
+    [px[i], px[i + 1], px[i + 2]]
+}
+
+#[test]
+fn grab_pass_sees_earlier_draws_right_side_up() {
+    let Some(px) = draw("grab_pass", RED, Some(SWAP), BackendKind::from_env()) else {
+        return;
     };
     // Top half: red grabbed → blue. Bottom half: the clear color, red → blue, blue → green.
-    assert_eq!(at(32, 8), [0, 0, 255], "top");
-    let bottom = at(32, 56);
+    assert_eq!(at(&px, 32, 8), [0, 0, 255], "top");
+    let bottom = at(&px, 32, 56);
     assert_eq!(bottom[0], 0, "bottom {bottom:?}");
     assert!(bottom[1] > 100 && bottom[2] > 50, "bottom {bottom:?}");
+}
+
+#[test]
+fn a_used_pass_draws() {
+    let user = r#"Shader "Test/User" {
+SubShader { UsePass "Test/Red/BODY" }
+}"#;
+    let red = RED.replace("Pass {", "Pass { Name \"Body\"");
+    let Some(px) = draw("use_pass", user, Some(&red), BackendKind::from_env()) else {
+        return;
+    };
+    assert_eq!(at(&px, 32, 8), [255, 0, 0]);
+}
+
+/// Moves the quad from the top half to the bottom half, green, a tessellated or geometry
+/// program at a time. Direct3D 11 only.
+fn moved_down(name: &str, programs: &str) {
+    let shader = r#"Shader "Test/Moved" {
+Properties { _Down ("Down", Float) = 1 }
+SubShader { Pass {
+    CGPROGRAM
+    #pragma vertex vert
+    #pragma fragment frag
+    #include "UnityCG.cginc"
+    float _Down;
+    struct Point { float4 v : INTERNALTESSPOS; };
+    Point vert(float4 v : POSITION) { Point p; p.v = v; return p; }
+    float4 Moved(float4 v) { v.y -= _Down; return UnityObjectToClipPos(v); }
+    PROGRAMS
+    fixed4 frag() : SV_Target { return fixed4(0, 1, 0, 1); }
+    ENDCG
+} }
+}"#
+    .replace("PROGRAMS", programs);
+    // The red quad drawn after it must not go through its programs.
+    let Some(px) = draw(name, &shader, None, BackendKind::Dx11) else {
+        return;
+    };
+    assert_eq!(at(&px, 32, 56), [0, 255, 0], "bottom");
+    assert_ne!(at(&px, 32, 8), [0, 255, 0], "top");
+    let later = RED.replace("Geometry", "Geometry+1");
+    let px = draw(name, &shader, Some(&later), BackendKind::Dx11).unwrap();
+    assert_eq!(at(&px, 32, 8), [255, 0, 0], "a later draw");
+}
+
+#[test]
+fn geometry_programs_run() {
+    moved_down(
+        "geometry",
+        r#"#pragma geometry geo
+    struct Out { float4 pos : SV_POSITION; };
+    [maxvertexcount(3)] void geo(triangle Point p[3], inout TriangleStream<Out> s) {
+        for (int i = 0; i < 3; i++) { Out o; o.pos = Moved(p[i].v); s.Append(o); }
+    }"#,
+    );
+}
+
+#[test]
+fn tessellation_programs_run() {
+    moved_down(
+        "tessellation",
+        r#"#pragma hull hul
+    #pragma domain dom
+    struct Factors { float edge[3] : SV_TessFactor; float inside : SV_InsideTessFactor; };
+    Factors constants(InputPatch<Point, 3> p) {
+        Factors f; f.edge[0] = f.edge[1] = f.edge[2] = f.inside = 3; return f;
+    }
+    [domain("tri")] [partitioning("integer")] [outputtopology("triangle_cw")]
+    [patchconstantfunc("constants")] [outputcontrolpoints(3)]
+    Point hul(InputPatch<Point, 3> p, uint i : SV_OutputControlPointID) { return p[i]; }
+    [domain("tri")] float4 dom(Factors f, const OutputPatch<Point, 3> p,
+        float3 b : SV_DomainLocation) : SV_POSITION {
+        return Moved(p[0].v * b.x + p[1].v * b.y + p[2].v * b.z);
+    }"#,
+    );
 }

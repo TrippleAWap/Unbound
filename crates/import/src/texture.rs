@@ -1,4 +1,4 @@
-//! Source textures (PNG) and the `TextureImporter` settings in their `.meta` files that change
+//! Source textures (PNG, JPEG, TGA, BMP, TIFF, PSD) and the `TextureImporter` settings in their `.meta` files that change
 //! how they sample: color space, normal-map encoding, wrap, filter, mipmaps, max size.
 
 use crate::yaml::{self, Node};
@@ -173,6 +173,36 @@ pub fn decode_png(bytes: &[u8]) -> Result<Image, String> {
     })
 }
 
+/// Texture file extensions [`decode`] reads.
+pub const EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "tga", "bmp", "tif", "tiff", "psd"];
+
+/// Whether `path` is a texture file [`decode`] reads.
+pub fn is_texture(path: &str) -> bool {
+    let ext = path.rsplit('.').next().unwrap_or("");
+    EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e))
+}
+
+/// Decodes a texture file to RGBA8, by its content (TGA, which has no signature, is what is
+/// left).
+pub fn decode(bytes: &[u8]) -> Result<Image, String> {
+    use image::ImageFormat as F;
+    let format = match bytes {
+        [0x89, b'P', b'N', b'G', ..] => return decode_png(bytes),
+        [b'8', b'B', b'P', b'S', ..] => return crate::psd::decode(bytes),
+        [0xff, 0xd8, ..] => F::Jpeg,
+        [b'B', b'M', ..] => F::Bmp,
+        [b'I', b'I', 42, 0, ..] | [b'M', b'M', 0, 42, ..] => F::Tiff,
+        _ => F::Tga,
+    };
+    let img = image::load_from_memory_with_format(bytes, format).map_err(|e| e.to_string())?;
+    let img = img.into_rgba8();
+    Ok(Image {
+        width: img.width(),
+        height: img.height(),
+        rgba: img.into_raw(),
+    })
+}
+
 /// Applies import settings that change texel values: color dilation under transparent pixels,
 /// the size limit (box-filtered halving, as a stand-in for Unity's resampler) and the layout
 /// of normal maps.
@@ -283,30 +313,43 @@ pub fn dilate_transparent(img: &mut Image) {
     }
 }
 
-/// Cubemap faces (+X, −X, +Y, −Y, +Z, −Z) of a strip layout: six square faces stacked
-/// vertically or side by side, as Unity's `FullCubemap` import detects them. Rows stay top to
-/// bottom (Unity's cubemap faces are not flipped). Other layouts (crosses, lat-long) are not
-/// supported yet.
+/// Cubemap faces (+X, −X, +Y, −Y, +Z, −Z) of an image, its layout picked by shape as Unity's
+/// automatic mapping does: six square faces in a strip, a cross, or a latitude/longitude
+/// panorama. Rows stay top to bottom (Unity's cubemap faces are not flipped).
+///
+/// [uncertain] Crosses and panoramas are resampled from the usual conventions (the panorama as
+/// `Skybox/Panoramic` reads one), not checked against Unity's importer.
 pub fn cube_faces(img: &Image) -> Result<Vec<Image>, String> {
     let (w, h) = (img.width as usize, img.height as usize);
-    let (size, vertical) = if h == 6 * w {
-        (w, true)
+    // Top-left of each face in faces; a vertical cross has −Z upside down.
+    let (size, at, turned): (usize, [(usize, usize); 6], bool) = if h == 6 * w {
+        (w, [(0, 0), (0, 1), (0, 2), (0, 3), (0, 4), (0, 5)], false)
     } else if w == 6 * h {
-        (h, false)
+        (h, [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0)], false)
+    } else if w * 3 == h * 4 && w % 4 == 0 {
+        let at = [(2, 1), (0, 1), (1, 0), (1, 2), (1, 1), (3, 1)];
+        (w / 4, at, false)
+    } else if w * 4 == h * 3 && w % 3 == 0 {
+        let at = [(2, 1), (0, 1), (1, 0), (1, 2), (1, 1), (1, 3)];
+        (w / 3, at, true)
+    } else if w == 2 * h && w >= 4 {
+        return Ok(panorama_faces(img));
     } else {
-        return Err(format!("cubemap layout {w}x{h} is not a 1x6 or 6x1 strip"));
+        return Err(format!(
+            "cubemap layout {w}x{h} is not a strip, a cross or a panorama"
+        ));
     };
-    Ok((0..6)
-        .map(|f| {
+    Ok(at
+        .iter()
+        .enumerate()
+        .map(|(f, &(fx, fy))| {
             let mut rgba = Vec::with_capacity(size * size * 4);
             for y in 0..size {
-                let (sx, sy) = if vertical {
-                    (0, f * size + y)
-                } else {
-                    (f * size, y)
-                };
-                let at = (sy * w + sx) * 4;
-                rgba.extend_from_slice(&img.rgba[at..at + size * 4]);
+                let i = ((fy * size + y) * w + fx * size) * 4;
+                rgba.extend_from_slice(&img.rgba[i..i + size * 4]);
+            }
+            if turned && f == 5 {
+                rgba = rgba.rchunks_exact(4).flatten().copied().collect();
             }
             Image {
                 width: size as u32,
@@ -315,6 +358,56 @@ pub fn cube_faces(img: &Image) -> Result<Vec<Image>, String> {
             }
         })
         .collect())
+}
+
+/// Cubemap faces of a latitude/longitude panorama, a quarter of its width each.
+fn panorama_faces(img: &Image) -> Vec<Image> {
+    use std::f32::consts::PI;
+    let (w, h) = (img.width as i32, img.height as i32);
+    let size = (img.width / 4).next_power_of_two();
+    let texel = |x: i32, y: i32| {
+        let i = ((y.clamp(0, h - 1) * w + x.rem_euclid(w)) * 4) as usize;
+        [0, 1, 2, 3].map(|c| f32::from(img.rgba[i + c]))
+    };
+    let at = |d: [f32; 3]| {
+        let len = d.iter().map(|x| x * x).sum::<f32>().sqrt();
+        let u = 0.5 - d[2].atan2(d[0]) / (2.0 * PI);
+        let v = (d[1] / len).acos() / PI;
+        let (x, y) = (u * w as f32 - 0.5, v * h as f32 - 0.5);
+        let (fx, fy) = (x - x.floor(), y - y.floor());
+        let (x, y) = (x.floor() as i32, y.floor() as i32);
+        let (a, b) = (texel(x, y), texel(x + 1, y));
+        let (c, d) = (texel(x, y + 1), texel(x + 1, y + 1));
+        [0, 1, 2, 3].map(|i| {
+            let top = a[i] + (b[i] - a[i]) * fx;
+            let bottom = c[i] + (d[i] - c[i]) * fx;
+            (top + (bottom - top) * fy + 0.5) as u8
+        })
+    };
+    (0..6)
+        .map(|f| {
+            let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+            for y in 0..size {
+                for x in 0..size {
+                    let u = (x as f32 + 0.5) / size as f32 * 2.0 - 1.0;
+                    let v = (y as f32 + 0.5) / size as f32 * 2.0 - 1.0;
+                    rgba.extend_from_slice(&at(match f {
+                        0 => [1.0, -v, -u],
+                        1 => [-1.0, -v, u],
+                        2 => [u, 1.0, v],
+                        3 => [u, -1.0, -v],
+                        4 => [u, -v, 1.0],
+                        _ => [-u, -v, -1.0],
+                    }));
+                }
+            }
+            Image {
+                width: size,
+                height: size,
+                rgba,
+            }
+        })
+        .collect()
 }
 
 /// The next smaller mip level (2×2 box filter; sRGB images should be filtered in linear, see
@@ -437,7 +530,7 @@ pub mod format {
     pub const BC7: i32 = 25;
 }
 
-/// A 2D texture as Unity's importer stores it for PC (Standalone).
+/// A 2D texture or cubemap as Unity's importer stores it for PC (Standalone).
 #[derive(Debug, Clone)]
 pub struct Imported2D {
     /// The importer settings it was made with.
@@ -448,15 +541,16 @@ pub struct Imported2D {
     pub width: u32,
     /// Mip 0 height.
     pub height: u32,
-    /// Mip levels, largest first, rows bottom to top, each tightly packed in `format`.
+    /// Mip levels, largest first, rows bottom to top, each tightly packed in `format`; a
+    /// cubemap has every level of a face (rows top to bottom), then the next face's.
     pub levels: Vec<Vec<u8>>,
 }
 
-/// Decodes a PNG and applies the importer's texel steps (rows flipped to Unity's bottom-to-top
+/// Decodes a texture file ([`decode`]) and applies the importer's texel steps (rows flipped to Unity's bottom-to-top
 /// order, [`apply_import`], [`mip_chain`]): one mip chain per layer (six cubemap faces +X, −X,
 /// +Y, −Y, +Z, −Z, or one 2D layer).
-pub fn import_layers(png: &[u8], settings: &ImportSettings) -> Result<Vec<Vec<Image>>, String> {
-    let img = decode_png(png)?;
+pub fn import_layers(file: &[u8], settings: &ImportSettings) -> Result<Vec<Vec<Image>>, String> {
+    let img = decode(file)?;
     let faces = if settings.cubemap {
         cube_faces(&img)?
     } else {
@@ -503,19 +597,18 @@ pub fn pc_format(settings: &ImportSettings, base: &Image) -> i32 {
     }
 }
 
-/// Imports a 2D PNG texture for PC: [`import_layers`], [`pc_format`], then encodes each level.
-pub fn import_2d_pc(png: &[u8], settings: &ImportSettings) -> Result<Imported2D, String> {
-    if settings.cubemap {
-        return Err("cubemaps are not imported for bundles yet".into());
-    }
-    let mips = import_layers(png, settings)?
-        .pop()
-        .ok_or("no image layers")?;
-    let base = &mips[0];
-    let fmt = pc_format(settings, base);
+/// Imports a texture file for PC: [`import_layers`], [`pc_format`], then encodes each level.
+pub fn import_2d_pc(file: &[u8], settings: &ImportSettings) -> Result<Imported2D, String> {
+    let layers = import_layers(file, settings)?;
+    let base = &layers.first().ok_or("no image layers")?[0];
+    // One format for all faces: the one of a face using alpha, if any does.
+    let fmt = (layers.iter().map(|l| pc_format(settings, &l[0])))
+        .find(|&f| matches!(f, format::DXT5 | format::RGBA32))
+        .unwrap_or_else(|| pc_format(settings, base));
     let (width, height) = (base.width, base.height);
-    let levels = mips
+    let levels = layers
         .iter()
+        .flatten()
         .map(|m| match fmt {
             format::BC7 => crate::bc7::compress(&m.rgba, m.width, m.height),
             format::DXT5 => crate::bc::compress(&m.rgba, m.width, m.height, true),
@@ -544,17 +637,17 @@ pub fn import_2d_pc(png: &[u8], settings: &ImportSettings) -> Result<Imported2D,
 const PC_CACHE_VERSION: &[u8] = b"pc-texture-cache-1";
 
 /// [`import_2d_pc`] through an on-disk cache in `cache_dir` (`None`: no cache), keyed by the
-/// PNG bytes and every import setting: BC7 encoding a large texture takes seconds.
+/// file's bytes and every import setting: BC7 encoding a large texture takes seconds.
 pub fn import_2d_pc_cached(
-    png: &[u8],
+    file: &[u8],
     settings: &ImportSettings,
     cache_dir: Option<&std::path::Path>,
 ) -> Result<Imported2D, String> {
     let Some(dir) = cache_dir else {
-        return import_2d_pc(png, settings);
+        return import_2d_pc(file, settings);
     };
     let mut h = unity_assets::typehash::Md4::new();
-    for part in [PC_CACHE_VERSION, png, format!("{settings:?}").as_bytes()] {
+    for part in [PC_CACHE_VERSION, file, format!("{settings:?}").as_bytes()] {
         h.update(&(part.len() as u64).to_le_bytes());
         h.update(part);
     }
@@ -565,7 +658,7 @@ pub fn import_2d_pc_cached(
     {
         return Ok(t);
     }
-    let t = import_2d_pc(png, settings)?;
+    let t = import_2d_pc(file, settings)?;
     // A failed cache write only costs a re-encode next time; written under a unique name and
     // renamed, so concurrent writers never leave a partial record.
     let tmp = path.with_extension(format!(

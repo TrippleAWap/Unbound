@@ -2,10 +2,12 @@
 //! (prefabs, materials, meshes, animations), into the same [`unity_assets::value::Value`]
 //! trees the bundle reader produces. See PLAN.md Phase 2.
 
+pub mod audio;
 pub mod avatar;
 pub mod bc;
 pub mod bc7;
 mod blend2d;
+pub mod builtin;
 pub mod clip;
 pub mod clip_build;
 mod clip_pose;
@@ -17,6 +19,7 @@ pub mod menu;
 mod mesh_cache;
 pub mod pack_source;
 pub mod project;
+pub mod psd;
 pub mod sdk_hooks;
 pub mod texture;
 pub mod to_value;

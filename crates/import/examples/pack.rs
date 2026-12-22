@@ -2,7 +2,7 @@
 //!
 //! usage: cargo run --release -p import --example pack -- <file.unitypackage> <prefab path> <out.vrca>
 //!        [--blueprint <id>] [--shaders <source dir> <CGIncludes dir>] [--shader-cache <dir>]
-//!        [--texture-cache <dir>] [--object-cache <dir>]
+//!        [--texture-cache <dir>] [--object-cache <dir>] [--lzma]
 //!
 //! `--shaders` builds the package's shaders (Windows): their sources are written under
 //! `<source dir>`, and `<CGIncludes dir>` is Unity's built-in includes
@@ -18,7 +18,7 @@ use builder::pack::{Loaded, PackOptions, ShaderBuild, Source, pack};
 use import::pack_source::PackageSource;
 use import::project::Project;
 
-const USAGE: &str = "usage: pack <file.unitypackage> <prefab path> <out.vrca> [--blueprint <id>] [--shaders <source dir> <CGIncludes dir>] [--shader-cache <dir>] [--texture-cache <dir>] [--object-cache <dir>]";
+const USAGE: &str = "usage: pack <file.unitypackage> <prefab path> <out.vrca> [--blueprint <id>] [--shaders <source dir> <CGIncludes dir>] [--shader-cache <dir>] [--texture-cache <dir>] [--object-cache <dir>] [--lzma]";
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -35,6 +35,7 @@ fn main() {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--blueprint" => opts.blueprint_id = Some(it.next().expect(USAGE).clone()),
+            "--lzma" => opts.compression = builder::pack::Compression::Lzma,
             "--shader-cache" => cache = it.next().expect(USAGE).clone(),
             "--texture-cache" => textures = Some(it.next().expect(USAGE).clone()),
             "--object-cache" => objects = Some(it.next().expect(USAGE).clone()),
@@ -50,6 +51,10 @@ fn main() {
     let mut project = Project::open_unitypackage(pkg.as_ref()).unwrap();
     let trees = project.trees().clone();
     let read = t.elapsed();
+    let shader_dirs = shaders.as_ref().map(|(dir, inc)| {
+        let cache = Some(cache.into());
+        import::pack_source::ShaderDirs::new(&project, dir.into(), inc.into(), cache)
+    });
     let mut source = PackageSource::new(&mut project);
     if let Some(dir) = &textures {
         source = source.with_texture_cache(dir.as_ref());
@@ -57,14 +62,8 @@ fn main() {
     if let Some(dir) = &objects {
         source = source.with_object_cache(dir.as_ref());
     }
-    if let Some((dir, inc)) = &shaders {
-        source = source
-            .with_shaders(import::pack_source::ShaderDirs {
-                project_root: dir.into(),
-                cg_includes: inc.into(),
-                cache_dir: Some(cache.into()),
-            })
-            .unwrap();
+    if let Some(dirs) = shader_dirs {
+        source = source.with_shaders(dirs).unwrap();
     }
     let sources = t.elapsed() - read;
     let (guid, root) = source.prefab_root(prefab).unwrap();
@@ -118,6 +117,7 @@ impl<S: Source> Source for Timed<S> {
         let what = match &r {
             Ok(Some(Loaded::Object { class_id, .. })) => format!("load class {class_id}"),
             Ok(Some(Loaded::Script { script, .. })) => format!("load {script}"),
+            Ok(Some(Loaded::Resource { class_id, .. })) => format!("load class {class_id}"),
             Ok(Some(Loaded::Shader)) => "load shader".into(),
             Ok(Some(Loaded::MonoScript { .. })) => "load MonoScript".into(),
             Ok(Some(Loaded::Unsupported(_))) => "load unsupported".into(),
@@ -135,6 +135,10 @@ impl<S: Source> Source for Timed<S> {
 
     fn packed(&mut self, guid: &str, path_id: i64, class_id: i32, data: &[u8]) {
         self.inner.packed(guid, path_id, class_id, data);
+    }
+
+    fn shader_fallbacks(&mut self, guid: &str, path_id: i64) -> Vec<(String, i64)> {
+        self.inner.shader_fallbacks(guid, path_id)
     }
 
     fn build_shader(

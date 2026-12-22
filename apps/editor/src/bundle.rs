@@ -68,7 +68,7 @@ fn build(job: &Job, status: &dyn Fn(&str)) -> Result<Built, String> {
     status("Building textures, shaders and objects");
     job.folders.write_shaders(&job.project)?;
     let dirs = Dirs {
-        shaders: job.folders.shaders(),
+        shaders: job.folders.shaders(&job.project),
         textures: job.folders.cache.join(TEXTURES),
         objects: job.folders.cache.join("bundle-objects"),
     };

@@ -6,15 +6,17 @@
 //! Classes the source gives in their build form ([`PASSTHROUGH`]) are copied; scripts are
 //! packed when [`TypeTrees`] has their tree. Shaders ([`Loaded::Shader`]) are built last, once
 //! every material using them is known, so each gets the `shader_feature` variants its materials
-//! enable. A script reference ([`Loaded::MonoScript`]) becomes the bundle's MonoScript for it.
-//! Everything else (animator controllers, Avatar assets from models, scripts without trees,
-//! shaders that fail to build) is left out: references to it become null and a component that
+//! enable, and so are their fallback shaders. A script reference ([`Loaded::MonoScript`])
+//! becomes the bundle's MonoScript for it. Built-in assets are packed too, as Unity's build
+//! does, except those every player has ([`PLAYER_SHADERS`], the default resources).
+//! Everything else (scripts without trees, shaders that fail to build) is left out: references to it become null and a component that
 //! is left out is removed from its GameObject. Each such case is reported in
 //! [`Packed::warnings`].
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use unity_assets::value::{Object, Value};
+pub use unity_assets::write::Compression;
 use unity_assets::write::write_value;
 
 use crate::assetbundle::{AssetBundleBuilder, builtin, class};
@@ -25,11 +27,60 @@ pub const DEFAULT_RESOURCES_GUID: &str = "0000000000000000e000000000000000";
 /// GUID of `Resources/unity_builtin_extra` in project files.
 pub const BUILTIN_EXTRA_GUID: &str = "0000000000000000f000000000000000";
 
-/// Classes a [`Source`] provides in their build form: GameObject, Transform, Material,
-/// MeshRenderer, Texture2D (imported by the source), MeshFilter, Mesh, AnimationClip (compiled
-/// by the source), Avatar (its AvatarConstant is stored in the asset), Animator,
-/// AnimatorController (compiled by the source), SkinnedMeshRenderer, AvatarMask.
-pub const PASSTHROUGH: &[i32] = &[1, 4, 21, 23, 28, 33, 43, 74, 90, 91, 95, 137, 319];
+/// Shaders of `unity_builtin_extra` the VRChat client has: Legacy Shaders/VertexLit and
+/// Diffuse. The rest of that file is not in a player build, so a reference to it would dangle.
+pub const PLAYER_SHADERS: [i64; 2] = [6, 7];
+
+/// Classes a [`Source`] provides in their build form. The source imports or compiles textures,
+/// AnimationClips and AnimatorControllers; an Avatar has its AvatarConstant in the asset.
+pub const PASSTHROUGH: &[i32] = &[
+    1,          // GameObject
+    4,          // Transform
+    20,         // Camera
+    21,         // Material
+    23,         // MeshRenderer
+    28,         // Texture2D
+    33,         // MeshFilter
+    43,         // Mesh
+    54,         // Rigidbody
+    59,         // HingeJoint
+    64,         // MeshCollider
+    65,         // BoxCollider
+    74,         // AnimationClip
+    82,         // AudioSource
+    84,         // RenderTexture
+    86,         // CustomRenderTexture
+    89,         // Cubemap
+    90,         // Avatar
+    91,         // AnimatorController
+    95,         // Animator
+    96,         // TrailRenderer
+    108,        // Light
+    111,        // Animation
+    117,        // Texture3D
+    120,        // LineRenderer
+    121,        // Flare
+    134,        // PhysicMaterial
+    135,        // SphereCollider
+    136,        // CapsuleCollider
+    137,        // SkinnedMeshRenderer
+    138,        // FixedJoint
+    144,        // CharacterJoint
+    145,        // SpringJoint
+    153,        // ConfigurableJoint
+    183,        // Cloth
+    187,        // Texture2DArray
+    198,        // ParticleSystem
+    199,        // ParticleSystemRenderer
+    221,        // AnimatorOverrideController
+    319,        // AvatarMask
+    895512359,  // AimConstraint
+    1183024399, // LookAtConstraint
+    1773428102, // ParentConstraint
+    1818360608, // PositionConstraint
+    1818360609, // RotationConstraint
+    1818360610, // ScaleConstraint
+];
 
 /// An object as a [`Source`] provides it.
 #[derive(Debug, Clone)]
@@ -53,6 +104,16 @@ pub enum Loaded {
     MonoScript {
         /// Script class name.
         script: String,
+    },
+    /// An object whose data goes to the bundle's `.resource` file (an AudioClip and its sound
+    /// bank); it has no references and the packer sets its `m_Resource`.
+    Resource {
+        /// Unity ClassID.
+        class_id: i32,
+        /// The object.
+        value: Value,
+        /// The data.
+        data: Vec<u8>,
     },
     /// A shader the source builds with [`Source::build_shader`] after the walk, when the
     /// keywords of every material using it are known.
@@ -79,8 +140,8 @@ pub struct ShaderBuild {
     /// Value for [`crate::json_value::value_from_json`] with the Shader tree; its top-level
     /// `m_Dependencies` is replaced.
     pub json: serde_json::Value,
-    /// Path IDs in `Resources/unity_builtin_extra` of the fallback chain, in Unity's order.
-    pub builtin_dependencies: Vec<i64>,
+    /// Passes left out and why.
+    pub warnings: Vec<String>,
 }
 
 /// Where the packer reads objects from.
@@ -89,6 +150,12 @@ pub trait Source {
     fn load(&mut self, guid: &str, path_id: i64) -> Result<Option<Loaded>, String>;
     /// The GUID a non-zero PPtr `m_FileID` refers to.
     fn guid(&self, file_id: i64) -> Option<String>;
+    /// The fallback chain of a shader [`Self::load`] returned as [`Loaded::Shader`], as
+    /// (GUID, file ID), in Unity's order: the fallback, then its own.
+    fn shader_fallbacks(&mut self, guid: &str, path_id: i64) -> Vec<(String, i64)> {
+        let _ = (guid, path_id);
+        Vec::new()
+    }
     /// Builds a shader [`Self::load`] returned as [`Loaded::Shader`], with the enabled keywords
     /// of each material using it.
     fn build_shader(
@@ -116,6 +183,8 @@ pub struct PackOptions {
     pub blueprint_id: Option<String>,
     /// Adds `VRCTestMarker` to the root, as the SDK's Build & Test does.
     pub test_marker: bool,
+    /// LZ4 is quick to write; LZMA is what the SDK uploads, about a third smaller.
+    pub compression: Compression,
 }
 
 /// A packed bundle.
@@ -123,6 +192,8 @@ pub struct PackOptions {
 pub struct Packed {
     /// The `.vrca` bytes.
     pub bytes: Vec<u8>,
+    /// Size of its files before compression.
+    pub unpacked: u64,
     /// Objects written (without the AssetBundle and MonoScripts).
     pub objects: usize,
     /// What was left out and why, with counts.
@@ -231,6 +302,16 @@ fn has_references(v: &mut Value) -> bool {
     any
 }
 
+/// The external file a reference to built-in object `path_id` of `guid` stays in: only what
+/// every player has.
+fn player_file(guid: &str, path_id: i64) -> Option<(&'static str, [u8; 16])> {
+    match guid {
+        DEFAULT_RESOURCES_GUID => Some(builtin::DEFAULT_RESOURCES),
+        BUILTIN_EXTRA_GUID if PLAYER_SHADERS.contains(&path_id) => Some(builtin::BUILTIN_EXTRA),
+        _ => None,
+    }
+}
+
 enum Kind {
     Class(i32),
     Script(String),
@@ -244,6 +325,7 @@ pub fn pack(
     opts: &PackOptions,
 ) -> Result<Packed, String> {
     let mut b = AssetBundleBuilder::new(trees);
+    b.compression = opts.compression;
     let mut warnings: BTreeMap<String, usize> = BTreeMap::new();
     let mut warn = |w: String| *warnings.entry(w).or_default() += 1;
 
@@ -255,6 +337,7 @@ pub fn pack(
 
     let mut packed: Vec<(i64, Kind, Value)> = Vec::new();
     let mut shaders: Vec<(i64, String, i64)> = Vec::new();
+    let mut resources: Vec<(i64, i32, Value, Vec<u8>)> = Vec::new();
     let mut dropped: HashSet<i64> = HashSet::new();
     // Path IDs that turned out to be a MonoScript already written under another ID.
     let mut alias: HashMap<i64, i64> = HashMap::new();
@@ -267,6 +350,14 @@ pub fn pack(
             Some(Loaded::Packed { class_id, data }) if PASSTHROUGH.contains(&class_id) => {
                 b.add_data(id, class_id, data);
                 written += 1;
+                continue;
+            }
+            Some(Loaded::Resource {
+                class_id,
+                value,
+                data,
+            }) => {
+                resources.push((id, class_id, value, data));
                 continue;
             }
             Some(Loaded::Object { class_id, .. } | Loaded::Packed { class_id, .. }) => {
@@ -324,14 +415,8 @@ pub fn pack(
                 src.guid(file_id)
             };
             match target.as_deref() {
-                Some(DEFAULT_RESOURCES_GUID) | Some(BUILTIN_EXTRA_GUID) => {
-                    let file = if target.as_deref() == Some(DEFAULT_RESOURCES_GUID) {
-                        builtin::DEFAULT_RESOURCES
-                    } else {
-                        builtin::BUILTIN_EXTRA
-                    };
-                    let ext = b.external(file, pid);
-                    if let Value::Object(e) = ext {
+                Some(t) if let Some(file) = player_file(t, pid) => {
+                    if let Value::Object(e) = b.external(file, pid) {
                         let (f, p) = get_pptr(&e);
                         set_pptr(o, f, p);
                     }
@@ -370,32 +455,73 @@ pub fn pack(
         packed.push((id, kind, value));
     }
 
+    // Each shader's keyword sets: of the materials using it, or using one that falls back to it.
+    let mut sets: HashMap<i64, Vec<Vec<String>>> = (shaders.iter())
+        .map(|(id, ..)| (*id, material_keywords(&packed, *id)))
+        .collect();
+    let mut fallbacks: HashMap<i64, Vec<(String, i64)>> = HashMap::new();
+    let used = shaders.len();
+    let mut i = 0;
+    while let Some((id, guid, path_id)) = shaders.get(i).cloned() {
+        let chain = source.shader_fallbacks(&guid, path_id);
+        for (g, p) in &chain {
+            if player_file(g, *p).is_some() {
+                continue;
+            }
+            let fallback = *ids.entry((g.clone(), *p)).or_insert_with(|| {
+                let n = b.alloc();
+                shaders.push((n, g.clone(), *p));
+                n
+            });
+            // The chain is complete, so only the shaders materials use pass their sets on.
+            if i < used {
+                let more = sets.get(&id).cloned().unwrap_or_default();
+                sets.entry(fallback).or_default().extend(more);
+            }
+        }
+        fallbacks.insert(id, chain);
+        i += 1;
+    }
+    let mut built = Vec::new();
     for (id, guid, path_id) in shaders {
-        let keywords = material_keywords(&packed, id);
+        let keywords = keyword_sets(sets.remove(&id).unwrap_or_default());
         match source.build_shader(&guid, path_id, &keywords) {
-            Ok(built) => {
-                let mut json = built.json;
-                json["m_Dependencies"] = built
-                    .builtin_dependencies
-                    .iter()
-                    .map(|&p| match b.external(builtin::BUILTIN_EXTRA, p) {
-                        Value::Object(e) => {
-                            let (f, p) = get_pptr(&e);
-                            serde_json::json!({ "m_FileID": f, "m_PathID": p })
-                        }
-                        _ => unreachable!("external() returns a PPtr"),
-                    })
-                    .collect();
-                let tree = trees.class(class::SHADER).ok_or("no Shader type tree")?;
-                let value = crate::json_value::value_from_json(tree, &json)?;
-                b.add_serialized(id, class::SHADER, &value)?;
-                written += 1;
+            Ok(s) => {
+                s.warnings.into_iter().for_each(&mut warn);
+                built.push((id, s.json));
             }
             Err(e) => {
                 warn(format!("shader not built: {e}"));
                 dropped.insert(id);
             }
         }
+    }
+    for (id, mut json) in built {
+        let mut dependencies = Vec::new();
+        for (i, (g, p)) in fallbacks.remove(&id).into_iter().flatten().enumerate() {
+            let pptr = match player_file(&g, p) {
+                Some(file) => b.external(file, p),
+                None => match ids.get(&(g, p)) {
+                    Some(n) if !dropped.contains(n) => crate::assetbundle::pptr(0, *n),
+                    // Without its fallback a shader still draws; it may not cast shadows.
+                    _ => {
+                        if i == 0 {
+                            json["m_ParsedForm"]["m_FallbackName"] = "".into();
+                        }
+                        continue;
+                    }
+                },
+            };
+            if let Value::Object(e) = pptr {
+                let (f, p) = get_pptr(&e);
+                dependencies.push(serde_json::json!({ "m_FileID": f, "m_PathID": p }));
+            }
+        }
+        json["m_Dependencies"] = dependencies.into();
+        let tree = trees.class(class::SHADER).ok_or("no Shader type tree")?;
+        let value = crate::json_value::value_from_json(tree, &json)?;
+        b.add_serialized(id, class::SHADER, &value)?;
+        written += 1;
     }
 
     // References to objects left out become null; components left out leave their GameObject.
@@ -470,15 +596,19 @@ pub fn pack(
         packed.push((marker, Kind::Script("VRCTestMarker".into()), tm));
     }
 
-    let objects = written + packed.len();
+    let objects = written + packed.len() + resources.len();
+    for (id, class_id, value, data) in resources {
+        b.add_with_resource(id, class_id, value, &data, &bundle_name)?;
+    }
     for (id, kind, value) in packed {
         match kind {
             Kind::Class(c) => b.add(id, c, value),
             Kind::Script(s) => b.add_script(id, &s, value),
         }
     }
-    let bytes = b.build(&bundle_name, &asset_path, root_id)?;
+    let (bytes, unpacked) = b.build_sized(&bundle_name, &asset_path, root_id)?;
     Ok(Packed {
+        unpacked,
         bytes,
         objects,
         warnings: warnings
@@ -521,7 +651,7 @@ mod tests {
         json["compressedBlob"] = serde_json::json!(compressed);
         ShaderBuild {
             json,
-            builtin_dependencies: vec![7, 6],
+            warnings: Vec::new(),
         }
     }
 
@@ -616,12 +746,25 @@ mod tests {
             )
         }
 
+        fn shader_fallbacks(&mut self, guid: &str, _: i64) -> Vec<(String, i64)> {
+            let builtin = |id| (BUILTIN_EXTRA_GUID.to_string(), id);
+            match guid {
+                "shader" => vec![builtin(30), builtin(6)],
+                _ => vec![builtin(6)],
+            }
+        }
+
         fn build_shader(
             &mut self,
             guid: &str,
             path_id: i64,
             material_keywords: &[Vec<String>],
         ) -> Result<ShaderBuild, String> {
+            if (guid, path_id) == (BUILTIN_EXTRA_GUID, 30) {
+                // The fallback gets the sets of the materials falling back to it.
+                assert_eq!(material_keywords, self.built_with);
+                return Ok(fixture_shader());
+            }
             assert_eq!((guid, path_id), ("shader", 4800000));
             self.built_with = material_keywords.to_vec();
             if self.shader_builds {
@@ -648,7 +791,7 @@ mod tests {
         };
         let mesh_of = |src: &mut Fake| {
             let packed = pack(&trees, src, ("prefab", 10), &PackOptions::default()).unwrap();
-            assert_eq!(packed.objects, 8);
+            assert_eq!(packed.objects, 9);
             let b = UnityFsBundle::parse(packed.bytes, &LoadOptions::default()).unwrap();
             let f = SerializedFile::parse(b.read_node(&b.nodes()[0].clone()).unwrap()).unwrap();
             let o = f.objects.iter().find(|o| o.class_id == 43).unwrap();
@@ -677,8 +820,8 @@ mod tests {
             kept: Vec::new(),
         };
         let packed = pack(&trees, &mut src, ("prefab", 10), &PackOptions::default()).unwrap();
-        // GameObject, Transform, MeshFilter, Mesh, MeshRenderer, 2 Materials, Shader.
-        assert_eq!(packed.objects, 8);
+        // GameObject, Transform, MeshFilter, Mesh, MeshRenderer, 2 Materials, Shader and its fallback.
+        assert_eq!(packed.objects, 9);
         // Each material's keyword set once, sorted.
         assert_eq!(src.built_with, [vec!["A".to_string(), "B".into()], vec![]]);
         assert_eq!(packed.warnings, ["no tree"]);
@@ -719,7 +862,7 @@ mod tests {
             kept: Vec::new(),
         };
         let packed = pack(&trees, &mut src, ("prefab", 10), &PackOptions::default()).unwrap();
-        assert_eq!(packed.objects, 7);
+        assert_eq!(packed.objects, 8);
         assert_eq!(packed.warnings, ["no tree", "shader not built: FXC failed"]);
         let b = UnityFsBundle::parse(packed.bytes, &LoadOptions::default()).unwrap();
         let f = SerializedFile::parse(b.read_node(&b.nodes()[0].clone()).unwrap()).unwrap();

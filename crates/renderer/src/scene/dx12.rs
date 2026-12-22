@@ -252,6 +252,12 @@ impl Dx12 {
     /// Builds the pipeline for one laid-out pass; returns its id.
     pub fn build_pass(&mut self, l: &PassLayout) -> Result<usize, String> {
         let gpu = self.gpu.clone();
+        if !l.extra.is_empty() {
+            return Err(
+                "geometry and tessellation programs are not supported yet on this backend (Direct3D 11 runs them)"
+                    .into(),
+            );
+        }
         let collector = matches!(l.target, PassTarget::Collector);
         let sampler_slot = |u: &SamplerUse| match u {
             SamplerUse::Comparison => 2048 + gpu.samplers.comparison_slot,

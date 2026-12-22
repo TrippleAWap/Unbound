@@ -4,12 +4,13 @@
 //! ([`crate::json_value`]). Rules come from the Unity-built fixtures in
 //! `fixtures/unity-ref/shaders` (see docs/formats/unity-shader.md).
 //!
-//! Supported so far: vertex/fragment passes with keyword variants ([`crate::shader_keywords`]),
-//! properties, tags, render state. Not yet: surface shaders, UsePass/GrabPass,
-//! geometry/tessellation, fallbacks other than built-in Legacy shaders.
+//! Passes have vertex and fragment programs and, on d3d11, geometry and tessellation ones, with
+//! keyword variants ([`crate::shader_keywords`]). A `UsePass` is replaced by the pass it names.
+//! Fixed-function passes are left out with a warning.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::{Value as Json, json};
 use shader_compiler::entries::{BlobBuilder, CompiledVariant, VariantParams};
@@ -25,6 +26,7 @@ use crate::shader_keywords::{
     KeywordTable, KwStage, STEREO_KEYWORDS, StageVariants, Variant, has_instancing, shadow_support,
     stage_variants, variant_target,
 };
+use crate::shader_library::ShaderLibrary;
 
 /// Options for [`build_shader`].
 #[derive(Debug, Clone)]
@@ -39,6 +41,8 @@ pub struct ShaderOptions {
     /// Per-variant compile cache ([`shader_compiler::unity::compile_variant_cached`]); `None`
     /// compiles everything.
     pub cache_dir: Option<PathBuf>,
+    /// Where `UsePass` and `Fallback` find other shaders.
+    pub library: Arc<ShaderLibrary>,
 }
 
 /// Threads compiling variants: `UNBOUND_SHADER_JOBS`, else all but two hardware threads (FXC
@@ -105,6 +109,8 @@ pub struct BuiltShader {
     /// in Unity's order. The top-level `m_Dependencies` in [`Self::json`] is left empty: the
     /// caller fills it with PPtrs once it knows that file's file ID ([`Self::link_dependencies`]).
     pub builtin_dependencies: Vec<i64>,
+    /// Passes left out and why.
+    pub warnings: Vec<String>,
 }
 
 impl BuiltShader {
@@ -120,8 +126,7 @@ impl BuiltShader {
 }
 
 /// `m_ShaderRequirements` for a `#pragma target` (×10). [uncertain] 4.6 is assumed equal to
-/// 4.5/5.0 (no fixture; Unity strips the Meta pass that had it), and requirements raised by
-/// geometry/tessellation stages are not modelled.
+/// 4.5/5.0 (no fixture; Unity strips the Meta pass that had it).
 fn requirements(target: u32) -> Result<i64, String> {
     Ok(match target {
         20 | 25 => 33,
@@ -535,6 +540,7 @@ fn hash128(bytes: &[u8]) -> [u8; 16] {
 /// What compiling a variant of a pass needs besides the variant.
 struct PassUnit<'a> {
     opts: &'a ShaderOptions,
+    source_dir: &'a Path,
     source: String,
     kind: BlockKind,
     pass_target: u32,
@@ -622,7 +628,7 @@ impl PassUnit<'_> {
             .collect();
         f(&VariantRequest {
             source: &self.source,
-            source_dir: self.opts.source_dir.clone(),
+            source_dir: self.source_dir.to_path_buf(),
             kind: self.kind,
             stage,
             entry,
@@ -635,9 +641,7 @@ impl PassUnit<'_> {
 
 /// The light mode of a pass (pass tags, then subshader tags), uppercased.
 fn light_mode(sub: &SubShader, pass: &NormalPass) -> Option<String> {
-    pass.tags
-        .iter()
-        .chain(&sub.tags)
+    pass.tags_in(sub)
         .find(|(k, _)| k.eq_ignore_ascii_case("LightMode"))
         .map(|(_, v)| v.to_ascii_uppercase())
 }
@@ -649,12 +653,70 @@ pub struct PassVariant {
     pub vertex: Program,
     /// Fragment program.
     pub fragment: Program,
+    /// Geometry, hull and domain programs, where the pass has them.
+    pub extra: Vec<(Stage, Program)>,
     /// Keywords of the chosen vertex and fragment variants.
     pub keywords: [Vec<String>; 2],
     /// `m_State` JSON (blend, depth, cull, stencil; `[_Prop]` arguments carry their name).
     pub state: Json,
     /// Light mode (`FORWARDBASE`, ...), uppercased.
     pub light_mode: Option<String>,
+}
+
+/// The programs of a pass in the order Unity stores them: stage, entry point, JSON key and bit
+/// in `m_ProgramMask`.
+type StageEntry<'p> = (Stage, KwStage, &'p str, &'static str, i64);
+
+fn stage_entries(p: &shaderlab::pragmas::Pragmas) -> Result<Vec<StageEntry<'_>>, String> {
+    if p.surface.is_some() {
+        return Err("this kind of surface program is not supported yet".into());
+    }
+    if p.hull.is_some() != p.domain.is_some() {
+        return Err("a hull program needs a domain program".into());
+    }
+    let need = |e: &'_ Option<String>, what: &str| {
+        if e.is_none() {
+            return Err(format!("{what}: no #pragma entry point"));
+        }
+        Ok(())
+    };
+    need(&p.vertex, "progVertex")?;
+    need(&p.fragment, "progFragment")?;
+    use {KwStage as K, Stage as S};
+    let all: [(S, K, &Option<String>, &'static str, i64); 5] = [
+        (S::Vertex, K::Vertex, &p.vertex, "progVertex", 2),
+        (S::Fragment, K::Fragment, &p.fragment, "progFragment", 4),
+        (S::Geometry, K::Geometry, &p.geometry, "progGeometry", 8),
+        (S::Hull, K::Hull, &p.hull, "progHull", 16),
+        (S::Domain, K::Domain, &p.domain, "progDomain", 32),
+    ];
+    Ok(all
+        .into_iter()
+        .filter_map(|(s, k, e, key, bit)| Some((s, k, e.as_deref()?, key, bit)))
+        .collect())
+}
+
+/// The `#pragma target` a pass is compiled at: geometry programs need 4.0, tessellation 4.6.
+fn pass_target(p: &shaderlab::pragmas::Pragmas) -> u32 {
+    let least = match (&p.hull, &p.geometry) {
+        (Some(_), _) => 46,
+        (_, Some(_)) => 40,
+        _ => 0,
+    };
+    p.target.unwrap_or(25).max(least)
+}
+
+/// `m_ShaderRequirements` bits of a pass's stages: geometry; tessellation (both kinds).
+fn stage_requirements(p: &shaderlab::pragmas::Pragmas) -> i64 {
+    let geometry = if p.geometry.is_some() { 1 << 12 } else { 0 };
+    let tessellation = if p.hull.is_some() { 3 << 16 } else { 0 };
+    geometry | tessellation
+}
+
+/// Whether the pass only lists other platforms (`only_renderers`, `exclude_renderers`).
+fn for_other_platforms(p: &shaderlab::pragmas::Pragmas) -> bool {
+    let d3d11 = |l: &[String]| l.iter().any(|r| r.eq_ignore_ascii_case("d3d11"));
+    (!p.only_renderers.is_empty() && !d3d11(&p.only_renderers)) || d3d11(&p.exclude_renderers)
 }
 
 /// Picks the variant Unity would run with `enabled` keywords on: among the variants whose
@@ -676,67 +738,33 @@ pub fn compile_pass_variant(
     opts: &ShaderOptions,
     enabled: &[String],
 ) -> Result<PassVariant, String> {
-    let program = pass
-        .program
-        .as_ref()
-        .ok_or("fixed-function passes not supported yet")?;
-    let source = shader.program_source(sub, pass).expect("program present");
-    let pragmas = shaderlab::pragmas::parse(&source);
-    if pragmas.surface.is_some() || pragmas.geometry.is_some() || pragmas.hull.is_some() {
-        return Err("surface/geometry/tessellation programs not supported yet".into());
-    }
-    let light_mode = light_mode(sub, pass);
-    let pass_define = light_mode.as_deref().and_then(|m| {
-        matches!(
-            m,
-            "FORWARDBASE"
-                | "FORWARDADD"
-                | "DEFERRED"
-                | "SHADOWCASTER"
-                | "META"
-                | "PREPASSBASE"
-                | "PREPASSFINAL"
-        )
-        .then(|| format!("UNITY_PASS_{m}"))
-    });
-    let unit = PassUnit {
-        opts,
-        source: source.clone(),
-        kind: if program.hlsl {
-            BlockKind::Hlsl
-        } else {
-            BlockKind::Cg
-        },
-        pass_target: pragmas.target.unwrap_or(25),
-        pass_define,
-        has_sets: !pragmas.keyword_sets.is_empty() || !pragmas.builtin_sets.is_empty(),
-    };
     let mut table = KeywordTable::default();
+    let plan = plan_pass(shader, sub, pass, opts, &mut table)?;
     let mut compiled = Vec::new();
-    for (stage, kw_stage, entry) in [
-        (Stage::Vertex, KwStage::Vertex, &pragmas.vertex),
-        (Stage::Fragment, KwStage::Fragment, &pragmas.fragment),
-    ] {
-        let entry = entry.as_deref().ok_or("no #pragma entry point")?;
-        let sv = stage_variants(&pragmas, kw_stage, &opts.material_keywords, &mut table)?;
-        let v = select_variant(&sv, enabled).ok_or("no variant matches the keywords")?;
+    for st in &plan.stages {
+        let sv = &st.variants;
+        let v = select_variant(sv, enabled).ok_or("no variant matches the keywords")?;
         compiled.push((
-            unit.compile(stage, entry, &sv, v, &table)?,
+            plan.unit.compile(st.stage, &st.entry, sv, v, &table)?,
             v.keywords.clone(),
         ));
     }
     let mut state = default_state();
-    for c in sub.state.iter().chain(&pass.state) {
+    for c in pass.state_in(sub) {
         apply_state(&mut state, c)?;
     }
+    let extra = compiled.split_off(2);
     let (fragment, fk) = compiled.pop().expect("two stages");
     let (vertex, vk) = compiled.pop().expect("two stages");
     Ok(PassVariant {
         vertex,
         fragment,
+        extra: (plan.stages[2..].iter().map(|s| s.stage))
+            .zip(extra.into_iter().map(|(p, _)| p))
+            .collect(),
         keywords: [vk, fk],
         state,
-        light_mode,
+        light_mode: light_mode(sub, pass),
     })
 }
 
@@ -744,7 +772,7 @@ pub fn compile_pass_variant(
 struct StagePlan {
     stage: Stage,
     entry: String,
-    /// `progVertex` / `progFragment`.
+    /// `progVertex`, `progFragment`, ...
     key: &'static str,
     variants: StageVariants,
 }
@@ -773,10 +801,8 @@ fn plan_pass<'a>(
         .ok_or("fixed-function passes not supported yet")?;
     let source = shader.program_source(sub, pass).expect("program present");
     let pragmas = shaderlab::pragmas::parse(&source);
-    if pragmas.surface.is_some() || pragmas.geometry.is_some() || pragmas.hull.is_some() {
-        return Err("surface/geometry/tessellation programs not supported yet".into());
-    }
-    let pass_target = pragmas.target.unwrap_or(25);
+    let entries = stage_entries(&pragmas)?;
+    let pass_target = pass_target(&pragmas);
     requirements(pass_target)?;
     let kind = if program.hlsl {
         BlockKind::Hlsl
@@ -802,30 +828,12 @@ fn plan_pass<'a>(
     let has_sets = !pragmas.keyword_sets.is_empty() || !pragmas.builtin_sets.is_empty();
     let mut stages = Vec::new();
     let mut mask = 0;
-    for (stage, kw_stage, entry, key, bit) in [
-        (
-            Stage::Vertex,
-            KwStage::Vertex,
-            &pragmas.vertex,
-            "progVertex",
-            2,
-        ),
-        (
-            Stage::Fragment,
-            KwStage::Fragment,
-            &pragmas.fragment,
-            "progFragment",
-            4,
-        ),
-    ] {
-        let entry = entry
-            .clone()
-            .ok_or_else(|| format!("{key}: no #pragma entry point"))?;
+    for (stage, kw_stage, entry, key, bit) in entries {
         mask |= bit;
         let variants = stage_variants(&pragmas, kw_stage, &opts.material_keywords, table)?;
         stages.push(StagePlan {
             stage,
-            entry,
+            entry: entry.to_owned(),
             key,
             variants,
         });
@@ -834,6 +842,7 @@ fn plan_pass<'a>(
         pass,
         unit: PassUnit {
             opts,
+            source_dir: pass.used_from.as_ref().unwrap_or(&opts.source_dir),
             source,
             kind,
             pass_target,
@@ -929,7 +938,8 @@ fn finish_pass(
             .zip(&idx.programs)
             .zip(&compiled)
             .map(|((kw, &blob_index), v)| {
-                let req = requirements(variant_target(pass_target, &kw.keywords))?;
+                let req = requirements(variant_target(pass_target, &kw.keywords))?
+                    | stage_requirements(pragmas);
                 Ok(json!({
                     "m_BlobIndex": blob_index,
                     "m_KeywordIndices": kw.indices,
@@ -951,11 +961,14 @@ fn finish_pass(
     }
 
     let mut state = default_state();
-    for c in sub.state.iter().chain(&pass.state) {
+    for c in pass.state_in(sub) {
         apply_state(&mut state, c)?;
     }
-    let mut tags = tag_map(&sub.tags);
-    tags.extend(tag_map(&pass.tags));
+    let mut tags = BTreeMap::new();
+    for (k, v) in pass.tags_in(sub) {
+        let (k, v) = normalize_tag(k, v);
+        tags.entry(k).or_insert(v);
+    }
     if shadow_support(pragmas) {
         tags.insert("SHADOWSUPPORT".into(), "true".into());
     }
@@ -992,11 +1005,35 @@ fn finish_pass(
     Ok(p)
 }
 
+/// A `GrabPass`'s JSON (type 2): no programs, a default state; its tags are the pass's own.
+fn grab_pass(texture: Option<&str>, tags: &[(String, String)], name: Option<&str>) -> Json {
+    json!({
+        "m_EditorDataHash": [],
+        "m_Platforms": [],
+        "m_NameIndices": [],
+        "m_Type": 2,
+        "m_State": default_state(),
+        "m_ProgramMask": 0,
+        "progVertex": empty_stage(),
+        "progFragment": empty_stage(),
+        "progGeometry": empty_stage(),
+        "progHull": empty_stage(),
+        "progDomain": empty_stage(),
+        "progRayTracing": empty_stage(),
+        "m_HasInstancingVariant": false,
+        "m_HasProceduralInstancingVariant": false,
+        "m_UseName": "",
+        "m_Name": name.unwrap_or_default(),
+        "m_TextureName": texture.unwrap_or_default(),
+        "m_Tags": tags_json(&tag_map(tags)),
+    })
+}
+
 /// Order in which Unity appends a fallback chain's keywords that the shader itself lacks.
 /// [uncertain] Not the fallback's own table order (Legacy Diffuse stores `INSTANCING_ON` before
 /// the fog keywords and the shadow-caster keywords last); presumably the editor's global
-/// keyword registration order. Taken from Ref/FallbackDiffuse, the only fixture, so a keyword
-/// missing here is refused rather than guessed.
+/// keyword registration order. Taken from Ref/FallbackDiffuse, the only fixture; other keywords
+/// come after these.
 const FALLBACK_KEYWORD_ORDER: &[&str] = &[
     "FOG_LINEAR",
     "FOG_EXP",
@@ -1022,77 +1059,157 @@ const FALLBACK_KEYWORD_ORDER: &[&str] = &[
 ];
 
 /// Appends the fallback chain's keywords that `table` lacks, as global keywords.
-fn add_fallback_keywords(table: &mut KeywordTable, keywords: &[&str]) -> Result<(), String> {
+fn add_fallback_keywords<'k>(table: &mut KeywordTable, keywords: impl Iterator<Item = &'k str>) {
     let mut extra = Vec::new();
-    for &k in keywords {
+    for k in keywords {
         if table.names.iter().any(|n| n == k) {
             continue;
         }
-        let rank = FALLBACK_KEYWORD_ORDER
-            .iter()
-            .position(|o| *o == k)
-            .ok_or_else(|| format!("fallback keyword {k}: its order is unknown yet"))?;
-        extra.push((rank, k));
+        let order = FALLBACK_KEYWORD_ORDER;
+        extra.push((order.iter().position(|o| *o == k).unwrap_or(order.len()), k));
     }
-    extra.sort();
+    extra.sort_by_key(|e| e.0);
     for (_, k) in extra {
         table.index(k, false);
     }
-    Ok(())
+}
+
+/// Whether a pass bakes lightmaps: Unity leaves those out of players.
+fn is_meta(p: &NormalPass) -> bool {
+    p.tags
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case("LightMode") && v.eq_ignore_ascii_case("Meta"))
+}
+
+/// The keywords of the shader `name` and what it falls back to.
+fn chain_keywords(name: &str, opts: &ShaderOptions) -> Vec<String> {
+    let mut table = KeywordTable::default();
+    let mut seen = Vec::new();
+    let mut next = Some(name.to_owned());
+    while let Some(name) = next.take().filter(|n| !seen.contains(n)) {
+        if let Some(legacy) = crate::builtin_shaders::legacy_fallback(&name) {
+            add_fallback_keywords(&mut table, legacy.keywords.iter().copied());
+            break;
+        }
+        let Ok((mut shader, _)) = opts.library.open(&name) else {
+            break;
+        };
+        opts.library.inline_used_passes(&mut shader);
+        for sub in &shader.subshaders {
+            for pass in &sub.passes {
+                let Pass::Normal(p) = pass else { continue };
+                let Some(source) = shader.program_source(sub, p) else {
+                    continue;
+                };
+                let pragmas = shaderlab::pragmas::parse(&source);
+                for (_, stage, ..) in stage_entries(&pragmas).unwrap_or_default() {
+                    // A pass that can't be built is left out of the fallback too.
+                    let _ = stage_variants(&pragmas, stage, &opts.material_keywords, &mut table);
+                }
+            }
+        }
+        next = shader.fallback;
+        seen.push(name);
+    }
+    table.names
 }
 
 /// Builds the Shader asset JSON for a `.shader` file.
 pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, String> {
     // Surface programs become the vertex/fragment passes Unity generates for them.
     let text = shaderlab::surface::expand(text)?;
-    let shader = shaderlab::parse(&text).map_err(|e| e.to_string())?;
-    if !shader.custom_editor_for_pipelines.is_empty() || !shader.dependencies.is_empty() {
-        // Dependency shaders are compiled into the bundle (ref-fallbackcustom).
-        return Err("CustomEditorForRenderPipeline / Dependency not supported yet".into());
-    }
-    // Unity resolves the fallback when building: a built-in Legacy shader is referenced in
-    // unity_builtin_extra; anything else (Standard, project shaders) is compiled into the bundle
-    // as another Shader, which we cannot do yet.
-    let fallback = match &shader.fallback {
-        None => None,
-        Some(name) => Some(
-            crate::builtin_shaders::legacy_fallback(name).ok_or_else(|| {
-                format!("Fallback \"{name}\": only built-in Legacy Shaders are supported yet")
-            })?,
-        ),
-    };
+    let mut shader = shaderlab::parse(&text).map_err(|e| e.to_string())?;
+    // Unity resolves the fallback when building; its shader goes in the bundle, or is one every
+    // player has (the packer's part). A name nothing has is no fallback.
+    let legacy = (shader.fallback.as_deref()).and_then(crate::builtin_shaders::legacy_fallback);
+    let mut warnings: Vec<String> = opts
+        .library
+        .inline_used_passes(&mut shader)
+        .into_iter()
+        .map(|e| format!("{}: a pass is left out: {e}", shader.name))
+        .collect();
     let mut blob = BlobBuilder::default();
     let mut table = KeywordTable::default();
     let mut subshaders = Vec::new();
+    let mut kinds: Vec<&'static str> = Vec::new();
     for sub in &shader.subshaders {
         if sub.surface.is_some() {
-            return Err("surface shaders not supported yet".into());
+            return Err("this kind of surface shader is not supported yet".into());
         }
+        /// A pass in order: a GrabPass's JSON, or an index into the plans.
+        enum Slot {
+            Grab(Json),
+            Plan(usize),
+        }
+        let mut slots = Vec::new();
         let mut plans = Vec::new();
+        let mut skipped = None;
         for pass in &sub.passes {
-            let Pass::Normal(p) = pass else {
-                return Err("UsePass/GrabPass not supported yet".into());
+            let p = match pass {
+                Pass::Grab {
+                    texture,
+                    tags,
+                    name,
+                } => {
+                    slots.push(Slot::Grab(grab_pass(
+                        texture.as_deref(),
+                        tags,
+                        name.as_deref(),
+                    )));
+                    continue;
+                }
+                Pass::Normal(p) => p,
+                Pass::Use(_) => unreachable!("inlined above"),
             };
+            let pragmas = (shader.program_source(sub, p)).map(|s| shaderlab::pragmas::parse(&s));
             // Unity strips lightmap-baking Meta passes from player builds, but their keywords
             // still enter the shader's keyword table (Ref/Surface: EDITOR_VISUALIZATION).
-            if p.tags
-                .iter()
-                .any(|(k, v)| k.eq_ignore_ascii_case("LightMode") && v.eq_ignore_ascii_case("Meta"))
-            {
-                if let Some(source) = shader.program_source(sub, p) {
-                    let pragmas = shaderlab::pragmas::parse(&source);
+            if is_meta(p) {
+                if let Some(pragmas) = pragmas {
                     for stage in [KwStage::Vertex, KwStage::Fragment] {
                         stage_variants(&pragmas, stage, &opts.material_keywords, &mut table)?;
                     }
                 }
                 continue;
             }
-            plans.push(plan_pass(&shader, sub, p, opts, &mut table)?);
+            if pragmas.as_ref().is_some_and(for_other_platforms) {
+                continue;
+            }
+            // A failed plan may have added keywords; those are dropped with it.
+            let before = table.clone();
+            match plan_pass(&shader, sub, p, opts, &mut table) {
+                Ok(p) => {
+                    slots.push(Slot::Plan(plans.len()));
+                    plans.push(p);
+                }
+                Err(e) => {
+                    table = before;
+                    warnings.push(format!("{}: a pass is left out: {e}", shader.name));
+                    skipped.get_or_insert(e);
+                }
+            }
+        }
+        // Nothing left of a subshader that had passes: the next one, as if unsupported.
+        if plans.is_empty()
+            && let Some(e) = skipped
+        {
+            if shader.subshaders.len() == 1 {
+                return Err(e);
+            }
+            continue;
         }
         let programs = compile_passes(&plans, &table)?;
+        for st in plans.iter().flat_map(|p| &p.stages) {
+            if !kinds.contains(&st.key) {
+                kinds.push(st.key);
+            }
+        }
         let mut passes = Vec::new();
-        for (plan, programs) in plans.iter().zip(&programs) {
-            passes.push(finish_pass(&shader, sub, plan, programs, &mut blob)?);
+        for slot in slots {
+            passes.push(match slot {
+                Slot::Grab(json) => json,
+                Slot::Plan(i) => finish_pass(&shader, sub, &plans[i], &programs[i], &mut blob)?,
+            });
         }
         subshaders.push(json!({
             "m_Passes": passes,
@@ -1100,8 +1217,18 @@ pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, Str
             "m_LOD": sub.lod,
         }));
     }
-    if let Some(fallback) = &fallback {
-        add_fallback_keywords(&mut table, &fallback.keywords)?;
+    if subshaders.is_empty() {
+        return Err(warnings
+            .pop()
+            .unwrap_or_else(|| "the shader has no subshader".into()));
+    }
+    match (&legacy, &shader.fallback) {
+        (Some(l), _) => add_fallback_keywords(&mut table, l.keywords.iter().copied()),
+        (None, Some(name)) => {
+            let keywords = chain_keywords(name, opts);
+            add_fallback_keywords(&mut table, keywords.iter().map(String::as_str));
+        }
+        (None, None) => {}
     }
     let blob_bytes = blob.finish();
     let compressed = lz4_flex::block::compress(&blob_bytes);
@@ -1125,8 +1252,9 @@ pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, Str
         "compressedLengths": [[compressed.len()]],
         "decompressedLengths": [[blob_bytes.len()]],
         "compressedBlob": compressed,
-        // [uncertain] 2 in every fixture (vertex + fragment programs).
-        "stageCounts": [2],
+        // Kinds of programs: 2 with vertex and fragment ones, 3 with geometry, 4 with hull and
+        // domain (Unity 6 reference shaders). [uncertain] for passes with different kinds.
+        "stageCounts": [kinds.len().max(1)],
         "m_Dependencies": [],
         "m_NonModifiableTextures": [],
         "m_ShaderIsBaked": true,
@@ -1134,6 +1262,7 @@ pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, Str
     Ok(BuiltShader {
         json,
         blob: blob_bytes,
-        builtin_dependencies: fallback.map(|f| f.dependencies).unwrap_or_default(),
+        builtin_dependencies: legacy.map(|f| f.dependencies).unwrap_or_default(),
+        warnings,
     })
 }

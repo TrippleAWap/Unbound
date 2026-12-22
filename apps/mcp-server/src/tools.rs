@@ -558,7 +558,7 @@ impl Open {
         let s = &self.session;
         self.folders.write_shaders(s.project())?;
         let dirs = bundle::Dirs {
-            shaders: self.folders.shaders(),
+            shaders: self.folders.shaders(s.project()),
             textures: self.folders.cache.join("bundle-textures"),
             objects: self.folders.cache.join("bundle-objects"),
         };

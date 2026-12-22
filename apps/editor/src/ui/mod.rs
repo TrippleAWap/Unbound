@@ -482,7 +482,7 @@ impl Editor {
                                             .cache
                                             .join(crate::bundle::TEXTURES),
                                         shaders: p.shader_jobs.clone(),
-                                        shader_dirs: p.folders.shaders(),
+                                        shader_dirs: p.folders.shaders(p.session.project()),
                                     },
                                     self.ctx.clone(),
                                 ));

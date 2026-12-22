@@ -28,6 +28,12 @@ pub enum KwStage {
     Vertex,
     /// Fragment program.
     Fragment,
+    /// Geometry program.
+    Geometry,
+    /// Hull program.
+    Hull,
+    /// Domain program.
+    Domain,
 }
 
 impl KwStage {
@@ -35,6 +41,9 @@ impl KwStage {
         match self {
             KwStage::Vertex => "vertex",
             KwStage::Fragment => "fragment",
+            KwStage::Geometry => "geometry",
+            KwStage::Hull => "hull",
+            KwStage::Domain => "domain",
         }
     }
 }
@@ -147,8 +156,8 @@ fn builtin_set(b: &BuiltinSet, stage: KwStage) -> Result<(Vec<String>, Dimension
             ];
             let mut declared = words(&FWDBASE);
             let mut options = combos(base);
-            // VERTEXLIGHT_ON only exists in the vertex program.
-            if stage == KwStage::Vertex {
+            // VERTEXLIGHT_ON only exists before the fragment program.
+            if stage != KwStage::Fragment {
                 declared.push("VERTEXLIGHT_ON".into());
                 options.extend(base.iter().map(|c| {
                     let mut c = words(c);
@@ -233,7 +242,7 @@ fn builtin_set(b: &BuiltinSet, stage: KwStage) -> Result<(Vec<String>, Dimension
                 "DIRLIGHTMAP_COMBINED",
             ]);
             let mut options = combos(&[&["DIRECTIONAL"], &["DIRECTIONAL", "LIGHTPROBE_SH"]]);
-            if stage == KwStage::Vertex {
+            if stage != KwStage::Fragment {
                 declared.push("VERTEXLIGHT_ON".into());
                 options.push(words(&["DIRECTIONAL", "LIGHTPROBE_SH", "VERTEXLIGHT_ON"]));
             }

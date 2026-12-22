@@ -110,10 +110,10 @@ fn icon(
         .entry(guid.to_string())
         .or_insert_with(|| {
             let a = project.assets.get(guid)?;
-            if !a.path.to_ascii_lowercase().ends_with(".png") {
+            if !import::texture::is_texture(&a.path) {
                 return None;
             }
-            let mut img = import::texture::decode_png(a.data.as_deref()?).ok()?;
+            let mut img = import::texture::decode(a.data.as_deref()?).ok()?;
             while img.width.max(img.height) > 128 && img.width > 1 && img.height > 1 {
                 img = import::texture::half(&img);
             }

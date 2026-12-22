@@ -54,7 +54,12 @@ fn main() {
     let pass: usize = args.next().map_or(0, |p| p.parse().expect("pass index"));
     let keywords: Vec<String> = args.collect();
     let text = std::fs::read_to_string(&file).unwrap();
-    let src = ShaderSource::parse(&text, Path::new(&file).parent().unwrap()).unwrap();
+    let src = ShaderSource::parse(
+        &text,
+        Path::new(&file).parent().unwrap(),
+        &Default::default(),
+    )
+    .unwrap();
     for (i, _, mode) in passes(src.subshader().unwrap()) {
         println!("pass {i}: {mode:?}");
     }

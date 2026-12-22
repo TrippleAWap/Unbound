@@ -438,6 +438,7 @@ impl Scene {
         let error_src = Arc::new(ShaderSource::parse(
             ERROR_SHADER,
             &compiler.env.cg_includes,
+            &Default::default(),
         )?);
 
         // Shader sources and the pass variants each material needs.
@@ -1681,7 +1682,7 @@ fn collector_passes(
     let path = root.join(COLLECTOR_SHADER);
     let src = std::fs::read_to_string(&path)
         .map_err(|e| format!("{}: {e}", path.display()))
-        .and_then(|t| ShaderSource::parse(&t, path.parent().unwrap_or(root)));
+        .and_then(|t| ShaderSource::parse(&t, path.parent().unwrap_or(root), &Default::default()));
     let keywords: Vec<String> = vec![
         "SHADOWS_SINGLE_CASCADE".into(),
         "SHADOWS_SPLIT_SPHERES".into(),

@@ -91,20 +91,25 @@ impl Folders {
     }
 
     /// Where shaders are built from, once a [`Self::scene`] wrote the package's sources there.
-    pub fn shaders(&self) -> ShaderDirs {
-        ShaderDirs {
-            project_root: self.cache.join("renderer-project"),
-            cg_includes: self.builtin_shaders.join("CGIncludes"),
+    pub fn shaders(&self, project: &Project) -> ShaderDirs {
+        ShaderDirs::new(
+            project,
+            self.shader_sources(),
+            self.builtin_shaders.join("CGIncludes"),
             // [`ShaderCompiler`] keeps its per-variant cache here.
-            cache_dir: Some(self.cache.join("shader-cache").join("variants")),
-        }
+            Some(self.cache.join("shader-cache").join("variants")),
+        )
+    }
+
+    fn shader_sources(&self) -> PathBuf {
+        self.cache.join("renderer-project")
     }
 
     /// Writes the package's shader sources where [`Self::shaders`] points.
     pub fn write_shaders(&self, project: &Project) -> Result<ShaderFiles, String> {
         std::fs::create_dir_all(&self.cache)
             .map_err(|e| format!("{}: {e}", self.cache.display()))?;
-        ShaderFiles::new(project, &self.shaders().project_root, &self.builtin_shaders)
+        ShaderFiles::new(project, &self.shader_sources(), &self.builtin_shaders)
     }
 
     /// Compiles the avatar's materials and uploads it, at rest.

@@ -80,6 +80,7 @@ fn read_shader(opts: &ShaderOptions, file: &str) -> String {
 
 fn options(material_keywords: &[&str]) -> ShaderOptions {
     ShaderOptions {
+        library: Default::default(),
         env: Environment {
             cg_includes: root().join("fixtures/large/builtin_shaders-2022.3.22f1/CGIncludes"),
             project_root: None,
@@ -270,4 +271,80 @@ fn shader_objects_match_unity_bytes() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The structure Unity 6 gives geometry, tessellation, GrabPass and UsePass shaders.
+#[test]
+#[ignore = "needs fixtures/large/builtin_shaders-2022.3.22f1 (tools/fetch-builtin-shaders.ps1)"]
+fn other_kinds_of_passes_are_stored_as_unity_does() {
+    let program = |pragmas: &str, code: &str| {
+        format!(
+            r#"CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            {pragmas}
+            struct P {{ float4 v : INTERNALTESSPOS; }};
+            P vert(float4 v : POSITION) {{ P p; p.v = v; return p; }}
+            {code}
+            fixed4 frag() : SV_Target {{ return 1; }}
+            ENDCG"#
+        )
+    };
+    let geometry = program(
+        "#pragma geometry geo",
+        "struct O { float4 p : SV_POSITION; };
+        [maxvertexcount(3)] void geo(triangle P p[3], inout TriangleStream<O> s) {
+            for (int i = 0; i < 3; i++) { O o; o.p = p[i].v; s.Append(o); } }",
+    );
+    let tessellation = program(
+        "#pragma hull hul
+        #pragma domain dom",
+        r#"struct F { float e[3] : SV_TessFactor; float i : SV_InsideTessFactor; };
+        F con(InputPatch<P, 3> p) { F f; f.e[0] = f.e[1] = f.e[2] = f.i = 2; return f; }
+        [domain("tri")] [partitioning("integer")] [outputtopology("triangle_cw")]
+        [patchconstantfunc("con")] [outputcontrolpoints(3)]
+        P hul(InputPatch<P, 3> p, uint i : SV_OutputControlPointID) { return p[i]; }
+        [domain("tri")] float4 dom(F f, const OutputPatch<P, 3> p, float3 b : SV_DomainLocation)
+            : SV_POSITION { return p[0].v * b.x + p[1].v * b.y + p[2].v * b.z; }"#,
+    );
+    let build = |passes: &str| {
+        let text = format!("Shader \"T\" {{ SubShader {{ {passes} }} }}");
+        build_shader(&text, &options(&[])).unwrap()
+    };
+    let passes = |b: &builder::shader::BuiltShader| {
+        b.json["m_ParsedForm"]["m_SubShaders"][0]["m_Passes"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let sub = |p: &Json, stage: &str| p[stage]["m_PlayerSubPrograms"][3][0].clone();
+
+    let b = build(&format!("Pass {{ {geometry} }}"));
+    assert_eq!(b.json["stageCounts"], serde_json::json!([3]));
+    let p = &passes(&b)[0];
+    assert_eq!(p["m_ProgramMask"], 14);
+    let gs = sub(p, "progGeometry");
+    assert_eq!(gs["m_GpuProgramType"], 19);
+    assert_eq!(gs["m_ShaderRequirements"], 8171);
+
+    let b = build(&format!("Pass {{ {tessellation} }}"));
+    assert_eq!(b.json["stageCounts"], serde_json::json!([4]));
+    let p = &passes(&b)[0];
+    assert_eq!(p["m_ProgramMask"], 54);
+    assert_eq!(sub(p, "progHull")["m_GpuProgramType"], 21);
+    assert_eq!(sub(p, "progDomain")["m_GpuProgramType"], 22);
+    assert_eq!(sub(p, "progVertex")["m_ShaderRequirements"], 1_298_411);
+
+    let b = build(&format!(
+        "GrabPass {{ \"_Back\" }} UsePass \"None/X\" Pass {{ {geometry} }}"
+    ));
+    assert_eq!(b.warnings.len(), 1, "{:?}", b.warnings);
+    let p = passes(&b);
+    assert_eq!(p.len(), 2);
+    assert_eq!(
+        (&p[0]["m_Type"], &p[0]["m_TextureName"]),
+        (&2.into(), &"_Back".into())
+    );
+    let tree = builder::typetrees::TypeTrees::unity_2022_3_22f1();
+    builder::json_value::value_from_json(tree.class(48).unwrap(), &b.json).unwrap();
 }

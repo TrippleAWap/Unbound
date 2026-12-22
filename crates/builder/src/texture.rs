@@ -1,4 +1,4 @@
-//! Texture2D objects from imported texel data (`import::texture::Imported2D` makes it).
+//! Texture2D and Cubemap objects from imported texel data (`import::texture::Imported2D` makes it).
 
 use unity_assets::value::Value;
 use unity_assets::write::default_value;
@@ -8,7 +8,10 @@ use crate::typetrees::TypeTrees;
 /// ClassID of Texture2D.
 pub const TEXTURE_2D: i32 = 28;
 
-/// What a Texture2D object is made from.
+/// ClassID of Cubemap.
+pub const CUBEMAP: i32 = 89;
+
+/// What a Texture2D or Cubemap object is made from.
 #[derive(Debug, Clone)]
 pub struct Texture2DDesc<'a> {
     /// `m_Name` (the source file name without extension).
@@ -19,6 +22,8 @@ pub struct Texture2DDesc<'a> {
     pub height: u32,
     /// Unity `TextureFormat`.
     pub format: i32,
+    /// A Cubemap: `levels` has each face's mips in turn (+X, −X, +Y, −Y, +Z, −Z).
+    pub cube: bool,
     /// Mip levels, largest first, each tightly packed in `format`.
     pub levels: &'a [Vec<u8>],
     /// Color data (sampled as sRGB).
@@ -33,9 +38,11 @@ pub struct Texture2DDesc<'a> {
     pub wrap: [i32; 2],
 }
 
-/// The Texture2D value, with the texels inline in `image data`.
+/// The Texture2D ([`TEXTURE_2D`]) or Cubemap ([`CUBEMAP`]) value, with the texels inline in `image data`.
 pub fn texture_2d(trees: &TypeTrees, d: &Texture2DDesc<'_>) -> Result<Value, String> {
-    let tree = trees.class(TEXTURE_2D).ok_or("no Texture2D type tree")?;
+    let class = if d.cube { CUBEMAP } else { TEXTURE_2D };
+    let tree = trees.class(class).ok_or("no texture type tree")?;
+    let images = if d.cube { 6 } else { 1 };
     let mut v = default_value(tree);
     let data: Vec<u8> = d.levels.concat();
     let int = |x: i64| Value::Int(x);
@@ -44,12 +51,15 @@ pub fn texture_2d(trees: &TypeTrees, d: &Texture2DDesc<'_>) -> Result<Value, Str
         ("m_ForcedFallbackFormat", int(4)),
         ("m_Width", int(i64::from(d.width))),
         ("m_Height", int(i64::from(d.height))),
-        ("m_CompleteImageSize", Value::UInt(data.len() as u64)),
+        (
+            "m_CompleteImageSize",
+            Value::UInt((data.len() / images) as u64),
+        ),
         ("m_TextureFormat", int(i64::from(d.format))),
-        ("m_MipCount", int(d.levels.len() as i64)),
-        ("m_ImageCount", int(1)),
-        // 2D.
-        ("m_TextureDimension", int(2)),
+        ("m_MipCount", int((d.levels.len() / images) as i64)),
+        ("m_ImageCount", int(images as i64)),
+        // Cube or 2D.
+        ("m_TextureDimension", int(if d.cube { 4 } else { 2 })),
         ("m_TextureSettings.m_FilterMode", int(i64::from(d.filter))),
         ("m_TextureSettings.m_Aniso", int(i64::from(d.aniso))),
         ("m_TextureSettings.m_MipBias", Value::Float(d.mip_bias)),
@@ -82,6 +92,7 @@ mod tests {
                 width: 4,
                 height: 4,
                 format: 25,
+                cube: false,
                 levels: &levels,
                 srgb: true,
                 filter: 2,

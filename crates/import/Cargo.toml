@@ -8,8 +8,13 @@ publish = false
 [dependencies]
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 png = "0.18"
+# JPEG, TGA, BMP and TIFF textures (already in the tree through the editor's clipboard).
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "tga", "tiff"] }
+# Decodes the sound files a bundle can't take as they are (pure Rust, MPL-2.0).
+symphonia = { version = "0.5", default-features = false, features = ["adpcm", "flac", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 # Already in the tree; the avatar crate stores menus and parameters in its recipe files.
 serde = { version = "1", features = ["derive"] }
 unity-format = { path = "../unity-format" }
 builder = { path = "../builder" }
+shaderlab = { path = "../shaderlab" }
 shader-compiler = { path = "../shader-compiler" }

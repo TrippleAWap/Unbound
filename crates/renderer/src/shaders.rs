@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use builder::shader::{PassVariant, ShaderOptions, compile_pass_variant};
+use builder::shader_library::ShaderLibrary;
 use shader_compiler::unity::{Environment, Program, Stage};
 use shaderlab::{NormalPass, Pass, Shader, SubShader};
 use unity_assets::typehash::Md4;
@@ -33,10 +34,13 @@ pub struct ShaderSource {
 }
 
 impl ShaderSource {
-    /// Expands and parses `.shader` text.
-    pub fn parse(text: &str, dir: &Path) -> Result<Self, String> {
+    /// Expands and parses `.shader` text; passes it uses from other shaders come from
+    /// `library`.
+    pub fn parse(text: &str, dir: &Path, library: &ShaderLibrary) -> Result<Self, String> {
         let text = shaderlab::surface::expand(text)?;
-        let shader = shaderlab::parse(&text).map_err(|e| e.to_string())?;
+        let mut shader = shaderlab::parse(&text).map_err(|e| e.to_string())?;
+        // A missing one just doesn't draw.
+        library.inline_used_passes(&mut shader);
         Ok(ShaderSource {
             text,
             shader,
@@ -75,9 +79,7 @@ pub fn passes(sub: &SubShader) -> Vec<(usize, &NormalPass, Option<String>)> {
         .filter_map(|(i, p)| match p {
             Pass::Normal(n) => {
                 let mode = n
-                    .tags
-                    .iter()
-                    .chain(&sub.tags)
+                    .tags_in(sub)
                     .find(|(k, _)| k.eq_ignore_ascii_case("LightMode"))
                     .map(|(_, v)| v.to_ascii_uppercase());
                 Some((i, n, mode))
@@ -137,6 +139,11 @@ impl ShaderCompiler {
             h.update(part.as_bytes());
             h.update(&[0]);
         }
+        // A used pass comes from another file.
+        if pass.used_from.is_some() {
+            let source = src.shader.program_source(sub, pass).unwrap_or_default();
+            h.update(source.as_bytes());
+        }
         // Keeps existing cache entries (all subshader 0) valid.
         if src.sub != 0 {
             h.update(format!("subshader {}", src.sub).as_bytes());
@@ -153,6 +160,8 @@ impl ShaderCompiler {
             material_keywords: vec![material_keywords.to_vec()],
             // Shared with the bundle builder's per-variant cache.
             cache_dir: Some(self.cache_dir.join("variants")),
+            // The passes are in place already ([`ShaderSource::parse`]).
+            library: Default::default(),
         };
         let v = compile_pass_variant(&src.shader, sub, pass, &opts, &enabled)?;
         if std::fs::create_dir_all(&self.cache_dir).is_ok() {
@@ -171,6 +180,10 @@ impl ShaderCompiler {
         put(&mut out, v.keywords[1].join(" ").as_bytes());
         put(&mut out, &v.vertex.unstripped);
         put(&mut out, &v.fragment.unstripped);
+        for (stage, p) in &v.extra {
+            out.push(*stage as u8);
+            put(&mut out, &p.unstripped);
+        }
         out
     }
 
@@ -190,9 +203,18 @@ impl ShaderCompiler {
         };
         let vertex = program(take(b)?, Stage::Vertex)?;
         let fragment = program(take(b)?, Stage::Fragment)?;
+        let mut extra = Vec::new();
+        while let Some((&s, rest)) = b.split_first() {
+            *b = rest;
+            let stage = [Stage::Geometry, Stage::Hull, Stage::Domain]
+                .into_iter()
+                .find(|x| *x as u8 == s)?;
+            extra.push((stage, program(take(b)?, stage)?));
+        }
         Some(PassVariant {
             vertex,
             fragment,
+            extra,
             keywords: [vk, fk],
             state,
             light_mode: (!mode.is_empty()).then_some(mode),

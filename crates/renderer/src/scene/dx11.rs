@@ -22,6 +22,7 @@ use super::{
 };
 use crate::assets::TextureData;
 use crate::gpu::{Filter, SamplerKey, Wrap};
+use shader_compiler::unity::Stage;
 
 /// A Direct3D 11 device and its immediate context.
 pub struct D3d11 {
@@ -104,6 +105,13 @@ struct Texture {
     srv: ID3D11ShaderResourceView,
 }
 
+/// A program after the vertex one that only some passes have.
+enum ExtraStage {
+    Geometry(ID3D11GeometryShader),
+    Hull(ID3D11HullShader),
+    Domain(ID3D11DomainShader),
+}
+
 /// One stage's bindings as tables from register 0 (gaps `None`), so each kind binds with
 /// one call.
 #[derive(Default)]
@@ -116,6 +124,9 @@ struct StageBind {
     textures: Vec<Option<ID3D11ShaderResourceView>>,
     samplers: Vec<Option<ID3D11SamplerState>>,
 }
+
+/// A stage's constant buffers by register.
+type CbTable = Vec<Option<ID3D11Buffer>>;
 
 /// `items` placed at their registers, gaps `None`.
 fn table<T: Clone>(items: impl IntoIterator<Item = (u32, T)>) -> Vec<Option<T>> {
@@ -138,7 +149,9 @@ struct PassDx {
     depth: ID3D11DepthStencilState,
     raster: ID3D11RasterizerState,
     stencil_ref: u32,
-    stages: [StageBind; 2],
+    stages: Vec<StageBind>,
+    /// Geometry, hull and domain programs.
+    extra: Vec<ExtraStage>,
     /// Per texture slot: the pass's own view.
     textures: Vec<ID3D11ShaderResourceView>,
     texture_names: Vec<String>,
@@ -155,7 +168,7 @@ struct DrawDx {
     pass: usize,
     buffers: Vec<ID3D11Buffer>,
     /// `buffers` per stage, by register.
-    tables: [Vec<Option<ID3D11Buffer>>; 2],
+    tables: Vec<CbTable>,
 }
 
 /// A 2D texture with the views it is used through.
@@ -510,6 +523,33 @@ impl Dx11 {
             d.CreatePixelShader(&l.dxbc[1], None, Some(&mut ps))
                 .map_err(err("pixel shader"))?;
         }
+        let mut extra = Vec::new();
+        for (stage, code) in l.extra.iter().zip(&l.dxbc[2..]) {
+            // SAFETY: as above.
+            unsafe {
+                extra.push(match stage {
+                    Stage::Geometry => {
+                        let mut s = None;
+                        d.CreateGeometryShader(code, None, Some(&mut s))
+                            .map_err(err("geometry shader"))?;
+                        ExtraStage::Geometry(s.ok_or("no geometry shader")?)
+                    }
+                    Stage::Hull => {
+                        let mut s = None;
+                        d.CreateHullShader(code, None, Some(&mut s))
+                            .map_err(err("hull shader"))?;
+                        ExtraStage::Hull(s.ok_or("no hull shader")?)
+                    }
+                    Stage::Domain => {
+                        let mut s = None;
+                        d.CreateDomainShader(code, None, Some(&mut s))
+                            .map_err(err("domain shader"))?;
+                        ExtraStage::Domain(s.ok_or("no domain shader")?)
+                    }
+                    Stage::Vertex | Stage::Fragment => unreachable!("the first two programs"),
+                });
+            }
+        }
         let elements: Vec<D3D11_INPUT_ELEMENT_DESC> = l
             .inputs
             .iter()
@@ -620,16 +660,8 @@ impl Dx11 {
             .iter()
             .map(|t| self.view_of(&t.source, t.dim))
             .collect::<Result<_, _>>()?;
-        let mut stages: [StageBind; 2] = Default::default();
-        for (si, s) in l.stages.iter().enumerate() {
-            let st = &mut stages[si];
-            st.cbuffers = table(s.cbuffers.iter().map(|&(r, i)| (r, i as usize)));
-            st.slots = table(s.textures.iter().map(|&(r, i)| (r, i as usize)));
-            st.textures = table(
-                s.textures
-                    .iter()
-                    .map(|&(r, i)| (r, textures[i as usize].clone())),
-            );
+        let mut stages = Vec::new();
+        for s in &l.stages {
             let mut samplers = Vec::new();
             for (r, u) in &s.samplers {
                 let state = match u {
@@ -638,7 +670,14 @@ impl Dx11 {
                 };
                 samplers.push((*r, state));
             }
-            st.samplers = table(samplers);
+            stages.push(StageBind {
+                cbuffers: table(s.cbuffers.iter().map(|&(r, i)| (r, i as usize))),
+                slots: table(s.textures.iter().map(|&(r, i)| (r, i as usize))),
+                textures: table(
+                    (s.textures.iter()).map(|&(r, i)| (r, textures[i as usize].clone())),
+                ),
+                samplers: table(samplers),
+            });
         }
         self.passes.push(PassDx {
             vs: vs.ok_or("no vertex shader")?,
@@ -649,6 +688,7 @@ impl Dx11 {
             raster: raster_state(d, &raster)?,
             stencil_ref: st.stencil_ref,
             stages,
+            extra,
             textures,
             texture_names: l.texture_names().map(str::to_string).collect(),
         });
@@ -665,13 +705,12 @@ impl Dx11 {
             .collect::<Result<Vec<_>, _>>()
             .expect("constant buffer");
         let p = &self.passes[pass.id];
-        let tables = std::array::from_fn(|si| {
-            p.stages[si]
-                .cbuffers
-                .iter()
-                .map(|k| k.map(|k| buffers[k].clone()))
-                .collect()
-        });
+        let tables = (p.stages.iter())
+            .map(|s| {
+                let of = |k: &Option<usize>| k.map(|k| buffers[k].clone());
+                s.cbuffers.iter().map(of).collect()
+            })
+            .collect();
         self.draws[list].push(DrawDx {
             pass: pass.id,
             buffers,
@@ -719,7 +758,85 @@ impl Dx11 {
                 Some([0u32; 1 + CHANNELS].as_ptr()),
             );
             ctx.IASetIndexBuffer(&m.indices, DXGI_FORMAT_R32_UINT, 0);
+            if p.extra.is_empty() {
+                ctx.DrawIndexed(count, first, base);
+            } else {
+                self.draw_extra(ctx, p, &g.tables, &screen, (count, first, base));
+            }
+        }
+    }
+
+    /// Draws with a pass's geometry or tessellation programs, and leaves the pipeline without
+    /// them, as every other draw expects it.
+    ///
+    /// # Safety
+    /// [`Self::bind_pass`] and the mesh are bound; `tables` belong to this device.
+    unsafe fn draw_extra(
+        &self,
+        ctx: &ID3D11DeviceContext,
+        p: &PassDx,
+        tables: &[CbTable],
+        screen: &dyn Fn(&str) -> Option<ID3D11ShaderResourceView>,
+        (count, first, base): (u32, u32, i32),
+    ) {
+        // SAFETY: the caller's.
+        unsafe {
+            for ((e, s), cb) in p.extra.iter().zip(&p.stages[2..]).zip(&tables[2..]) {
+                let mut tex = s.textures.clone();
+                for (r, slot) in s.slots.iter().enumerate() {
+                    if let Some(v) = slot.and_then(|k| screen(&p.texture_names[k])) {
+                        tex[r] = Some(v);
+                    }
+                }
+                let some = |n: usize| n != 0;
+                macro_rules! bind {
+                    ($shader:expr, $set:ident, $cb:ident, $tex:ident, $smp:ident) => {{
+                        ctx.$set($shader, None);
+                        if some(cb.len()) {
+                            ctx.$cb(0, Some(cb));
+                        }
+                        if some(tex.len()) {
+                            ctx.$tex(0, Some(&tex));
+                        }
+                        if some(s.samplers.len()) {
+                            ctx.$smp(0, Some(&s.samplers));
+                        }
+                    }};
+                }
+                match e {
+                    ExtraStage::Geometry(x) => bind!(
+                        x,
+                        GSSetShader,
+                        GSSetConstantBuffers,
+                        GSSetShaderResources,
+                        GSSetSamplers
+                    ),
+                    ExtraStage::Hull(x) => {
+                        ctx.IASetPrimitiveTopology(
+                            D3D_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST,
+                        );
+                        bind!(
+                            x,
+                            HSSetShader,
+                            HSSetConstantBuffers,
+                            HSSetShaderResources,
+                            HSSetSamplers
+                        )
+                    }
+                    ExtraStage::Domain(x) => bind!(
+                        x,
+                        DSSetShader,
+                        DSSetConstantBuffers,
+                        DSSetShaderResources,
+                        DSSetSamplers
+                    ),
+                }
+            }
             ctx.DrawIndexed(count, first, base);
+            ctx.GSSetShader(None, None);
+            ctx.HSSetShader(None, None);
+            ctx.DSSetShader(None, None);
+            ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         }
     }
 
@@ -739,7 +856,7 @@ impl Dx11 {
             ctx.OMSetBlendState(&p.blend, None, u32::MAX);
             ctx.OMSetDepthStencilState(&p.depth, p.stencil_ref);
             ctx.RSSetState(&p.raster);
-            for (si, s) in p.stages.iter().enumerate() {
+            for (si, s) in p.stages.iter().take(2).enumerate() {
                 let (vs, tex, smp) = (si == 0, &s.textures[..], &s.samplers[..]);
                 if !tex.is_empty() {
                     if vs {
@@ -1351,7 +1468,7 @@ const STRIDES: [u32; 1 + CHANNELS] = {
 ///
 /// # Safety
 /// The buffers belong to `ctx`'s device.
-unsafe fn bind_cbuffers(ctx: &ID3D11DeviceContext, tables: &[Vec<Option<ID3D11Buffer>>; 2]) {
+unsafe fn bind_cbuffers(ctx: &ID3D11DeviceContext, tables: &[CbTable]) {
     // SAFETY: the caller's.
     unsafe {
         if !tables[0].is_empty() {

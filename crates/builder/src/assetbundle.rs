@@ -100,6 +100,16 @@ pub struct AssetBundleBuilder<'t> {
     /// MonoScripts referenced directly (e.g. by a clip's script binding): name, path ID.
     mono_scripts: Vec<(String, i64)>,
     next_path_id: i64,
+    /// The `.resource` file beside the serialized one: sound banks.
+    resource: Vec<u8>,
+    pub compression: Compression,
+}
+
+/// The file name inside a bundle: `CAB-<MD4 of the bundle name>`, as Unity names it.
+fn cab_name(bundle_name: &str) -> String {
+    let mut h = Md4::new();
+    h.update(bundle_name.as_bytes());
+    format!("CAB-{}", hex(&h.finish()))
 }
 
 impl<'t> AssetBundleBuilder<'t> {
@@ -113,6 +123,8 @@ impl<'t> AssetBundleBuilder<'t> {
             mono_scripts: Vec::new(),
             // Path ID 1 is the AssetBundle object.
             next_path_id: 2,
+            resource: Vec::new(),
+            compression: Compression::default(),
         }
     }
 
@@ -169,6 +181,36 @@ impl<'t> AssetBundleBuilder<'t> {
         let data = write_value(tree, value).map_err(|e| format!("object {path_id}: {e}"))?;
         self.add_data(path_id, class_id, data);
         Ok(())
+    }
+
+    /// Adds an object whose data goes to the bundle's `.resource` file: its `m_Resource` is
+    /// set to where.
+    pub fn add_with_resource(
+        &mut self,
+        path_id: i64,
+        class_id: i32,
+        mut value: Value,
+        data: &[u8],
+        bundle_name: &str,
+    ) -> Result<(), String> {
+        let cab = cab_name(bundle_name);
+        for (k, v) in [
+            (
+                "m_Resource.m_Source",
+                Value::String(format!("archive:/{cab}/{cab}.resource")),
+            ),
+            (
+                "m_Resource.m_Offset",
+                Value::UInt(self.resource.len() as u64),
+            ),
+            ("m_Resource.m_Size", Value::UInt(data.len() as u64)),
+        ] {
+            value.set(k, v).map_err(|e| e.to_string())?;
+        }
+        self.resource.extend_from_slice(data);
+        self.resource
+            .resize(self.resource.len().next_multiple_of(crate::audio::ALIGN), 0);
+        self.add_serialized(path_id, class_id, &value)
     }
 
     /// Adds an object already serialized with the class's tree.
@@ -232,11 +274,22 @@ impl<'t> AssetBundleBuilder<'t> {
 
     /// Writes the bundle with one container entry (`asset_path` → `main_path_id`).
     pub fn build(
-        mut self,
+        self,
         bundle_name: &str,
         asset_path: &str,
         main_path_id: i64,
     ) -> Result<Vec<u8>, String> {
+        let r = self.build_sized(bundle_name, asset_path, main_path_id);
+        r.map(|(bytes, _)| bytes)
+    }
+
+    /// [`Self::build`], with the size of the files before compression.
+    pub fn build_sized(
+        mut self,
+        bundle_name: &str,
+        asset_path: &str,
+        main_path_id: i64,
+    ) -> Result<(Vec<u8>, u64), String> {
         let trees = self.trees;
         let err = |e: unity_assets::Error| e.to_string();
 
@@ -414,19 +467,30 @@ impl<'t> AssetBundleBuilder<'t> {
         }
         w.externals = self.externals;
 
-        // Unity names the file CAB-<MD4 of the bundle name>.
-        let mut h = Md4::new();
-        h.update(bundle_name.as_bytes());
-        let cab = format!("CAB-{}", hex(&h.finish()));
+        let cab = cab_name(bundle_name);
         let file = w.build().map_err(err)?;
         let mut b = BundleWriter::new(&trees.unity_version);
-        b.compression = Compression::Lz4;
+        b.compression = self.compression;
+        b.workers = crate::shader::compile_jobs();
+        #[cfg(windows)]
+        {
+            b.on_worker = shader_compiler::d3d::lower_thread_priority;
+        }
+        let resource = std::mem::take(&mut self.resource);
         b.nodes.push(BundleNode {
-            path: cab,
+            path: cab.clone(),
             flags: 4,
             data: file,
         });
-        b.build().map_err(err)
+        if !resource.is_empty() {
+            b.nodes.push(BundleNode {
+                path: format!("{cab}.resource"),
+                flags: 0,
+                data: resource,
+            });
+        }
+        let size = b.nodes.iter().map(|n| n.data.len() as u64).sum();
+        Ok((b.build().map_err(err)?, size))
     }
 }
 
@@ -469,8 +533,9 @@ mod tests {
 
     #[test]
     fn cab_name_matches_unity() {
-        let mut h = Md4::new();
-        h.update(b"prefab-id-v1__0123456789.prefab.unity3d");
-        assert_eq!(hex(&h.finish()), "d229dbebc5ede4887591f46e756ee100");
+        assert_eq!(
+            cab_name("prefab-id-v1__0123456789.prefab.unity3d"),
+            "CAB-d229dbebc5ede4887591f46e756ee100"
+        );
     }
 }
