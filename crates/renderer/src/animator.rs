@@ -91,6 +91,8 @@ struct LayerRun {
     cur: Option<Play>,
     /// Destination, elapsed seconds, duration seconds.
     next: Option<(Play, f32, f32)>,
+    /// Whether any of its states has a motion.
+    has_motions: bool,
 }
 
 struct Playable {
@@ -103,6 +105,26 @@ struct Playable {
     fade: Option<Fade>,
     /// Every property the controller's clips animate (write-defaults fills these).
     animated: Sample,
+}
+
+fn has_motions(c: &Controller, machine: usize) -> bool {
+    let m = &c.machines[machine];
+    let moves = |s: &usize| c.states[*s].motion != Motion::None;
+    m.states.iter().any(moves) || m.machines.iter().any(|&m| has_motions(c, m))
+}
+
+impl Playable {
+    /// Whether properties no layer writes go back to their defaults. As measured in Unity
+    /// 6000.0.67f1, one layer in a state without Write Defaults turns it off for the whole
+    /// controller; layers without motions don't count.
+    fn writes_defaults(&self) -> bool {
+        let states = &self.controller.states;
+        let mut running = self.layers.iter().filter(|l| l.has_motions);
+        running.all(|l| {
+            let mut plays = l.cur.into_iter().chain(l.next.map(|(n, ..)| n));
+            plays.all(|p| states[p.state].write_defaults)
+        })
+    }
 }
 
 /// A change made by a state behaviour, applied after the step.
@@ -181,6 +203,7 @@ impl Animator {
                     fade: None,
                     cur: None,
                     next: None,
+                    has_motions: l.machine.is_some_and(|m| has_motions(&src.controller, m)),
                 })
                 .collect();
             playables.push(Playable {
@@ -208,7 +231,14 @@ impl Animator {
                 params.insert(name.clone(), *v);
             }
         }
-        let defaults = animate::read(rest, &union);
+        let mut defaults = animate::read(rest, &union);
+        for k in union.floats.keys() {
+            if let Prop::Parameter(name) = k
+                && let Some(v) = params.get(name)
+            {
+                defaults.floats.insert(k.clone(), *v);
+            }
+        }
         let mut a = Animator {
             playables,
             params,
@@ -290,6 +320,11 @@ impl Animator {
         self.apply_effects(effects);
         // Compose.
         let mut out = self.output.clone();
+        for p in self.playables.iter().filter(|p| p.weight > 0.0) {
+            if p.writes_defaults() {
+                self.reset_animated(p, &mut out);
+            }
+        }
         for p in &self.playables {
             if p.weight <= 0.0 {
                 continue;
@@ -299,7 +334,7 @@ impl Animator {
                 let Some(cur) = run.cur else {
                     continue;
                 };
-                let s = self.layer_sample(b, p, cur, run.next);
+                let s = self.layer_sample(b, p, cur, run.next, &out);
                 let layer = &p.controller.layers[li];
                 let masks = [
                     p.mask.as_ref(),
@@ -321,15 +356,29 @@ impl Animator {
                         prev: 0.0,
                         ..p
                     };
-                    self.layer_sample(b, p, at0(cur), run.next.map(|(n, e, d)| (at0(n), e, d)))
+                    let next = run.next.map(|(n, e, d)| (at0(n), e, d));
+                    self.layer_sample(b, p, at0(cur), next, &out)
                 });
                 out.layer(&s, w, reference.as_ref(), &self.defaults, &keep, &keep_rot);
             }
         }
         self.output = out;
+        self.take_animated_parameters();
         let mut state = rest.clone();
         animate::write(b, &self.output, &mut state);
         state
+    }
+
+    /// Parameters that clips animate take their values, for the next step's transitions.
+    fn take_animated_parameters(&mut self) {
+        for (k, v) in &self.output.floats {
+            if let Prop::Parameter(name) = k
+                && self.types.get(name) == Some(&ParamType::Float)
+                && let Some(p) = self.params.get_mut(name)
+            {
+                *p = *v;
+            }
+        }
     }
 
     fn param(&self, name: &str) -> Option<f32> {
@@ -488,43 +537,39 @@ impl Animator {
         }
     }
 
-    /// The state's sample, with write-defaults filling what its motion doesn't animate.
+    /// Puts what a controller animates back to its defaults, for its layers to write over.
+    fn reset_animated(&self, p: &Playable, out: &mut Sample) {
+        for (k, v) in &p.animated.floats {
+            // Humanoid values are not reset: a layer whose motion has no humanoid curves
+            // leaves the human pose to the layers below.
+            if matches!(
+                k,
+                Prop::Muscle(..) | Prop::RootT(_) | Prop::Goal(..) | Prop::FootIk
+            ) {
+                continue;
+            }
+            let d = self.defaults.floats.get(k).copied().unwrap_or(*v);
+            out.floats.insert(k.clone(), d);
+        }
+        for k in p.animated.rotations.keys().filter(|k| k.is_some()) {
+            if let Some(d) = self.defaults.rotations.get(k) {
+                out.rotations.insert(*k, *d);
+            }
+        }
+        for k in p.animated.objects.keys() {
+            if let Some(d) = self.defaults.objects.get(k) {
+                out.objects.insert(*k, d.clone());
+            }
+        }
+    }
+
+    /// The state's sample.
     fn state_sample(&self, b: &Bindings, p: &Playable, play: Play) -> Sample {
         let c = &p.controller;
         let st = &c.states[play.state];
         let mut s = self.motion_sample(b, c, &st.motion, play.time + st.cycle_offset);
         if st.ik_on_feet && s.is_humanoid() {
             s.floats.insert(Prop::FootIk, 1.0);
-        }
-        if st.write_defaults {
-            // Humanoid values are not reset: a layer whose motion has no humanoid curves
-            // leaves the human pose to the layers below.
-            for (k, v) in &p.animated.floats {
-                if matches!(
-                    k,
-                    Prop::Muscle(..) | Prop::RootT(_) | Prop::Goal(..) | Prop::FootIk
-                ) {
-                    continue;
-                }
-                if !s.floats.contains_key(k) {
-                    let d = self.defaults.floats.get(k).copied().unwrap_or(*v);
-                    s.floats.insert(k.clone(), d);
-                }
-            }
-            for k in p.animated.rotations.keys().filter(|k| k.is_some()) {
-                if !s.rotations.contains_key(k)
-                    && let Some(d) = self.defaults.rotations.get(k)
-                {
-                    s.rotations.insert(*k, *d);
-                }
-            }
-            for k in p.animated.objects.keys() {
-                if !s.objects.contains_key(k)
-                    && let Some(d) = self.defaults.objects.get(k)
-                {
-                    s.objects.insert(*k, d.clone());
-                }
-            }
         }
         s
     }
@@ -535,6 +580,7 @@ impl Animator {
         p: &Playable,
         cur: Play,
         next: Option<(Play, f32, f32)>,
+        under: &Sample,
     ) -> Sample {
         let a = self.state_sample(b, p, cur);
         match next {
@@ -545,9 +591,8 @@ impl Animator {
                     1.0
                 };
                 let bs = self.state_sample(b, p, n);
-                // Properties only one side animates keep that side's value (Unity blends
-                // them against the current stream value, approximated by the defaults).
-                Sample::blend(&[(&a, 1.0 - w), (&bs, w)], &self.output)
+                // Properties only one side animates blend with what is under the layer.
+                Sample::blend(&[(&a, 1.0 - w), (&bs, w)], under)
             }
             None => a,
         }
@@ -911,6 +956,7 @@ fn prop_in_mask(b: &Bindings, m: &AvatarMask, k: &Prop) -> bool {
         // Body parts 9 and 10: LeftFootIK, RightFootIK.
         Prop::Goal(side, _) => return m.includes_body(9 + usize::from(*side)),
         Prop::FootIk => return m.includes_body(9) || m.includes_body(10),
+        Prop::Parameter(_) => return true,
     };
     node.is_none_or(|n| m.includes_transform(&b.paths[n]))
 }
@@ -985,5 +1031,186 @@ mod tests {
         assert_eq!(body_part(18), 5);
         assert_eq!(body_part(40), 8);
         assert_eq!(body_part(24), 2);
+    }
+
+    /// A state's clip (what it moves and to where) and whether it writes defaults.
+    type TestState = (Option<(&'static str, f32)>, bool);
+
+    fn test_clip(name: &str, value: f32) -> Clip {
+        let (class_id, attribute) = match name {
+            "Speed" => (95, "Speed"),
+            _ => (4, "m_LocalScale.x"),
+        };
+        let binding = import::clip::Binding {
+            path: if class_id == 4 { name } else { "" }.into(),
+            attribute: attribute.into(),
+            class_id,
+        };
+        let key = import::clip::Key {
+            time: 0.0,
+            value: [value],
+            in_slope: [0.0],
+            out_slope: [0.0],
+            weighted: 0,
+            in_weight: [0.0],
+            out_weight: [0.0],
+        };
+        let curve = import::clip::Curve {
+            keys: vec![key],
+            ..Default::default()
+        };
+        Clip {
+            floats: vec![(binding, curve)],
+            ..Clip::default()
+        }
+    }
+
+    /// Runs layers whose states follow each other once `go` is set; returns the scales of X
+    /// and Y (2 at rest) and the parameter Speed (0.25 at rest) before and after.
+    fn run(layers: &[&[TestState]]) -> [[f32; 3]; 2] {
+        let mut c = Controller {
+            name: String::new(),
+            parameters: ["go", "Speed"]
+                .map(|name| import::controller::Parameter {
+                    name: name.into(),
+                    ty: ParamType::Float,
+                    default: 0.25,
+                })
+                .to_vec(),
+            layers: Vec::new(),
+            machines: Vec::new(),
+            states: Vec::new(),
+            transitions: Vec::new(),
+            trees: Vec::new(),
+            behaviours: Vec::new(),
+        };
+        let mut clips = HashMap::new();
+        for states in layers {
+            let first = c.states.len();
+            for (i, (clip, write_defaults)) in states.iter().enumerate() {
+                let motion = clip.map_or(Motion::None, |(name, value)| {
+                    let guid = format!("{name} {value}");
+                    clips.insert(guid.clone(), Arc::new(test_clip(name, value)));
+                    Motion::Clip(guid)
+                });
+                let mut transitions = Vec::new();
+                if i + 1 < states.len() {
+                    transitions.push(c.transitions.len());
+                    c.transitions.push(Transition {
+                        conditions: vec![import::controller::Condition {
+                            mode: ConditionMode::Greater,
+                            param: "go".into(),
+                            threshold: 0.5,
+                        }],
+                        dest: Destination::State(c.states.len() + 1),
+                        solo: false,
+                        mute: false,
+                        duration: 0.0,
+                        offset: 0.0,
+                        exit_time: 0.0,
+                        has_exit_time: false,
+                        fixed_duration: true,
+                        interruption_source: 0,
+                        ordered_interruption: true,
+                        can_transition_to_self: false,
+                    });
+                }
+                c.states.push(import::controller::State {
+                    name: i.to_string(),
+                    speed: 1.0,
+                    speed_param: None,
+                    cycle_offset: 0.0,
+                    time_param: None,
+                    write_defaults: *write_defaults,
+                    ik_on_feet: false,
+                    motion,
+                    transitions,
+                    behaviours: Vec::new(),
+                });
+            }
+            c.layers.push(import::controller::Layer {
+                name: String::new(),
+                machine: Some(c.machines.len()),
+                mask: None,
+                additive: false,
+                default_weight: 1.0,
+                synced: -1,
+            });
+            c.machines.push(import::controller::StateMachine {
+                states: (first..c.states.len()).collect(),
+                default_state: (!states.is_empty()).then_some(first),
+                ..Default::default()
+            });
+        }
+        let node = |name: &str, parent| import::avatar::Node {
+            name: name.into(),
+            parent,
+            children: Vec::new(),
+            position: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [2.0, 1.0, 1.0],
+            active: true,
+            transform_id: 0,
+            game_object_id: 0,
+        };
+        let av = import::avatar::Avatar {
+            nodes: vec![node("Root", None), node("X", Some(0)), node("Y", Some(0))],
+            ..Default::default()
+        };
+        let source = PlayableSource {
+            ty: 5,
+            layer_masks: vec![None; c.layers.len()],
+            controller: c,
+            mask: None,
+        };
+        let b = Bindings::new(&av);
+        let rest = AnimState::rest(&av);
+        let mut a = Animator::new(&b, &rest, vec![source], clips, &[]);
+        [0.0, 1.0].map(|go| {
+            a.set("go", go);
+            a.step(&b, &rest, 0.1);
+            // An animated parameter can't be set.
+            a.set("Speed", 9.0);
+            a.step(&b, &rest, 0.1);
+            let s = a.step(&b, &rest, 0.1);
+            [s.pose.scale[1][0], s.pose.scale[2][0], a.params["Speed"]]
+        })
+    }
+
+    /// Expected values printed by Unity 6000.0.67f1 for the same controllers.
+    #[test]
+    fn write_defaults_like_unity() {
+        const EMPTY: Option<(&str, f32)> = Some(("Nothing", 0.0));
+        let x = |v| Some(("X", v));
+        let y = Some(("Y", 6.0));
+        let scales = |layers: &[&[TestState]]| run(layers).map(|[x, y, _]| [x, y]);
+        // Layers leave alone what those under them write.
+        assert_eq!(scales(&[&[(x(5.0), true)], &[(y, true)]])[1], [5.0, 6.0]);
+        let over = scales(&[&[(x(5.0), true)], &[(x(7.0), true), (EMPTY, true)]]);
+        assert_eq!(over, [[7.0, 2.0], [5.0, 2.0]]);
+        let base = scales(&[&[], &[(x(7.0), true), (EMPTY, true)]]);
+        assert_eq!(base, [[7.0, 2.0], [2.0, 2.0]]);
+        // One state without Write Defaults keeps every value in the controller.
+        let mixed = scales(&[&[(y, false)], &[(x(7.0), true), (EMPTY, true)]]);
+        assert_eq!(mixed[1], [7.0, 6.0]);
+        let mixed = scales(&[&[(y, true)], &[(x(7.0), false), (EMPTY, false)]]);
+        assert_eq!(mixed[1], [7.0, 6.0]);
+        // Unless its layer has no motions at all.
+        let still = scales(&[&[(None, false)], &[(x(7.0), true), (EMPTY, true)]]);
+        assert_eq!(still[1], [2.0, 2.0]);
+        let nothing = scales(&[&[(x(7.0), false), (None, false)]]);
+        assert_eq!(nothing[1], [7.0, 2.0]);
+    }
+
+    /// As above, for a parameter that clips animate.
+    #[test]
+    fn animated_parameters_like_unity() {
+        const EMPTY: Option<(&str, f32)> = Some(("Nothing", 0.0));
+        let p = Some(("Speed", 3.0));
+        let speeds = |layers: &[&[TestState]]| run(layers).map(|[_, _, p]| p);
+        assert_eq!(speeds(&[&[(p, true), (EMPTY, true)]]), [3.0, 0.25]);
+        assert_eq!(speeds(&[&[(p, false), (EMPTY, false)]]), [3.0, 3.0]);
+        assert_eq!(speeds(&[&[(EMPTY, true), (p, true)]]), [0.25, 3.0]);
+        assert_eq!(speeds(&[&[(EMPTY, false), (p, false)]]), [0.25, 3.0]);
     }
 }

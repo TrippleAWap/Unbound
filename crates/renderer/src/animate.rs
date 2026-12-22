@@ -47,6 +47,32 @@ impl AnimState {
     }
 }
 
+/// What each renderer's materials set, in the form of [`AnimState::material_props`]: what
+/// animated properties go back to. The first material that has a property counts.
+pub fn material_values(av: &Avatar) -> Vec<HashMap<String, [Option<f32>; 4]>> {
+    let values = |r: &import::avatar::Renderer| {
+        let mut out = HashMap::new();
+        let materials = r.materials.iter().flatten();
+        for m in materials.filter_map(|g| av.materials.get(g)) {
+            let m = &m.material;
+            for (name, v) in &m.floats {
+                out.entry(name.clone())
+                    .or_insert([Some(*v), None, None, None]);
+            }
+            for (name, c) in &m.colors {
+                out.entry(name.clone()).or_insert(c.map(Some));
+            }
+            for (name, t) in &m.textures {
+                let ([sx, sy], [ox, oy]) = (t.scale, t.offset);
+                out.entry(format!("{name}_ST"))
+                    .or_insert([sx, sy, ox, oy].map(Some));
+            }
+        }
+        out
+    };
+    av.renderers.iter().map(values).collect()
+}
+
 /// Resolves clip binding paths to nodes and renderers.
 pub struct Bindings {
     node_by_path: HashMap<String, usize>,
@@ -227,6 +253,8 @@ pub enum Prop {
     Goal(u8, u8),
     /// Foot IK weight: 1 in states with Foot IK on (blends across transitions).
     FootIk,
+    /// A float parameter of the animator itself.
+    Parameter(String),
 }
 
 /// Animation values at one moment: what a clip, blend tree, state or layer produces.
@@ -506,16 +534,18 @@ fn sample_curves(b: &Bindings, clip: &Clip, t: f32, out: &mut Sample) -> ApplyRe
                 "w" => Some(3),
                 _ => None,
             };
-            if b.rig.is_none() {
-                continue;
-            }
+            let humanoid = b.rig.is_some();
             if let Some(c) = a.strip_prefix("RootT.").and_then(comp) {
-                out.floats.insert(Prop::RootT(c.min(2)), v);
-                rep.humanoid += 1;
+                if humanoid {
+                    out.floats.insert(Prop::RootT(c.min(2)), v);
+                    rep.humanoid += 1;
+                }
             } else if let Some(c) = a.strip_prefix("RootQ.").and_then(comp) {
-                let q = out.rotations.entry(None).or_insert([0.0, 0.0, 0.0, 1.0]);
-                q[usize::from(c)] = v;
-                rep.humanoid += 1;
+                if humanoid {
+                    let q = out.rotations.entry(None).or_insert([0.0, 0.0, 0.0, 1.0]);
+                    q[usize::from(c)] = v;
+                    rep.humanoid += 1;
+                }
             } else if let Some((side, rest)) = a
                 .strip_prefix("LeftFoot")
                 .map(|r| (0u8, r))
@@ -524,12 +554,19 @@ fn sample_curves(b: &Bindings, clip: &Clip, t: f32, out: &mut Sample) -> ApplyRe
                 && let Some(c) = comp(c)
                 && (kind == "T" && c < 3 || kind == "Q")
             {
-                let c = if kind == "Q" { 3 + c } else { c };
-                out.floats.insert(Prop::Goal(side, c), v);
-                rep.humanoid += 1;
+                if humanoid {
+                    let c = if kind == "Q" { 3 + c } else { c };
+                    out.floats.insert(Prop::Goal(side, c), v);
+                    rep.humanoid += 1;
+                }
             } else if let Some((bone, axis)) = muscle_target(a) {
-                out.floats.insert(Prop::Muscle(bone, axis as u8), v);
-                rep.humanoid += 1;
+                if humanoid {
+                    out.floats.insert(Prop::Muscle(bone, axis as u8), v);
+                    rep.humanoid += 1;
+                }
+            } else {
+                out.floats.insert(Prop::Parameter(a.to_string()), v);
+                rep.applied += 1;
             }
             continue;
         }
@@ -669,7 +706,7 @@ pub fn read(state: &AnimState, like: &Sample) -> Sample {
             Prop::Position(n, c) => state.pose.position[*n][usize::from(*c)],
             Prop::Scale(n, c) => state.pose.scale[*n][usize::from(*c)],
             Prop::Muscle(..) => 0.0,
-            Prop::RootT(_) | Prop::Goal(..) | Prop::FootIk => continue,
+            Prop::RootT(_) | Prop::Goal(..) | Prop::FootIk | Prop::Parameter(_) => continue,
         };
         out.floats.insert(k.clone(), v);
     }
@@ -706,7 +743,11 @@ pub fn write(b: &Bindings, s: &Sample, state: &mut AnimState) {
             }
             Prop::Position(n, c) => state.pose.position[*n][usize::from(*c)] = v,
             Prop::Scale(n, c) => state.pose.scale[*n][usize::from(*c)] = v,
-            Prop::Muscle(..) | Prop::RootT(_) | Prop::Goal(..) | Prop::FootIk => {}
+            Prop::Muscle(..)
+            | Prop::RootT(_)
+            | Prop::Goal(..)
+            | Prop::FootIk
+            | Prop::Parameter(_) => {}
         }
     }
     for (k, q) in &s.rotations {

@@ -13,7 +13,7 @@ use import::pack_source::ShaderDirs;
 use import::project::Project;
 use shader_compiler::unity::Environment;
 
-use crate::animate::{AnimState, Bindings};
+use crate::animate::{AnimState, Bindings, material_values};
 use crate::animator::{Animator, PlayableSource, clip_guids, layer_type_name};
 use crate::assets::ShaderFiles;
 use crate::backend::Device;
@@ -243,7 +243,11 @@ impl Player {
             .iter()
             .map(|p| (p.name.clone(), p.default))
             .collect();
-        let animator = Animator::new(&bindings, &AnimState::rest(av), sources, clips, &values);
+        let rest = AnimState {
+            material_props: material_values(av),
+            ..AnimState::rest(av)
+        };
+        let animator = Animator::new(&bindings, &rest, sources, clips, &values);
         Player {
             bindings,
             animator,
