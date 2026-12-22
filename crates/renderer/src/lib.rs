@@ -27,3 +27,5 @@ pub mod vkd3d;
 pub mod animate;
 #[cfg(windows)]
 pub mod animator;
+#[cfg(windows)]
+pub mod preview;

@@ -444,6 +444,19 @@ impl Default for Lighting {
     }
 }
 
+/// Unity's `Quaternion.eulerAngles` (Z, X, Y order), in degrees.
+pub fn euler_from_quat(q: [f32; 4]) -> [f32; 3] {
+    let [x, y, z, w] = q;
+    let sx = (2.0 * (w * x - y * z)).clamp(-1.0, 1.0);
+    let ex = sx.asin();
+    let ey = (2.0 * (w * y + x * z)).atan2(1.0 - 2.0 * (x * x + y * y));
+    let ez = (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (x * x + z * z));
+    [ex, ey, ez].map(|a| {
+        let d = a.to_degrees();
+        if d.abs() < 0.0005 { 0.0 } else { d }
+    })
+}
+
 /// Unity's `Quaternion.Euler` (Z, then X, then Y).
 pub fn euler_deg(e: [f32; 3]) -> [f32; 4] {
     let [x, y, z] = e.map(|d| d.to_radians() * 0.5);

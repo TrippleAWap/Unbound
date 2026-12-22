@@ -289,6 +289,54 @@ pub fn qrotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
     [p[0], p[1], p[2]]
 }
 
+/// Whether a ray (from its origin on) meets an axis-aligned box.
+pub fn ray_box(o: [f32; 3], d: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> bool {
+    let (mut near, mut far) = (0.0f32, f32::MAX);
+    for k in 0..3 {
+        if d[k].abs() < 1e-12 {
+            if o[k] < lo[k] || o[k] > hi[k] {
+                return false;
+            }
+            continue;
+        }
+        let (a, b) = ((lo[k] - o[k]) / d[k], (hi[k] - o[k]) / d[k]);
+        near = near.max(a.min(b));
+        far = far.min(a.max(b));
+    }
+    near <= far
+}
+
+/// Where a ray hits a triangle (either side), in units of `d`.
+pub fn ray_triangle(
+    o: [f32; 3],
+    d: [f32; 3],
+    a: [f32; 3],
+    b: [f32; 3],
+    c: [f32; 3],
+) -> Option<f32> {
+    let sub = |p: [f32; 3], q: [f32; 3]| -> [f32; 3] { std::array::from_fn(|k| p[k] - q[k]) };
+    let dot = |p: [f32; 3], q: [f32; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    let cross = |p: [f32; 3], q: [f32; 3]| {
+        [
+            p[1] * q[2] - p[2] * q[1],
+            p[2] * q[0] - p[0] * q[2],
+            p[0] * q[1] - p[1] * q[0],
+        ]
+    };
+    let (ab, ac) = (sub(b, a), sub(c, a));
+    let p = cross(d, ac);
+    let det = dot(ab, p);
+    if det == 0.0 {
+        return None;
+    }
+    let ao = sub(o, a);
+    let u = dot(ao, p) / det;
+    let q = cross(ao, ab);
+    let v = dot(d, q) / det;
+    let t = dot(ac, q) / det;
+    (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > 0.0).then_some(t)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,5 +374,20 @@ mod tests {
         };
         assert!((depth(-0.1) - 1.0).abs() < 1e-5);
         assert!(depth(-100.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn rays_hit_triangles_and_boxes() {
+        let tri = [[0.0, 0.0, 2.0], [1.0, 0.0, 2.0], [0.0, 1.0, 2.0]];
+        let hit = |o, d| ray_triangle(o, d, tri[0], tri[1], tri[2]);
+        assert_eq!(hit([0.2, 0.2, 0.0], [0.0, 0.0, 1.0]), Some(2.0));
+        assert_eq!(hit([0.2, 0.2, 4.0], [0.0, 0.0, -1.0]), Some(2.0));
+        assert_eq!(hit([0.8, 0.8, 0.0], [0.0, 0.0, 1.0]), None);
+        assert_eq!(hit([0.2, 0.2, 4.0], [0.0, 0.0, 1.0]), None);
+        let boxed = |o, d| ray_box(o, d, [-1.0; 3], [1.0; 3]);
+        assert!(boxed([0.0, 0.0, -5.0], [0.0, 0.0, 1.0]));
+        assert!(boxed([0.0; 3], [1.0, 0.0, 0.0]));
+        assert!(!boxed([0.0, 0.0, -5.0], [0.0, 0.0, -1.0]));
+        assert!(!boxed([2.0, 0.0, -5.0], [0.0, 0.0, 1.0]));
     }
 }

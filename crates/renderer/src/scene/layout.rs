@@ -188,7 +188,7 @@ pub(crate) enum Cull {
 
 /// Fixed-function state, Unity's values mapped to the reversed-Z, flipped-target setup every
 /// backend uses (front faces wind counter-clockwise in the flipped render texture).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PassState {
     /// [color, alpha]; `None` = no blending.
     pub blend: Option<[BlendComponent; 2]>,
@@ -230,6 +230,8 @@ pub(crate) struct PassLayout {
     pub stages: [StageMap; 2],
     pub inputs: Vec<VertexInput>,
     pub state: PassState,
+    /// The pass's `m_State`, which `state` was resolved from.
+    pub state_source: Json,
     pub target: PassTarget,
     /// `ForwardAdd` passes: the light kind; drawn once per matching pixel light.
     pub light: Option<AddKind>,
@@ -271,7 +273,6 @@ pub(crate) fn layout_pass(
     shader: &shaderlab::Shader,
     target: PassTarget,
 ) -> Result<PassLayout, String> {
-    let caster = matches!(target, PassTarget::Caster | PassTarget::Collector);
     let collector = matches!(target, PassTarget::Collector);
     let is_depth = |name: &str, dim| {
         dim == TexDim::D2 && (name == CAMERA_DEPTH || (collector && name == SHADOW_MAP))
@@ -407,8 +408,25 @@ pub(crate) fn layout_pass(
             components,
         });
     }
-    let st = RenderState { json: &v.state, mv };
-    let state = PassState {
+    let state = resolve_state(&v.state, mv, target);
+    Ok(PassLayout {
+        dxbc: [v.vertex.dxbc.clone(), v.fragment.dxbc.clone()],
+        cbuffers,
+        textures,
+        stages,
+        inputs,
+        state,
+        state_source: v.state.clone(),
+        target,
+        light: None,
+    })
+}
+
+/// A pass's fixed-function state for a material's values.
+pub(crate) fn resolve_state(source: &Json, mv: &MaterialValues, target: PassTarget) -> PassState {
+    let caster = matches!(target, PassTarget::Caster | PassTarget::Collector);
+    let st = RenderState { json: source, mv };
+    PassState {
         blend: st.blend(),
         write_mask: st.write_mask(),
         cull: match st.get(&["culling"]) as i32 {
@@ -427,17 +445,25 @@ pub(crate) fn layout_pass(
         depth_bias: -(st.get(&["offsetUnits"]) as i32),
         slope_scale: -st.get(&["offsetFactor"]),
         alpha_to_coverage: !caster && st.get(&["alphaToMask"]) > 0.5,
-    };
-    Ok(PassLayout {
-        dxbc: [v.vertex.dxbc.clone(), v.fragment.dxbc.clone()],
-        cbuffers,
-        textures,
-        stages,
-        inputs,
-        state,
-        target,
-        light: None,
-    })
+    }
+}
+
+/// The material properties an `m_State` refers to (`[_Cull]`).
+pub(crate) fn state_properties(source: &Json, out: &mut std::collections::BTreeSet<String>) {
+    match source {
+        Json::Object(o) => {
+            if o.contains_key("val")
+                && let Some(n) = o.get("name").and_then(Json::as_str)
+                && !n.is_empty()
+                && n != "<noninit>"
+            {
+                out.insert(n.to_string());
+            }
+            o.values().for_each(|v| state_properties(v, out));
+        }
+        Json::Array(a) => a.iter().for_each(|v| state_properties(v, out)),
+        _ => {}
+    }
 }
 
 /// `m_State` values with `[_Prop]` references resolved against the material.

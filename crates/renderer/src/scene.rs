@@ -7,7 +7,7 @@
 //! [`dx12`] runs the DXBC through wgpu's D3D12 passthrough (registers renumbered), [`dx11`]
 //! hands it to D3D11 unchanged.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -197,6 +197,10 @@ pub(crate) struct Material {
     pub casters: Vec<Pass>,
     /// GrabPasses: (index in `passes` they precede, texture name, grabbed per object).
     pub grabs: Vec<(usize, String, bool)>,
+    /// What [`Scene::set_material`] recomputes `values` from: the shader, and the size of the
+    /// texture each property binds.
+    source: Arc<ShaderSource>,
+    texture_sizes: HashMap<String, (u32, u32)>,
 }
 
 pub(crate) struct Renderer {
@@ -638,6 +642,8 @@ impl Scene {
                 passes: Vec::new(),
                 casters: Vec::new(),
                 grabs: Vec::new(),
+                source: error_src.clone(),
+                texture_sizes: HashMap::new(),
             };
             for (i, mk, gk, kind) in jobs_for(&error_src, None) {
                 if kind != JobKind::Main {
@@ -690,6 +696,12 @@ impl Scene {
                 passes: Vec::new(),
                 casters: Vec::new(),
                 grabs: Vec::new(),
+                source: src.clone(),
+                texture_sizes: m
+                    .textures
+                    .keys()
+                    .filter_map(|p| Some((p.clone(), tex_of(p)?.2)))
+                    .collect(),
             };
             let mut failed = false;
             // Subshader pass index of each entry in `mg.passes`, to place GrabPasses.
@@ -883,6 +895,108 @@ impl Scene {
             backend!(&mut self.backend, b => b.add_draw(core, list, &d));
             core.draws[list].push(d);
         }
+    }
+
+    /// Takes a material's edited property values without building the scene again. `false`
+    /// when that isn't enough, as the edit changes what the material's passes were built with
+    /// (blending, culling or other render state).
+    pub fn set_material(&mut self, guid: &str, m: &MaterialAsset) -> bool {
+        let Some(mi) = self.core.material_index.get(guid).copied() else {
+            return true;
+        };
+        if mi == 0 {
+            // Drawn with the error shader, which has no properties.
+            return true;
+        }
+        let mat = &mut self.core.materials[mi];
+        let sizes = &mat.texture_sizes;
+        let values = MaterialValues::new(&mat.source.shader, m, &|p: &str| sizes.get(p).copied());
+        let same = mat.passes.iter().chain(&mat.casters).all(|p| {
+            let l = &p.layout;
+            layout::resolve_state(&l.state_source, &values, l.target) == l.state
+        });
+        mat.values = values;
+        for (cache, draws) in self.core.fill_cache.iter_mut().zip(&self.core.draws) {
+            for (c, d) in cache.iter_mut().zip(draws) {
+                if d.material == mi {
+                    *c = None;
+                }
+            }
+        }
+        same
+    }
+
+    /// The properties the material's compiled passes read: values, textures and render state.
+    /// Editing any other changes nothing on screen (a locked shader has most of them compiled
+    /// in as constants). `None` when the material isn't drawn with its own shader.
+    pub fn material_reads(&self, guid: &str) -> Option<BTreeSet<String>> {
+        let mi = *self.core.material_index.get(guid)?;
+        if mi == 0 {
+            return None;
+        }
+        let m = &self.core.materials[mi];
+        let mut out = BTreeSet::new();
+        for p in m.passes.iter().chain(&m.casters) {
+            for v in p.layout.cbuffers.iter().flat_map(|c| &c.variables) {
+                if !v.used() {
+                    continue;
+                }
+                out.insert(v.name.clone());
+                for suffix in ["_ST", "_TexelSize", "_HDR"] {
+                    if let Some(texture) = v.name.strip_suffix(suffix) {
+                        out.insert(texture.to_string());
+                    }
+                }
+            }
+            out.extend(p.layout.texture_names().map(str::to_string));
+            layout::state_properties(&p.layout.state_source, &mut out);
+        }
+        Some(out)
+    }
+
+    /// The nearest visible renderer a ray hits: its index in [`Avatar::renderers`] and the
+    /// distance in units of `direction`. Tests the deformed triangles on the CPU.
+    pub fn pick(
+        &self,
+        av: &Avatar,
+        state: &AnimState,
+        origin: [f32; 3],
+        direction: [f32; 3],
+    ) -> Option<(usize, f32)> {
+        let world = state.pose.world_matrices(av);
+        let mut best: Option<(usize, f32)> = None;
+        for rg in self.core.renderers.iter().filter(|r| r.visible) {
+            if !math::ray_box(origin, direction, rg.bounds.0, rg.bounds.1) {
+                continue;
+            }
+            let ai = rg.avatar_index;
+            let mesh = &av.meshes[&rg.mesh_guid];
+            let d = pose::deform(&av.renderers[ai], mesh, &world, &state.blend_weights[ai]);
+            // The ray in object space keeps its parameter, so distances compare.
+            let inv = math::inverse(&d.object_to_world);
+            let (o, dir) = (math::point(&inv, origin), math::vector(&inv, direction));
+            for &(submesh, _) in rg.slots.iter().flatten() {
+                let (first, count, base) = rg.submeshes[submesh];
+                let Some(indices) = mesh
+                    .indices
+                    .get(first as usize..first as usize + count as usize)
+                else {
+                    continue;
+                };
+                for t in indices.as_chunks::<3>().0 {
+                    let v = |i: usize| d.positions.get((t[i] as i64 + i64::from(base)) as usize);
+                    let (Some(a), Some(b), Some(c)) = (v(0), v(1), v(2)) else {
+                        continue;
+                    };
+                    if let Some(t) = math::ray_triangle(o, dir, *a, *b, *c)
+                        && best.is_none_or(|(_, b)| t < b)
+                    {
+                        best = Some((ai, t));
+                    }
+                }
+            }
+        }
+        best
     }
 
     /// Deforms every renderer for `state` and uploads the vertices.
