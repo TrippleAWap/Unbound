@@ -196,7 +196,7 @@ pub fn component(s: &Session, id: i64) -> Result<Value, String> {
                 FieldKind::Text => "text".into(),
                 FieldKind::Vector(parts) => format!("vector ({})", parts.join(", ")),
                 FieldKind::Reference(class) => format!("reference to a {class}"),
-                FieldKind::List => "list".into(),
+                FieldKind::List(_) => "list".into(),
                 FieldKind::Struct => "struct".into(),
             };
             let mut v = json!({ "type": kind, "value": f.value });

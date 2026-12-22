@@ -20,7 +20,8 @@ pub enum FieldKind {
     Vector(Vec<String>),
     /// A reference; the class it takes (`Transform`, `Texture2D`…).
     Reference(String),
-    List,
+    /// A list and what its items are.
+    List(Box<FieldKind>),
     Struct,
 }
 
@@ -112,8 +113,8 @@ fn kind(tree: &TypeTree, i: usize, script: bool) -> FieldKind {
     if matches!(ty, "float" | "double") {
         return FieldKind::Float;
     }
-    if element(tree, i).is_some() {
-        return FieldKind::List;
+    if let Some(e) = element(tree, i) {
+        return FieldKind::List(Box::new(kind(tree, e, script)));
     }
     let children: Vec<usize> = tree.children(i).collect();
     if (2..=4).contains(&children.len()) && children.iter().all(|&c| nodes[c].type_name == "float")
@@ -177,7 +178,7 @@ impl Schema<'_> {
                     refs(id, yaml.and_then(|y| y.get("guid")).and_then(Node::as_str))
                 }
             }
-            FieldKind::List => {
+            FieldKind::List(_) => {
                 let e = element(tree, i).expect("a list");
                 match yaml {
                     // Numbers packed as hex: shown as they are.
@@ -269,7 +270,7 @@ impl Schema<'_> {
             FieldKind::Reference(class) => {
                 refs(&class, v).map_err(|e| format!("{}: {e}", n.name))?
             }
-            FieldKind::List => {
+            FieldKind::List(_) => {
                 let e = element(tree, i).expect("a list");
                 // Unity packs lists of whole numbers into hex.
                 if is_int(&tree.nodes()[e].type_name) {

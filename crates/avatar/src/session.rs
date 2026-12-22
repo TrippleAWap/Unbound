@@ -1013,16 +1013,7 @@ impl Session {
             }
             return Ok(local_ref(id));
         }
-        // Everything else a component can hold is an asset.
-        let in_avatar = matches!(
-            class,
-            "Transform"
-                | "GameObject"
-                | "Component"
-                | "Renderer"
-                | "SkinnedMeshRenderer"
-                | "AudioSource"
-        ) || class.starts_with("VRCPhysBone");
+        let in_avatar = in_avatar(class);
         let address = v
             .get(if in_avatar { "object" } else { "asset" })
             .unwrap_or(v)
@@ -1051,6 +1042,40 @@ impl Session {
                 "{address} has several {class}; pick one by component ID"
             )),
         }
+    }
+
+    /// What a reference field of class `class` can hold, with labels: values for
+    /// [`Op::SetField`].
+    pub fn reference_options(&self, class: &str) -> Vec<(String, Value)> {
+        if matches!(class, "Transform" | "GameObject") {
+            return (0..self.avatar.nodes.len())
+                .map(|n| {
+                    let a = self.address(n);
+                    (a.clone(), json!({ "object": a }))
+                })
+                .collect();
+        }
+        if in_avatar(class) {
+            return self
+                .components
+                .iter()
+                .filter(|c| accepts(class, &c.kind))
+                .map(|c| {
+                    let a = self.address(c.node);
+                    let v = json!({ "object": a, "component": c.id });
+                    (format!("{a} ({})", c.kind), v)
+                })
+                .collect();
+        }
+        let mut out: Vec<(String, Value)> = self
+            .project
+            .assets
+            .values()
+            .filter(|a| a.data.is_some() && assets::holds(class, &a.path))
+            .map(|a| (a.path.clone(), json!({ "asset": a.path })))
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
     }
 
     fn set_fields<'v>(
@@ -1464,6 +1489,20 @@ pub fn export(project: &Project, package: &Path, out: &Path) -> Result<(), Strin
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
         })
+}
+
+/// Whether a reference to a `class` points into the avatar. Everything else a component can
+/// hold is an asset.
+fn in_avatar(class: &str) -> bool {
+    matches!(
+        class,
+        "Transform"
+            | "GameObject"
+            | "Component"
+            | "Renderer"
+            | "SkinnedMeshRenderer"
+            | "AudioSource"
+    ) || class.starts_with("VRCPhysBone")
 }
 
 /// Whether a field of class `class` can hold a component of class `kind`.

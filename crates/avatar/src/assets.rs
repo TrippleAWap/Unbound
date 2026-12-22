@@ -119,6 +119,24 @@ pub fn find(project: &Project, asset: &str) -> Result<String, String> {
         .ok_or_else(|| format!("no asset {asset:?} in the package"))
 }
 
+/// Whether the asset at `path` can be what a reference to a `class` names.
+pub fn holds(class: &str, path: &str) -> bool {
+    let Some((id, _)) = main_object(path) else {
+        return false;
+    };
+    match class {
+        "Material" => id == 2_100_000,
+        "AnimationClip" | "Motion" => id == 7_400_000,
+        "RuntimeAnimatorController" | "AnimatorController" => id == 9_100_000,
+        "AvatarMask" => id == 31_900_000,
+        "Shader" => id == 4_800_000,
+        "Texture" | "Texture2D" => id == 2_800_000,
+        "AudioClip" => id == 8_300_000,
+        // Script assets and the like.
+        _ => id == 11_400_000,
+    }
+}
+
 /// Whether an asset can be bound as a texture.
 pub fn is_texture(path: &str) -> bool {
     main_object(path).is_some_and(|m| m.0 == 2_800_000)

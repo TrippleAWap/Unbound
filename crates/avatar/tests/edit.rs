@@ -227,6 +227,28 @@ fn component_fields_are_typed() {
     assert_eq!(bytes(&s), before);
 }
 
+/// Every value a reference field is offered must be one it takes.
+#[test]
+fn reference_options_can_be_set() {
+    let mut s = open();
+    let hair = s.find_object("Hair").unwrap();
+    let bone = s.components().iter().find(|c| c.node == hair).unwrap().id;
+    let options = s.reference_options("Transform");
+    assert_eq!(options.len(), s.avatar().nodes.len());
+    for (label, value) in options {
+        s.apply(Op::SetField {
+            component: bone,
+            field: "rootTransform".into(),
+            value: value.clone(),
+        })
+        .unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert_eq!(field(&s, bone, "rootTransform")["object"], value["object"]);
+    }
+    let materials = s.reference_options("Material");
+    assert!(!materials.is_empty());
+    assert!(materials.iter().all(|(l, _)| l.ends_with(".mat")));
+}
+
 #[test]
 fn components_are_added_linked_and_removed() {
     let mut s = open();
