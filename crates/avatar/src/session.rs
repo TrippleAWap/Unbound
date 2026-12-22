@@ -8,6 +8,7 @@ use import::controller::{Descriptor, ExpressionParameter, descriptor, expression
 use import::flatten::any_document;
 use import::menu::{MenuTree, expressions_menu};
 use import::project::Project;
+use import::sdk::{self, CONSTRAINT, CONTACT, PHYSBONE, SDK3A};
 use import::unitypackage::PackageAsset;
 use import::yaml::{Document, Node};
 use import::yaml_edit::{YamlFile, asset_ref, color, flag, float, local_ref, map_of, text, vector};
@@ -21,12 +22,6 @@ use crate::op::{Op, PropertyValue};
 
 /// Undo steps kept.
 const MAX_UNDO: usize = 100;
-
-/// GUIDs of the SDK's assemblies in every project (their `.meta` files ship with the SDK).
-pub(crate) const SDK3A: &str = "67cc4cb7839cd3741b63733d5adf0442";
-const PHYSBONE: &str = "2a2c05204084d904aa4945ccff20d8e5";
-const CONTACT: &str = "80f1b8067b0760e4bb45023bc2e9de66";
-const CONSTRAINT: &str = "58e2f01a24261a14cb82e6d3399e8b16";
 
 /// Components that can be added, with their assembly's GUID.
 pub const ADDABLE: [(&str, &str); 11] = [
@@ -150,18 +145,6 @@ fn script_of<'t>(trees: &'t TypeTrees, body: &Node) -> Option<&'t Script> {
         .scripts()
         .iter()
         .find(|s| i64::from(script_file_id(&s.namespace, &s.class_name)) == id)
-}
-
-/// The reference to an SDK script.
-pub(crate) fn script_ref(trees: &TypeTrees, class: &str, assembly: &str) -> Result<Node, String> {
-    let s = trees
-        .script(class)
-        .ok_or_else(|| format!("{class} is unknown"))?;
-    Ok(asset_ref(
-        i64::from(script_file_id(&s.namespace, &s.class_name)),
-        assembly,
-        3,
-    ))
 }
 
 /// The value of `name` in a `m_SavedProperties` list of one-key mappings, added if missing.
@@ -1213,25 +1196,8 @@ impl Session {
                 ADDABLE.map(|(k, _)| k).join(", ")
             ));
         };
-        let script = script_ref(self.project.trees(), class, assembly)?;
         let go = self.avatar.nodes[n].game_object_id;
-        let mut body = map_of([
-            ("m_ObjectHideFlags", text(0)),
-            ("m_CorrespondingSourceObject", local_ref(0)),
-            ("m_PrefabInstance", local_ref(0)),
-            ("m_PrefabAsset", local_ref(0)),
-            ("m_GameObject", local_ref(go)),
-            ("m_Enabled", text(1)),
-            ("m_EditorHideFlags", text(0)),
-            ("m_Script", script),
-            ("m_Name", text("")),
-            ("m_EditorClassIdentifier", text("")),
-        ]);
-        // Fields left out keep the script's own defaults, in Unity too. A PhysBone's default is
-        // the old integration (1.0); new ones should use the current one.
-        if kind == "VRCPhysBone" {
-            body.set("version", text(1));
-        }
+        let body = sdk::component(self.project.trees(), class, assembly, go)?;
         let guid = self.prefab_guid.clone();
         let id = self.edit_asset(&guid, |y| {
             let id = id

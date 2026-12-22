@@ -15,11 +15,11 @@ use serde_json::{Value, json};
 /// Protocol versions this server speaks, newest first.
 const PROTOCOLS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "Edits VRChat avatars from .unitypackage files, without Unity. \
-Open one with open_project, look around with list_objects and inspect_object, edit, check with \
+const INSTRUCTIONS: &str = "Edits VRChat avatars from .unitypackage files, and makes them \
+from model files (.vrm, .fbx, .glb, .pmx), without Unity. Open one with open_project, look around with list_objects and inspect_object, edit, check with \
 render_avatar and avatar_performance, then save_project. Objects are named by path below the \
 avatar root (\"Armature/Hips\"), by a name no other object has, or by the #id shown for \
-duplicates. Every edit can be undone. The package itself is never changed: edits are saved \
+duplicates. Every edit can be undone. The file itself is never changed: edits are saved \
 beside it, and what you or the Unbound editor save shows up in the other. upload_avatar writes to \
 the user's VRChat account: call it only when they ask for an upload.";
 

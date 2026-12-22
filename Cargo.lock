@@ -1055,6 +1055,7 @@ dependencies = [
  "image",
  "png",
  "serde",
+ "serde_json",
  "shader-compiler",
  "shaderlab",
  "symphonia",

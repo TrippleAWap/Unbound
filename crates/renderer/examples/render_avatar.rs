@@ -19,7 +19,7 @@ fn main() {
         panic!("usage: render_avatar <package> <prefab path> <builtin_shaders dir> <out dir>");
     };
     let t = std::time::Instant::now();
-    let mut project = Project::open_unitypackage(Path::new(pkg)).unwrap();
+    let mut project = Project::open(Path::new(pkg)).unwrap();
     let av = import::avatar::load(&mut project, prefab).unwrap();
     println!(
         "loaded {} nodes, {} renderers, {} materials in {:.1?}",

@@ -142,7 +142,8 @@ pub fn load_cached(
 ) -> Result<Avatar, String> {
     let warnings = crate::flatten::flatten(project, prefab_path)?;
     let mut avatar = reload(project, prefab_path, cache, Avatar::default())?;
-    avatar.warnings.splice(0..0, warnings);
+    let of_project = project.warnings.iter().cloned();
+    avatar.warnings.splice(0..0, of_project.chain(warnings));
     Ok(avatar)
 }
 

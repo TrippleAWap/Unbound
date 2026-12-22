@@ -15,7 +15,7 @@ use windows::core::{HSTRING, w};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
-/// Asks for a `.unitypackage` to open.
+/// Asks for a `.unitypackage` or a model file to open.
 pub fn open_package(owner: &Window) -> Option<PathBuf> {
     show(owner, false)
 }
@@ -88,8 +88,8 @@ fn show(owner: &Window, folders: bool) -> Option<PathBuf> {
         } else {
             let spec = [
                 COMDLG_FILTERSPEC {
-                    pszName: w!("Avatar package (*.unitypackage)"),
-                    pszSpec: w!("*.unitypackage"),
+                    pszName: w!("Avatars (*.unitypackage, *.vrm, *.fbx, *.glb, *.gltf, *.pmx)"),
+                    pszSpec: w!("*.unitypackage;*.vrm;*.fbx;*.glb;*.gltf;*.pmx"),
                 },
                 COMDLG_FILTERSPEC {
                     pszName: w!("All files"),

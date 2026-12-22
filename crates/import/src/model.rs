@@ -2,7 +2,7 @@
 //! and a humanoid description, converted the way Unity's ModelImporter converts an FBX file
 //! (left-handed, Y up, meters), so prefabs that point into a model find what they expect.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use unity_assets::mesh::{
     BlendShapeChannel, BlendShapeData, BlendShapeVertex, BoneWeights4, IndexFormat, Mesh,
@@ -13,11 +13,19 @@ use crate::math::{Quat, Vec3, add, cross, dot, normalize, qconj, qmul, qrotate, 
 
 pub mod assets;
 pub mod avatar;
+pub mod character;
+pub mod face;
 pub mod fbx;
+pub mod gltf;
 mod humanoid_map;
 pub mod ids;
 pub mod normals;
+pub mod pmx;
 pub mod settings;
+pub mod standalone;
+
+/// Finds files next to the model by their relative path.
+pub type Files<'a> = dyn Fn(&str) -> Option<Vec<u8>> + 'a;
 
 /// A model file's content.
 #[derive(Debug, Clone, Default)]
@@ -28,6 +36,7 @@ pub struct Model {
     pub materials: Vec<Material>,
     /// Pictures stored in the file.
     pub textures: Vec<Texture>,
+    pub character: Option<character::Character>,
     pub warnings: Vec<String>,
 }
 
@@ -185,6 +194,44 @@ pub struct Material {
     pub cutoff: Option<f32>,
     pub transparent: bool,
     pub double_sided: bool,
+    /// Drawn like a cartoon instead of like the real material.
+    pub toon: Option<Toon>,
+}
+
+/// Cartoon shading; the default is evenly lit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Toon {
+    /// Color on the side away from the light, times `shade_texture`.
+    pub shade: Vec3,
+    pub shade_texture: Option<TextureRef>,
+    /// Cosines between normal and light where the shade ends and the lit side begins.
+    pub edge: [f32; 2],
+    /// Meters.
+    pub outline: f32,
+    pub outline_color: Vec3,
+    pub outline_texture: Option<TextureRef>,
+    pub rim: Vec3,
+    pub rim_power: f32,
+    /// A picture of a lit sphere laid over the surface by its normal.
+    pub sphere: Option<TextureRef>,
+    pub sphere_multiplies: bool,
+}
+
+impl Default for Toon {
+    fn default() -> Self {
+        Toon {
+            shade: [1.0; 3],
+            shade_texture: None,
+            edge: [0.0; 2],
+            outline: 0.0,
+            outline_color: [0.0; 3],
+            outline_texture: None,
+            rim: [0.0; 3],
+            rim_power: 1.0,
+            sphere: None,
+            sphere_multiplies: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -296,6 +343,17 @@ impl Default for BuildOptions {
             min_weight: 0.001,
         }
     }
+}
+
+/// `given`, or with a number behind it when something else has that name.
+fn free_name(given: &str, taken: &mut HashSet<String>) -> String {
+    if taken.insert(given.to_owned()) {
+        return given.to_owned();
+    }
+    (1..)
+        .map(|n| format!("{given} {n}"))
+        .find(|name| taken.insert(name.clone()))
+        .expect("some name is free")
 }
 
 /// Undoes a row-major matrix without shear.

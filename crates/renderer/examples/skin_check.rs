@@ -63,7 +63,7 @@ fn main() {
     let unity = Path::new(unity);
     let json: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(unity.join("skin.json")).unwrap()).unwrap();
-    let mut project = Project::open_unitypackage(Path::new(pkg)).unwrap();
+    let mut project = Project::open(Path::new(pkg)).unwrap();
     let av = import::avatar::load(&mut project, prefab).unwrap();
     let world = Pose::rest(&av).world_matrices(&av);
     let path_of = |mut n: usize| {

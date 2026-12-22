@@ -50,7 +50,7 @@ fn main() {
         (secs, sets)
     };
 
-    let mut project = Project::open_unitypackage(Path::new(pkg)).unwrap();
+    let mut project = Project::open(Path::new(pkg)).unwrap();
     let mut av = import::avatar::load(&mut project, prefab).unwrap();
     let mut bindings = Bindings::new(&av);
     if let Some(g) = &av.animator_avatar

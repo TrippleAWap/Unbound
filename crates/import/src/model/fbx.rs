@@ -163,6 +163,7 @@ impl Reader<'_> {
                 cutoff: None,
                 transparent: alpha < 1.0,
                 double_sided: false,
+                toon: None,
             };
             self.model.materials.push(material);
         }

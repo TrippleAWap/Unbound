@@ -31,7 +31,7 @@ fn main() {
     let [pkg, prefab, json] = &a[..] else {
         panic!("usage: humanoid_check <package> <prefab path> <humanoid.json>");
     };
-    let mut project = Project::open_unitypackage(Path::new(pkg)).unwrap();
+    let mut project = Project::open(Path::new(pkg)).unwrap();
     let av = import::avatar::load(&mut project, prefab).unwrap();
     let h = Humanoid::load(
         &mut project,

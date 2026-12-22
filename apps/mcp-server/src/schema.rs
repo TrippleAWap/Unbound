@@ -79,10 +79,10 @@ fn project_tools() -> Vec<Value> {
     vec![
         tool(
             "open_project",
-            "Opens an avatar from a .unitypackage and replays the edits saved for it. Replaces the opened one; unsaved edits must be saved or discarded first.",
+            "Opens an avatar from a .unitypackage, or makes one of a model file (.vrm, .fbx, .glb, .gltf, .pmx) with a descriptor, visemes, eye look and PhysBones, and replays the edits saved for it. Replaces the opened one; unsaved edits must be saved or discarded first.",
             &["path"],
             json!({
-                "path": string("The .unitypackage file."),
+                "path": string("The .unitypackage or model file."),
                 "prefab": string("Avatar prefab path, when the package has several. Default: the first."),
                 "discard_unsaved": boolean("Open even though the current avatar has unsaved edits."),
             }),

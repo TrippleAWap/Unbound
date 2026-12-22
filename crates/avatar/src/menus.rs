@@ -4,11 +4,12 @@ use std::collections::HashSet;
 
 use import::controller::ExpressionParameter;
 use import::menu::{ControlType, MAX_CONTROLS, Menu, MenuControl, MenuLabel, MenuTree};
+use import::sdk::{SDK3A, script_ref};
 use import::yaml::Node;
 use import::yaml_edit::{YamlFile, asset_ref, flag, float, local_ref, map_of, text};
 
 use crate::assets::{self, template};
-use crate::session::{SDK3A, param_bits, script_ref};
+use crate::session::param_bits;
 use crate::{MAX_PARAMETER_BITS, Session};
 
 /// File ID of the object of a `.asset` file.

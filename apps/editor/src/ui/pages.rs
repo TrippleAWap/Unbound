@@ -36,7 +36,10 @@ impl Editor {
                 {
                     self.cmds.push(WindowCmd::OpenDialog);
                 }
-                card(ui, &p, "VRM, FBX, glTF or PMX", "Not supported yet", false);
+                let model = "Made into an avatar with a face, eyes and swaying hair";
+                if card(ui, &p, "VRM, FBX, glTF or PMX", model, true).clicked() {
+                    self.cmds.push(WindowCmd::OpenDialog);
+                }
                 card(ui, &p, "A Unity project folder", "Not supported yet", false);
             });
         egui::CentralPanel::default()
@@ -84,14 +87,14 @@ impl Editor {
                 ui.painter().text(
                     rect.left_center() + vec2(60.0, -9.0),
                     Align2::LEFT_CENTER,
-                    "Drop an avatar package to open it",
+                    "Drop an avatar to open it",
                     FontId::new(13.0, semibold()),
                     p.fg,
                 );
                 ui.painter().text(
                     rect.left_center() + vec2(60.0, 10.0),
                     Align2::LEFT_CENTER,
-                    ".unitypackage · shaders and materials are used as they are",
+                    ".unitypackage, .vrm, .fbx, .glb, .pmx · shaders and materials are used as they are",
                     FontId::proportional(12.0),
                     p.mute,
                 );

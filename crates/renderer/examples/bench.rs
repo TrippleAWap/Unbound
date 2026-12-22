@@ -27,7 +27,7 @@ fn main() {
     let frames: usize = rest.get(2).map_or(20, |s| s.parse().unwrap());
 
     let t0 = Instant::now();
-    let mut project = Project::open_unitypackage(Path::new(pkg)).unwrap();
+    let mut project = Project::open(Path::new(pkg)).unwrap();
     println!("open package: {:.1} s", t0.elapsed().as_secs_f32());
     let t0 = Instant::now();
     let compress = std::env::var_os("BENCH_COMPRESS").is_some();

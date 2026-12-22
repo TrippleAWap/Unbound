@@ -347,7 +347,7 @@ impl Server {
             );
         }
         let folders = Folders::from_settings()?;
-        let project = Project::open_unitypackage(&a.path)?;
+        let project = Project::open(&a.path)?;
         let prefab = match a.prefab {
             Some(p) => p,
             None => avatar::avatar_prefabs(&project)

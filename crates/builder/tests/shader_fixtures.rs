@@ -348,3 +348,45 @@ fn other_kinds_of_passes_are_stored_as_unity_does() {
     let tree = builder::typetrees::TypeTrees::unity_2022_3_22f1();
     builder::json_value::value_from_json(tree.class(48).unwrap(), &b.json).unwrap();
 }
+
+#[test]
+#[ignore = "needs fixtures/large/builtin_shaders-2022.3.22f1 (tools/fetch-builtin-shaders.ps1)"]
+fn passes_without_code_and_our_own_shaders_compile() {
+    let commands = r#"Shader "T" {
+        Properties {
+            _Color ("C", Color) = (1,1,1,1) _Shine ("S", Range(0,1)) = 0.5
+            _MainTex ("T", 2D) = "white" {} _Matrix ("M", Vector) = (0,0,0,0)
+        }
+        SubShader {
+            AlphaTest Greater [_Shine] Fog { Color (0,0,0,0) }
+            Pass {
+                Material { Diffuse [_Color] Ambient [_Color] Specular (1,1,1) Shininess [_Shine] }
+                Lighting On SeparateSpecular On
+                SetTexture [_MainTex] { matrix [_Turn] combine texture * primary DOUBLE, primary }
+                SetTexture [_MainTex] { constantColor [_Color]
+                    combine previous lerp (constant) texture QUAD, one - texture * constant }
+                SetTexture [_MainTex] { combine previous dot3 texture }
+                SetTexture [_MainTex] { combine previous +- texture alpha }
+            }
+            Pass { Lighting Off Fog { Mode Off } SetTexture [_MainTex] { } }
+        }
+    }"#;
+    let b = build_shader(commands, &options(&[])).unwrap();
+    assert_eq!(b.warnings, Vec::<String>::new());
+    let passes = &b.json["m_ParsedForm"]["m_SubShaders"][0]["m_Passes"];
+    assert_eq!(passes.as_array().unwrap().len(), 2);
+    assert_eq!(passes[0]["m_State"]["fogColor"]["name"], "<noninit>");
+    assert_eq!(passes[1]["m_State"]["fogMode"], 0);
+
+    let toon = root().join("crates/import/assets/toon");
+    for (file, passes) in [("Toon.shader", 3), ("ToonOutline.shader", 4)] {
+        let opts = ShaderOptions {
+            source_dir: toon.clone(),
+            ..options(&["_ALPHATEST_ON", "_ALPHABLEND_ON"])
+        };
+        let b = build_shader(&std::fs::read_to_string(toon.join(file)).unwrap(), &opts).unwrap();
+        assert_eq!(b.warnings, Vec::<String>::new(), "{file}");
+        let built = &b.json["m_ParsedForm"]["m_SubShaders"][0]["m_Passes"];
+        assert_eq!(built.as_array().unwrap().len(), passes, "{file}");
+    }
+}

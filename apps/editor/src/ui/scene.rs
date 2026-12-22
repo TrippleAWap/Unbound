@@ -35,7 +35,7 @@ impl Editor {
                 } else {
                     ui.label(RichText::new("No avatar open").size(14.0).color(p.fg));
                     ui.label(
-                        RichText::new("Drop a .unitypackage here or press Ctrl+O")
+                        RichText::new("Drop a .unitypackage or model file here or press Ctrl+O")
                             .size(12.0)
                             .color(p.mute),
                     );

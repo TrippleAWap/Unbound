@@ -25,6 +25,7 @@ pub mod model;
 pub mod pack_source;
 pub mod project;
 pub mod psd;
+pub mod sdk;
 pub mod sdk_hooks;
 pub mod texture;
 pub mod to_value;

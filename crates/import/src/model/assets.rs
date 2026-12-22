@@ -7,7 +7,7 @@ use unity_assets::classes::Aabb;
 use unity_assets::typehash::Md4;
 
 use super::settings::{AssetRef, FileIds, Rig, Settings};
-use super::{Material, Model, TextureRef, avatar, fbx, ids};
+use super::{Material, Model, TextureRef, Toon, avatar, fbx, ids};
 use crate::flatten::native_asset;
 use crate::mesh_yaml::{MESH_FILE_ID, skinned_bounds};
 use crate::project::Project;
@@ -30,14 +30,23 @@ pub struct Imported {
     pub warnings: Vec<String>,
 }
 
-/// Whether a file is a model this can import.
+/// A model and what it is called in the project.
+pub struct Source<'a> {
+    pub project: &'a Project,
+    pub model: &'a Model,
+    pub settings: &'a Settings,
+    pub path: &'a str,
+    pub guid: &'a str,
+}
+
+/// Whether a file is a model Unity imports by itself, so that prefabs refer to it.
 pub fn is_model(path: &str) -> bool {
     let extension = path.rsplit('.').next().unwrap_or_default();
     extension.eq_ignore_ascii_case("fbx")
 }
 
 /// The file name without folders and extension.
-fn stem(path: &str) -> &str {
+pub(crate) fn stem(path: &str) -> &str {
     let file = path.rsplit('/').next().unwrap_or(path);
     file.rsplit_once('.').map_or(file, |(n, _)| n)
 }
@@ -59,24 +68,33 @@ pub fn import(project: &Project, guid: &str) -> Result<Imported, String> {
     };
     let mut model = fbx::read(data, &settings)?;
     model.nodes[0].name = stem(&asset.path).to_owned();
-    let mut maker = Maker {
+    Ok(convert(&Source {
         project,
         model: &model,
         settings: &settings,
         path: &asset.path,
         guid,
+    }))
+}
+
+/// Makes a model's assets and objects.
+pub fn convert(source: &Source) -> Imported {
+    let mut maker = Maker {
+        project: source.project,
+        model: source.model,
+        settings: source.settings,
+        path: source.path,
+        guid: source.guid,
         files: HashSet::new(),
         out: Imported {
             objects: Vec::new(),
             assets: Vec::new(),
             ids: HashMap::new(),
-            warnings: Vec::new(),
+            warnings: source.model.warnings.clone(),
         },
     };
     maker.make();
-    let mut out = maker.out;
-    out.warnings.extend(model.warnings);
-    Ok(out)
+    maker.out
 }
 
 struct Maker<'a> {
@@ -346,8 +364,53 @@ impl Maker<'_> {
             ("_BumpMap", slot(&m.normal_texture, true)),
             ("_EmissionMap", slot(&m.emission_texture, false)),
         ];
-        let body = standard_material(m, &textures);
+        let body = match &m.toon {
+            Some(toon) => {
+                let more = [
+                    ("_ShadeTexture", slot(&toon.shade_texture, false)),
+                    ("_OutlineWidthTexture", slot(&toon.outline_texture, false)),
+                    ("_SphereMap", slot(&toon.sphere, false)),
+                ];
+                let textures: Vec<TextureSlot> = textures.into_iter().chain(more).collect();
+                let shader = self.toon_shader(toon.outline > 0.0);
+                toon_material(m, toon, shader, &textures)
+            }
+            None => standard_material(m, &textures),
+        };
         self.yaml((21, "Material"), &m.name, "mat", MATERIAL_FILE_ID, &body)
+    }
+
+    /// Our toon shader, added to the project when a material first uses it.
+    fn toon_shader(&mut self, with_outline: bool) -> Yaml {
+        const INCLUDE: ShaderFile = (
+            "Toon.cginc",
+            "b0f4d1a7c2e94d3f8a6b5c1e7d902f10",
+            include_str!("../../assets/toon/Toon.cginc"),
+        );
+        const PLAIN: ShaderFile = (
+            "Toon.shader",
+            "b0f4d1a7c2e94d3f8a6b5c1e7d902f11",
+            include_str!("../../assets/toon/Toon.shader"),
+        );
+        const OUTLINED: ShaderFile = (
+            "ToonOutline.shader",
+            "b0f4d1a7c2e94d3f8a6b5c1e7d902f12",
+            include_str!("../../assets/toon/ToonOutline.shader"),
+        );
+        const SHADER_FILE_ID: i64 = 4_800_000;
+        let shader = if with_outline { OUTLINED } else { PLAIN };
+        for (name, guid, source) in [INCLUDE, shader] {
+            if self.out.assets.iter().any(|(g, _)| g == guid) {
+                continue;
+            }
+            let asset = PackageAsset {
+                path: format!("Assets/Unbound/Toon/{name}"),
+                data: Some(source.as_bytes().to_vec().into()),
+                meta: Some(shader_meta(name, guid).into_bytes().into()),
+            };
+            self.out.assets.push((guid.to_owned(), asset));
+        }
+        asset_ref(SHADER_FILE_ID, shader.1, 3)
     }
 
     fn objects(
@@ -645,6 +708,21 @@ impl Blending {
     }
 }
 
+/// Name, GUID and content.
+type ShaderFile = (&'static str, &'static str, &'static str);
+
+fn shader_meta(name: &str, guid: &str) -> String {
+    let importer = if name.ends_with(".cginc") {
+        "ShaderInclude"
+    } else {
+        "Shader"
+    };
+    format!(
+        "fileFormatVersion: 2\nguid: {guid}\n{importer}Importer:\n  externalObjects: {{}}\n  \
+         userData: \n  assetBundleName: \n  assetBundleVariant: \n"
+    )
+}
+
 type TextureSlot = (&'static str, Option<AssetRef>);
 
 fn texture_yaml((name, texture): &TextureSlot) -> Yaml {
@@ -767,6 +845,46 @@ fn standard_material(m: &Material, textures: &[TextureSlot]) -> Yaml {
                 ("_ZWrite", f32::from(u8::from(b.writes_depth))),
             ],
             colors: &[("_Color", m.color), ("_EmissionColor", [r, g, blue, 1.0])],
+        },
+    )
+}
+
+fn toon_material(m: &Material, toon: &Toon, shader: Yaml, textures: &[TextureSlot]) -> Yaml {
+    const CULL_BACK: f32 = 2.0;
+    let b = Blending::of(m);
+    let keywords: Vec<&str> = b.keyword.into_iter().collect();
+    let opaque = |[r, g, b]: [f32; 3]| [r, g, b, 1.0];
+    material_yaml(
+        &m.name,
+        shader,
+        &Settled {
+            keywords: &keywords,
+            queue: b.queue,
+            render_type: b.render_type,
+            textures,
+            floats: &[
+                ("_BumpScale", 1.0),
+                ("_Cull", if m.double_sided { 0.0 } else { CULL_BACK }),
+                ("_Cutoff", m.cutoff.unwrap_or(0.5)),
+                ("_DstBlend", b.destination as f32),
+                ("_LitEdge", toon.edge[1]),
+                ("_OutlineWidth", toon.outline),
+                ("_RimPower", toon.rim_power),
+                ("_ShadeEdge", toon.edge[0]),
+                (
+                    "_SphereMultiplies",
+                    f32::from(u8::from(toon.sphere_multiplies)),
+                ),
+                ("_SrcBlend", b.source as f32),
+                ("_ZWrite", f32::from(u8::from(b.writes_depth))),
+            ],
+            colors: &[
+                ("_Color", m.color),
+                ("_EmissionColor", opaque(m.emission)),
+                ("_OutlineColor", opaque(toon.outline_color)),
+                ("_RimColor", opaque(toon.rim)),
+                ("_ShadeColor", opaque(toon.shade)),
+            ],
         },
     )
 }

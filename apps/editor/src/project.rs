@@ -104,8 +104,8 @@ fn load(
     status: &dyn Fn(&str),
 ) -> Result<Loaded, String> {
     let t0 = Instant::now();
-    status("Reading package");
-    let project = Project::open_unitypackage(path)?;
+    status("Reading the file");
+    let project = Project::open(path)?;
     let prefabs = avatar::avatar_prefabs(&project);
     let prefab = match prefab {
         Some(p) => p,

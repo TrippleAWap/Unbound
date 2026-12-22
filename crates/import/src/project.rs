@@ -8,6 +8,7 @@ use std::sync::Arc;
 use builder::typetrees::TypeTrees;
 use unity_assets::value::Value;
 
+use crate::model::standalone;
 use crate::to_value::{Ctx, value_from_yaml};
 use crate::unitypackage::{self, PackageAsset};
 use crate::yaml::{self, Document};
@@ -21,6 +22,8 @@ pub struct Project {
     guids: Vec<String>,
     guid_index: HashMap<String, i32>,
     trees: Arc<TypeTrees>,
+    /// What went wrong while the project was read.
+    pub warnings: Vec<String>,
 }
 
 /// A converted object.
@@ -44,6 +47,15 @@ pub struct Object {
 const SHADER_SOURCE_EXTENSIONS: &[&str] = &["shader", "cginc", "hlsl", "hlslinc", "glslinc", "cg"];
 
 impl Project {
+    /// Reads a `.unitypackage`, or a model file as an avatar of its own.
+    pub fn open(path: &Path) -> Result<Self, String> {
+        if standalone::is_model_file(path) {
+            standalone::open(path)
+        } else {
+            Self::open_unitypackage(path)
+        }
+    }
+
     /// Reads a `.unitypackage`.
     pub fn open_unitypackage(path: &Path) -> Result<Self, String> {
         let f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -58,6 +70,7 @@ impl Project {
             guids: Vec::new(),
             guid_index: HashMap::new(),
             trees: Arc::new(TypeTrees::unity_2022_3_22f1()),
+            warnings: Vec::new(),
         }
     }
 
