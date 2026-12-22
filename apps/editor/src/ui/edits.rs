@@ -184,7 +184,8 @@ impl Editor {
         let (Some(pr), Some((_, device))) = (self.project.as_deref_mut(), &self.device) else {
             return;
         };
-        let list = pr.session.parameters();
+        pr.list_tried();
+        let list = &pr.tried;
         if !list.iter().map(|x| &x.name).eq(&self.toggle_names) {
             let names = std::mem::take(&mut self.toggle_names);
             let old: HashMap<String, f32> = names.into_iter().zip(self.toggles.drain(..)).collect();

@@ -7,6 +7,7 @@
 
 mod animators;
 mod armature;
+mod built;
 mod clip_text;
 mod condition;
 mod docs;
@@ -28,6 +29,8 @@ use import::yaml::Node;
 use import::yaml_edit::{local_ref, map_of, text};
 
 use crate::{Session, assets};
+pub use built::{Built, as_built, replace_built};
+
 use animators::{ANIMATOR, Animators, Kind, Work, rename_mask};
 use armature::{Joined, clean_up};
 use docs::Docs;

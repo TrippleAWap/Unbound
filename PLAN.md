@@ -239,7 +239,7 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   build and upload; EditorOnly objects are left out too. What isn't supported is skipped with a
   note (`NOT_HANDLED` in `tools/modular.rs` and `tools/fury.rs`). Two made-up avatars built this
   way play as expected in Unity 6000.0.67f1; no real outfit has been compared with what the tools
-  themselves build. The preview shows the avatar without its tools applied. NDMF plugins, Avatar
+  themselves build. The previews show the avatar with its tools applied, as built. NDMF plugins, Avatar
   Optimizer and lock-in are not run: unlocked materials are packed with the shader they have.
 - NDMF host → Modular Avatar → Avatar Optimizer → lilToon/Poiyomi lock-in → VRCFury.
 - **Exit:** a named list of N booth avatars (§6, still open) builds without manual fixes and passes

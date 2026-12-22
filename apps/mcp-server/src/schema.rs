@@ -104,7 +104,7 @@ fn project_tools() -> Vec<Value> {
         ),
         tool(
             "build_avatar",
-            "Builds the avatar bundle VRChat loads (.vrca), with Modular Avatar and VRCFury components applied (render_avatar shows the avatar without them). The first build of an avatar can take many minutes.",
+            "Builds the avatar bundle VRChat loads (.vrca), with Modular Avatar and VRCFury components applied (render_avatar shows the avatar with them applied, too). The first build of an avatar can take many minutes.",
             &["path"],
             json!({
                 "path": string("The .vrca to write."),
@@ -237,14 +237,14 @@ fn reading_tools() -> Vec<Value> {
         ),
         tool(
             "render_avatar",
-            "Renders the avatar as edited, with its real shaders, and returns the picture. The first render compiles shaders and can take minutes.",
+            "Renders the avatar as a build makes it (edits, Modular Avatar and VRCFury applied), with its real shaders, and returns the picture. The first render compiles shaders and can take minutes.",
             &[],
             json!({
                 "focus": string("Object to frame. Default: the whole avatar."),
                 "yaw": number("Degrees around the avatar: 0 front, 180 back. Default 0."),
                 "pitch": number("Degrees from above. Default 0."),
                 "zoom": number("Above 1 is closer. Default 1."),
-                "parameters": map("Runs the avatar's animators for 3 seconds with these expression parameter values, {\"Hat\": 1}: how it looks with toggles on. Without it: as it stands in the prefab."),
+                "parameters": map("Runs the avatar's animators for 3 seconds with these expression parameter values, {\"Hat\": 1}: how it looks with toggles on; parameters its tools add work too. Without it: as it stands in the prefab."),
                 "width": integer("Pixels, up to 2048. Default 768."),
                 "height": integer("Pixels, up to 2048. Default 1024."),
             }),

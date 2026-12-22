@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use avatar::bundle::{self, Compression, PackOptions, Packed};
+use avatar::tools::{Built, as_built, replace_built};
 use avatar::upload::{self, Request, Steps};
 use avatar::{Op, PropertyKind, PropertyValue, Session, Toggle};
 use import::controller::ExpressionParameter;
@@ -191,6 +192,10 @@ struct StepsArgs {
 
 struct Open {
     session: Session,
+    /// The avatar with its tools applied, if it has any.
+    built: Option<Built>,
+    /// The session revision `built` was made at.
+    built_at: Option<u64>,
     folders: Folders,
     scene: Option<Scene>,
     clips: Clips,
@@ -364,6 +369,8 @@ impl Server {
         self.open = Some(Open {
             session,
             folders,
+            built: None,
+            built_at: None,
             scene: None,
             clips: Clips::default(),
         });
@@ -759,10 +766,32 @@ impl Open {
         json_reply(&json!({ "matching": all.len(), "shown": shown.len(), "properties": shown }))
     }
 
+    /// Applies the avatar's tools again if it was edited since.
+    fn refresh_built(&mut self, remarks: &mut Vec<String>) -> Result<(), String> {
+        let revision = self.session.revision();
+        if self.built_at != Some(revision) {
+            let s = &self.session;
+            let built = as_built(
+                s.project(),
+                s.package(),
+                s.prefab(),
+                Some(&self.folders.meshes()),
+            )
+            .map_err(|e| format!("applying the avatar's tools: {e}"))?;
+            replace_built(&mut self.session, &mut self.built, built);
+            self.built_at = Some(revision);
+        }
+        if let Some(b) = &self.built {
+            remarks.extend(b.notes.iter().map(|n| format!("Left out: {n}")));
+        }
+        Ok(())
+    }
+
     /// Brings the scene up to the session's edits.
     fn sync(&mut self, device: &mut Option<Device>) -> Result<(), String> {
-        let changes = self.session.take_changes();
-        let av = self.session.avatar();
+        let shown = shown(&mut self.built, &mut self.session);
+        let changes = shown.take_changes();
+        let av = shown.avatar();
         let current = self.scene.as_mut().is_some_and(|scene| {
             !changes.rebuild
                 && (changes.materials.iter())
@@ -776,7 +805,7 @@ impl Open {
                 *device = Some(Device::open(BackendKind::from_env(), None)?);
             }
             let device = device.as_ref().expect("opened above");
-            self.scene = Some(self.folders.scene(device, av, self.session.project())?);
+            self.scene = Some(self.folders.scene(device, av, shown.project())?);
         }
         Ok(())
     }
@@ -796,16 +825,17 @@ impl Open {
         a: RenderArgs,
         remarks: &mut Vec<String>,
     ) -> Result<((u32, u32), Vec<u8>), String> {
+        self.refresh_built(remarks)?;
         let state = match &a.parameters {
-            None => AnimState::rest(self.session.avatar()),
+            None => AnimState::rest(shown(&mut self.built, &mut self.session).avatar()),
             Some(values) => self.play(values, remarks)?,
         };
         let focus = match &a.focus {
-            Some(f) => Some(self.session.find_object(f)?),
+            Some(f) => Some(self.find_shown(f)?),
             None => None,
         };
         self.sync(device)?;
-        let av = self.session.avatar();
+        let av = shown(&mut self.built, &mut self.session).avatar();
         let scene = self.scene.as_mut().expect("synced");
         scene.update(av, &state);
         let (lo, hi) = match focus {
@@ -832,13 +862,26 @@ impl Open {
         Ok((size, px))
     }
 
+    /// An object by its address in the prefab, or in the avatar the tools made of it.
+    fn find_shown(&mut self, address: &str) -> Result<usize, String> {
+        let edited = self.session.find_object(address);
+        let id = edited.map(|n| self.session.avatar().nodes[n].game_object_id);
+        let shown = shown(&mut self.built, &mut self.session);
+        match id {
+            Ok(id) => (shown.avatar().nodes.iter())
+                .position(|n| n.game_object_id == id)
+                .ok_or_else(|| format!("{address} is not in the built avatar")),
+            Err(e) => shown.find_object(address).map_err(|_| e),
+        }
+    }
+
     /// The avatar's look after its animators ran on these parameter values.
     fn play(
         &mut self,
         values: &Map<String, Value>,
         remarks: &mut Vec<String>,
     ) -> Result<AnimState, String> {
-        let s = &mut self.session;
+        let s = shown(&mut self.built, &mut self.session);
         let descriptor = s
             .descriptor()
             .ok_or("the avatar has no VRC Avatar Descriptor")?;
@@ -880,6 +923,14 @@ impl Open {
             self.scene = None;
         }
         Ok(state)
+    }
+}
+
+/// The avatar renders show: with its tools applied, if it has any.
+fn shown<'a>(built: &'a mut Option<Built>, session: &'a mut Session) -> &'a mut Session {
+    match built {
+        Some(b) => &mut b.session,
+        None => session,
     }
 }
 

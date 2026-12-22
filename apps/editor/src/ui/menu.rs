@@ -31,14 +31,33 @@ pub struct MenuUi {
     puppet: Option<usize>,
     /// Texture GUID → icon (`None` when it can't be decoded).
     icons: HashMap<String, Option<TextureHandle>>,
+    /// It is the menu a build makes, not the one being edited.
+    built: bool,
 }
 
 impl MenuUi {
+    pub fn add_control(&mut self, tree: &mut MenuTree) {
+        let controls = &mut tree.menus[self.at].controls;
+        let name = format!("Control {}", controls.len() + 1);
+        controls.push(MenuControl::new(ControlType::Toggle, name));
+        self.sel = Some(controls.len() - 1);
+        self.puppet = None;
+    }
+
     pub fn reset(&mut self, tree: &MenuTree) {
         *self = MenuUi {
             at: tree.root,
+            built: self.built,
             ..MenuUi::default()
         };
+    }
+
+    /// Starts at the root when the other menu is shown.
+    pub fn show(&mut self, tree: &MenuTree, built: bool) {
+        if self.built != built {
+            self.built = built;
+            self.reset(tree);
+        }
     }
 
     /// Follows a `/`-separated path of control names from the root: sub-menus are opened,
@@ -316,16 +335,26 @@ fn running(painter: &egui::Painter, c: Pos2, r: f32, t: f32) {
     }
 }
 
+/// What the preview's buttons ask for.
+#[derive(PartialEq)]
+pub enum Asked {
+    AddControl,
+    /// Shows the menu as built, or as it is edited.
+    AsBuilt(bool),
+}
+
 /// The radial preview with its breadcrumb, filling the central panel: VRChat's action menu,
 /// Back as the top slice and the controls clockwise after it.
 pub fn preview(
     ui: &mut Ui,
     p: &Palette,
     project: &Project,
-    tree: &mut MenuTree,
+    tree: &MenuTree,
     st: &mut MenuUi,
     params: &mut Params,
-) {
+    has_built: bool,
+) -> Option<Asked> {
+    let mut asked = None;
     let tau = std::f32::consts::TAU;
     if st.at >= tree.menus.len() {
         st.at = tree.root;
@@ -359,17 +388,23 @@ pub fn preview(
                     .color(p.mute),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_enabled_ui(n < MAX_CONTROLS, |ui| {
-                    if button(ui, p, "+ Add control").clicked() {
-                        let menu = &mut tree.menus[st.at];
-                        menu.controls.push(MenuControl::new(
-                            ControlType::Toggle,
-                            format!("Control {}", menu.controls.len() + 1),
-                        ));
-                        st.sel = Some(menu.controls.len() - 1);
-                        st.puppet = None;
+                if !st.built {
+                    ui.add_enabled_ui(n < MAX_CONTROLS, |ui| {
+                        if button(ui, p, "+ Add control").clicked() {
+                            asked = Some(Asked::AddControl);
+                        }
+                    });
+                }
+                if has_built {
+                    let (label, help) = if st.built {
+                        ("Edit", "The avatar's own menu, without what its tools add")
+                    } else {
+                        ("As built", "With what Modular Avatar and VRCFury add")
+                    };
+                    if button(ui, p, label).on_hover_text(help).clicked() {
+                        asked = Some(Asked::AsBuilt(!st.built));
                     }
-                });
+                }
                 ui.label(
                     RichText::new(format!("{n} / {MAX_CONTROLS}"))
                         .family(egui::FontFamily::Monospace)
@@ -626,6 +661,7 @@ pub fn preview(
             x += sep;
         }
     }
+    asked
 }
 
 /// The parameter of the sub-menu control that opened the last menu in `path`.

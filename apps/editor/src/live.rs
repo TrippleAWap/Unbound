@@ -6,6 +6,8 @@ use std::collections::BTreeSet;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
+use avatar::Session;
+use avatar::tools::{Built, as_built, replace_built};
 use import::avatar::Avatar;
 use import::project::Project;
 use renderer::animate::AnimState;
@@ -18,17 +20,13 @@ use crate::project::{Loaded, lower_priority};
 /// Time between animated frames.
 const FRAME: Duration = Duration::from_millis(33);
 
-/// The objects a scene or an [`AnimState`] was made for: node count, and each renderer's
-/// component and mesh.
-type Shape = (usize, Vec<(i64, Option<String>)>);
+/// The objects a scene was made for: each renderer's component and mesh.
+type Shape = Vec<(i64, Option<String>)>;
 
 fn shape(av: &Avatar) -> Shape {
     let renderers = av.renderers.iter();
     let mesh = |r: &import::avatar::Renderer| r.mesh.as_ref().map(|(g, _)| g.clone());
-    (
-        av.nodes.len(),
-        renderers.map(|r| (r.component_id, mesh(r))).collect(),
-    )
+    renderers.map(|r| (r.component_id, mesh(r))).collect()
 }
 
 /// A new scene on its way, and the objects and materials it is for.
@@ -38,6 +36,9 @@ type Building = (
     BTreeSet<String>,
 );
 
+/// The avatar with its tools applied again, and the session revision it is of.
+type Applying = (Receiver<Result<Option<Built>, String>>, u64);
+
 pub struct Live {
     /// What the scene shows.
     pub state: AnimState,
@@ -45,6 +46,7 @@ pub struct Live {
     shape: Shape,
     materials: BTreeSet<String>,
     building: Option<Building>,
+    applying: Option<Applying>,
     player: Option<Player>,
     clips: Clips,
     loading: Option<Receiver<(Player, Clips)>>,
@@ -74,6 +76,7 @@ impl Live {
             shape: shape(av),
             materials: av.materials.keys().cloned().collect(),
             building: None,
+            applying: None,
             player: None,
             clips: Clips::default(),
             loading: None,
@@ -89,6 +92,8 @@ impl Live {
     pub fn status(&self) -> Option<&'static str> {
         if self.building.is_some() || self.rebuild {
             Some("Updating the preview…")
+        } else if self.applying.is_some() {
+            Some("Applying the avatar's tools…")
         } else if self.loading.is_some() {
             Some("Loading animations…")
         } else {
@@ -103,6 +108,10 @@ impl Live {
 
     /// Whether the scene shows the avatar's current objects (else it waits for a new one).
     pub fn current(&self, av: &Avatar) -> bool {
+        self.state.pose.position.len() == av.nodes.len() && self.fits(av)
+    }
+
+    fn fits(&self, av: &Avatar) -> bool {
         self.shape == shape(av)
     }
 }
@@ -120,13 +129,24 @@ impl Loaded {
         ctx: &egui::Context,
     ) -> Followed {
         let mut out = Followed::default();
+        self.apply_tools(idle, ctx, &mut out);
+        if self.shows_built() {
+            // Values show right away; the rest of an edit once the tools are applied to it.
+            for g in self.session.take_changes().materials {
+                if let Some(m) = self.session.avatar().materials.get(&g) {
+                    self.scene.set_material(&g, m);
+                    out.redraw = true;
+                }
+            }
+        }
         let live = &mut self.live;
-        let changes = self.session.take_changes();
+        let session = shown(self.as_built, &mut self.built, &mut self.session);
+        let changes = session.take_changes();
         live.rebuild |= changes.rebuild;
         live.reload |= changes.animation;
         live.pose |= changes.pose;
         for g in &changes.materials {
-            if let Some(m) = self.session.avatar().materials.get(g) {
+            if let Some(m) = session.avatar().materials.get(g) {
                 live.rebuild |= !self.scene.set_material(g, m);
                 out.redraw = true;
             }
@@ -145,7 +165,7 @@ impl Loaded {
                     live.materials = materials;
                     live.pose = true;
                     // Values edited while it was built.
-                    for (g, m) in &self.session.avatar().materials {
+                    for (g, m) in &session.avatar().materials {
                         if live.materials.contains(g) {
                             live.rebuild |= !self.scene.set_material(g, m);
                         }
@@ -158,9 +178,9 @@ impl Loaded {
         }
         if live.rebuild && idle && live.building.is_none() {
             live.rebuild = false;
-            let av = self.session.avatar().clone();
+            let av = session.avatar().clone();
             let (shape, materials) = (shape(&av), av.materials.keys().cloned().collect());
-            let project = self.session.project().clone();
+            let project = session.project().clone();
             let (device, folders) = (device.clone(), self.folders.clone());
             let rx = background(ctx, "update preview", move || {
                 folders.scene(&device, &av, &project).map(Box::new)
@@ -187,12 +207,12 @@ impl Loaded {
             && live.reload
             && idle
             && live.loading.is_none()
-            && let Some(descriptor) = self.session.descriptor().cloned()
+            && let Some(descriptor) = session.descriptor().cloned()
         {
             live.reload = false;
-            let av = self.session.avatar().clone();
-            let mut project = Project::clone(self.session.project());
-            let parameters = self.session.parameters().to_vec();
+            let av = session.avatar().clone();
+            let mut project = Project::clone(session.project());
+            let parameters = session.parameters().to_vec();
             let mut clips = std::mem::take(&mut live.clips);
             live.loading = Some(background(ctx, "load animations", move || {
                 let p = Player::load(&mut project, &av, &descriptor, &parameters, &mut clips);
@@ -204,7 +224,7 @@ impl Loaded {
         live.pose |= playing != live.playing;
         live.playing = playing;
         // Objects came or went: the old scene stays as it was until the new one is there.
-        if !live.current(self.session.avatar()) {
+        if !live.fits(session.avatar()) {
             return out;
         }
         if playing {
@@ -213,45 +233,106 @@ impl Loaded {
             if dt >= FRAME {
                 live.last_step = Some(now);
                 let player = live.player.as_mut().expect("checked");
-                for (p, v) in self.session.parameters().iter().zip(values) {
+                for (p, v) in self.tried.iter().zip(values) {
                     player.set(&p.name, *v);
                 }
-                let av = self.session.avatar();
+                let av = session.avatar();
                 match player.step(av, dt.as_secs_f32().min(0.1)) {
                     Some(state) => live.state = state,
-                    None => live.reload = true,
+                    None => {
+                        live.reload = true;
+                        live.player = None;
+                        live.state = AnimState::rest(av);
+                    }
                 }
-                let missing = self.swap_missing();
+                let missing = live.swap_missing(av);
                 if !missing.is_empty() {
-                    self.session.add_materials(missing.into_iter().collect());
-                    self.live.rebuild = true;
+                    session.add_materials(missing.into_iter().collect());
+                    live.rebuild = true;
                 }
-                self.scene.update(self.session.avatar(), &self.live.state);
+                self.scene.update(session.avatar(), &live.state);
                 out.redraw = true;
             }
             ctx.request_repaint_after(FRAME);
         } else if live.pose {
             live.last_step = None;
-            live.state = AnimState::rest(self.session.avatar());
-            self.scene.update(self.session.avatar(), &live.state);
+            live.state = AnimState::rest(session.avatar());
+            self.scene.update(session.avatar(), &live.state);
             out.redraw = true;
         }
-        self.live.pose = false;
+        live.pose = false;
         out
     }
 
+    /// Keeps the avatar with its tools applied in step with the edits.
+    fn apply_tools(&mut self, idle: bool, ctx: &egui::Context, out: &mut Followed) {
+        if let Some((rx, revision)) = &self.live.applying {
+            let built = match rx.try_recv() {
+                Ok(r) => r.map_err(|e| format!("Applying the avatar's tools: {e}")),
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    Err("Applying the avatar's tools stopped unexpectedly".into())
+                }
+            };
+            self.built_at = *revision;
+            self.live.applying = None;
+            let built = built.unwrap_or_else(|e| {
+                out.error = Some(e);
+                None
+            });
+            if let Some(b) = &built {
+                out.warnings.extend(left_out(b));
+            }
+            if self.as_built {
+                replace_built(&mut self.session, &mut self.built, built);
+            } else {
+                self.built = built;
+            }
+        }
+        let revision = self.session.revision();
+        if self.as_built && idle && self.built_at != revision {
+            let project = self.session.project().clone();
+            let package = self.session.package().to_path_buf();
+            let prefab = self.session.prefab().to_string();
+            let meshes = self.folders.meshes();
+            let rx = background(ctx, "apply tools", move || {
+                as_built(&project, &package, &prefab, Some(&meshes))
+            });
+            self.live.applying = Some((rx, revision));
+        }
+    }
+}
+
+/// What the log says about the parts of the tools a build leaves out.
+pub fn left_out(b: &Built) -> impl Iterator<Item = String> {
+    b.notes
+        .iter()
+        .map(|n| format!("Not in the preview or a build: {n}"))
+}
+
+/// [`Loaded::shown`], leaving the rest of it free to borrow.
+fn shown<'a>(
+    as_built: bool,
+    built: &'a mut Option<Built>,
+    edited: &'a mut Session,
+) -> &'a mut Session {
+    match built {
+        Some(b) if as_built => &mut b.session,
+        _ => edited,
+    }
+}
+
+impl Live {
     /// Materials an animation swapped in that the scene was not built with. Until it is, the
     /// ones they replace stay on.
-    fn swap_missing(&mut self) -> BTreeSet<String> {
-        let live = &mut self.live;
+    fn swap_missing(&mut self, av: &Avatar) -> BTreeSet<String> {
         let mut missing = BTreeSet::new();
-        let renderers = &self.session.avatar().renderers;
-        for (slots, r) in live.state.materials.iter_mut().zip(renderers) {
+        for (slots, r) in self.state.materials.iter_mut().zip(&av.renderers) {
             for (i, slot) in slots.iter_mut().enumerate() {
                 if let Some(g) = slot
-                    && !live.materials.contains(g)
+                    && !self.materials.contains(g)
                 {
-                    if !self.session.avatar().materials.contains_key(g) {
+                    if !av.materials.contains_key(g) {
                         missing.insert(g.clone());
                     }
                     *slot = r.materials.get(i).cloned().flatten();

@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use avatar::tools::{Applied, apply};
-use avatar::{Op, Session, Toggle};
+use avatar::tools::{Applied, apply, as_built, replace_built};
+use avatar::{Changes, Op, Session, Toggle};
 use import::controller::ExpressionParameter;
 use import::menu::MenuTree;
 use import::mesh_yaml;
@@ -840,4 +840,33 @@ fn vrcfury_dresses_the_avatar() {
     );
     assert_eq!(glow(&b, &s), Some(0.25));
     assert_eq!(moved(&b, &s), ([1.0; 3], [0.0; 3], 0.0));
+}
+
+#[test]
+fn a_preview_learns_what_the_built_avatar_changes() {
+    let (mut p, _) = dressed();
+    let (plain, _) = dressed();
+    let session = |p: &Prefab| {
+        let project = Project::from_assets(assets(PREFAB, p));
+        Session::new(project, Path::new("x"), PREFAB, None).unwrap()
+    };
+    let built = |s: &Session| as_built(s.project(), s.package(), PREFAB, None).unwrap();
+    assert!(built(&session(&plain)).is_none());
+
+    let hidden = p.add("Notes", Some(1), [0.0; 3]);
+    p.objects[hidden - 1].tag = "EditorOnly";
+    let mut edited = session(&p);
+    let mut shown = None;
+    let new = built(&edited);
+    replace_built(&mut edited, &mut shown, new);
+    let changes = shown.as_mut().unwrap().session.take_changes();
+    assert!(changes.pose && !changes.rebuild, "{changes:?}");
+
+    let again = built(&edited);
+    replace_built(&mut edited, &mut shown, again);
+    let changes = shown.as_mut().unwrap().session.take_changes();
+    assert_eq!(changes, Changes::default());
+
+    replace_built(&mut edited, &mut shown, None);
+    assert!(edited.take_changes().pose);
 }

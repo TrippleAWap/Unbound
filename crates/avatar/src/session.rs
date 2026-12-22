@@ -91,6 +91,18 @@ pub struct MaterialProperty {
     pub texture: Option<String>,
 }
 
+/// Whether two versions of a material differ in property values at most.
+pub(crate) fn drawn_alike(a: &MaterialAsset, b: &MaterialAsset) -> bool {
+    a.textures == b.textures
+        && a.shader == b.shader
+        && a.material.valid_keywords == b.material.valid_keywords
+        && a.material.custom_render_queue == b.material.custom_render_queue
+}
+
+pub(crate) fn is_animation(a: &PackageAsset) -> bool {
+    a.path.ends_with(".controller") || a.path.ends_with(".anim")
+}
+
 /// State an undo step restores.
 struct State {
     label: String,
@@ -135,7 +147,7 @@ pub struct Session {
     /// Assets and materials the running op replaced.
     touched: BTreeMap<String, Option<PackageAsset>>,
     touched_materials: BTreeMap<String, Option<MaterialAsset>>,
-    changes: Changes,
+    pub(crate) changes: Changes,
     revision: u64,
     shaders: HashMap<String, Arc<Vec<Property>>>,
 }
@@ -400,12 +412,7 @@ impl Session {
             };
             self.changes.materials.insert(g.clone());
             let same = match (m.as_ref(), self.avatar.materials.get(g)) {
-                (Some(a), Some(b)) => {
-                    a.textures == b.textures
-                        && a.shader == b.shader
-                        && a.material.valid_keywords == b.material.valid_keywords
-                        && a.material.custom_render_queue == b.material.custom_render_queue
-                }
+                (Some(a), Some(b)) => drawn_alike(a, b),
                 _ => false,
             };
             self.changes.rebuild |= !same;
@@ -435,10 +442,7 @@ impl Session {
 
     /// Whether an asset is (or, if gone, may have been) a controller or clip.
     fn animates(&self, guid: &str) -> bool {
-        self.project
-            .assets
-            .get(guid)
-            .is_none_or(|a| a.path.ends_with(".controller") || a.path.ends_with(".anim"))
+        self.project.assets.get(guid).is_none_or(is_animation)
     }
 
     /// What [`Self::undo`] would undo.

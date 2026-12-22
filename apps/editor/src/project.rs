@@ -1,14 +1,16 @@
 //! Opening an avatar package on a background thread: read the package, import the avatar,
 //! compile its shaders and upload it to the GPU, reporting progress to the UI.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use avatar::Session;
 use avatar::perf::{self, Stat};
+use avatar::tools::{Built, as_built};
 use import::avatar::Avatar;
-use import::controller::Controller;
+use import::controller::{Controller, ExpressionParameter};
 use import::pack_source::{ShaderJob, TextureJob, shader_jobs, texture_jobs};
 use import::project::Project;
 use renderer::animator::layer_type_name;
@@ -30,6 +32,14 @@ pub struct LayerInfo {
 pub struct Loaded {
     /// The package with its edits.
     pub session: Session,
+    /// The avatar with its tools (Modular Avatar, VRCFury) applied, as a build makes it, if it
+    /// has any; and the session revision it was made at.
+    pub built: Option<Built>,
+    pub built_at: u64,
+    /// The preview shows [`Self::built`] rather than the avatar being edited.
+    pub as_built: bool,
+    /// The parameters that can be tried: the session's, then the ones the tools add.
+    pub tried: Vec<ExpressionParameter>,
     /// The package's file name without extension.
     pub name: String,
     /// Every avatar prefab (with a VRCAvatarDescriptor) in the package.
@@ -41,9 +51,10 @@ pub struct Loaded {
     pub watch: Watch,
     /// See [`Self::layers`], with the session revision they were read at.
     layers: Option<(u64, Vec<LayerInfo>)>,
-    /// Performance stats, and the session revision they were counted at.
+    /// Performance stats of the avatar VRChat gets, and the session revision they were counted
+    /// at.
     pub stats: Vec<Stat>,
-    counted: u64,
+    pub counted: Option<u64>,
     pub load_time: Duration,
     /// Saved edits that could not be replayed.
     pub problems: Vec<String>,
@@ -119,20 +130,28 @@ fn load(
     let mut session = Session::new(project, path, &prefab, Some(&folders.meshes()))?;
     let watch = Watch::new(&session.recipe_path(), ctx.clone());
     // A recipe that can't be read must not keep the avatar from opening.
-    let problems = session.load_recipe().unwrap_or_else(|e| vec![e]);
+    let mut problems = session.load_recipe().unwrap_or_else(|e| vec![e]);
+
+    status("Applying the avatar's tools");
+    let (project, meshes) = (session.project(), folders.meshes());
+    let built = as_built(project, path, &prefab, Some(&meshes)).unwrap_or_else(|e| {
+        problems.push(format!("applying the avatar's tools: {e}"));
+        None
+    });
+    let shown = built.as_ref().map_or(&session, |b| &b.session);
 
     status("Compiling shaders (the first open of an avatar can take a few minutes)");
-    let avatar = session.avatar();
-    let scene = folders.scene(device, avatar, session.project())?;
+    let avatar = shown.avatar();
+    let scene = folders.scene(device, avatar, shown.project())?;
     let shader_jobs = shader_jobs(
-        session.project(),
+        shown.project(),
         avatar
             .materials
             .values()
             .filter_map(|m| Some((m.shader.as_deref()?, m.material.valid_keywords.as_slice()))),
     );
     let texture_jobs = texture_jobs(
-        session.project(),
+        shown.project(),
         avatar
             .materials
             .values()
@@ -148,8 +167,12 @@ fn load(
         live: Live::new(avatar),
         watch,
         layers: None,
-        stats: perf::stats(&session),
-        counted: session.revision(),
+        stats: perf::stats(shown),
+        counted: Some(session.revision()),
+        tried: Vec::new(),
+        built_at: session.revision(),
+        as_built: true,
+        built,
         session,
         scene,
         load_time: t0.elapsed(),
@@ -180,11 +203,69 @@ impl Loaded {
         self.session.avatar()
     }
 
-    /// Counts the stats again after an edit.
+    /// The avatar the preview shows.
+    pub fn shown(&self) -> &Session {
+        match &self.built {
+            Some(b) if self.as_built => &b.session,
+            _ => &self.session,
+        }
+    }
+
+    /// Whether the preview shows more than the avatar being edited.
+    pub fn shows_built(&self) -> bool {
+        self.as_built && self.built.is_some()
+    }
+
+    /// Shows the avatar as a build makes it, or as it is edited.
+    pub fn show_as_built(&mut self, on: bool) {
+        if self.as_built == on {
+            return;
+        }
+        self.as_built = on;
+        if let Some(b) = &mut self.built {
+            if on {
+                b.session.show_instead_of(&mut self.session);
+            } else {
+                self.session.show_instead_of(&mut b.session);
+            }
+        }
+    }
+
+    /// Brings [`Self::tried`] up to date.
+    pub fn list_tried(&mut self) {
+        let own = self.session.parameters();
+        let added = self
+            .built
+            .as_ref()
+            .map_or(&[][..], |b| b.session.parameters());
+        let names: HashSet<&str> = own.iter().map(|p| p.name.as_str()).collect();
+        let added = added.iter().filter(|p| !names.contains(p.name.as_str()));
+        self.tried = own.iter().chain(added).cloned().collect();
+    }
+
+    /// The shown avatar's node for a node of the edited one. `None`: the tools removed it.
+    pub fn shown_node(&self, edited: usize) -> Option<usize> {
+        same_object(self.session.avatar(), edited, self.shown().avatar())
+    }
+
+    /// The edited avatar's node for a shown one: for an object the tools made, the closest one
+    /// above it.
+    pub fn edited_node(&self, shown: usize) -> Option<usize> {
+        let av = self.shown().avatar();
+        std::iter::successors(Some(shown), |&n| av.nodes[n].parent)
+            .find_map(|n| same_object(av, n, self.session.avatar()))
+    }
+
+    /// Counts the stats again after an edit, or once its tools are applied again.
     pub fn recount(&mut self) {
-        if self.counted != self.session.revision() {
-            self.counted = self.session.revision();
-            self.stats = perf::stats(&self.session);
+        let of = match &self.built {
+            Some(b) if self.built_at == self.session.revision() => &b.session,
+            Some(_) => return,
+            None => &self.session,
+        };
+        if self.counted != Some(self.session.revision()) {
+            self.counted = Some(self.session.revision());
+            self.stats = perf::stats(of);
         }
     }
 
@@ -201,6 +282,15 @@ impl Loaded {
         let s = self.stats.iter().find(|s| s.name == name);
         s.map_or(0, |s| s.value)
     }
+}
+
+fn same_object(from: &Avatar, n: usize, to: &Avatar) -> Option<usize> {
+    let id = from.nodes[n].game_object_id;
+    // Mostly the very same node: the tools leave the hierarchy's start alone.
+    let same = |i: &usize| to.nodes.get(*i).is_some_and(|x| x.game_object_id == id);
+    Some(n)
+        .filter(same)
+        .or_else(|| to.nodes.iter().position(|x| x.game_object_id == id))
 }
 
 /// Triangles of a node's renderer, if it has one.

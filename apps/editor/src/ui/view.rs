@@ -27,6 +27,7 @@ const PHYSICS: Color32 = Color32::from_rgb(0xff, 0xb8, 0x4d);
 #[derive(Clone, Copy, PartialEq)]
 enum Chip {
     Play,
+    AsBuilt,
     Tool(Tool),
     Local,
     Shadows,
@@ -46,8 +47,8 @@ impl Editor {
         self.viewport.simplify_moving = self.settings.simplify_moving;
         let view = &mut self.viewport;
         let response = view.show(ui, rect, painter, &gpu, &mut pr.scene, p.viewport);
-        let current = pr.live.current(pr.session.avatar());
-        let (av, state) = (pr.session.avatar(), &pr.live.state);
+        let (av, state) = (pr.shown().avatar(), &pr.live.state);
+        let current = pr.live.current(av);
         let orbit = view.orbit.expect("shown");
 
         if current
@@ -57,7 +58,7 @@ impl Editor {
         {
             let (from, dir) = orbit.ray(rect, q);
             let hit = pr.scene.pick(av, state, from, dir);
-            self.scene.selected = hit.map(|(r, _)| av.renderers[r].node);
+            self.scene.selected = hit.and_then(|(r, _)| pr.edited_node(av.renderers[r].node));
             self.scene.reveal = hit.is_some();
         }
 
@@ -65,16 +66,18 @@ impl Editor {
         let pressed = |ui: &Ui, k| keys && ui.input(|i| i.modifiers.is_none() && i.key_pressed(k));
         let mut frame = pressed(ui, Key::F) || response.double_clicked();
         let selected = self.scene.selected.filter(|_| current);
-        if let Some(n) = selected {
+        if let Some(n) = selected
+            && let Some(shown) = pr.shown_node(n)
+        {
             let overlay = ui.painter_at(rect);
-            let bounds = bounds(pr, n);
+            let bounds = bounds(pr, shown);
             if let Some((lo, hi)) = bounds {
                 outline(&overlay, &orbit, rect, lo, hi, p.accent.gamma_multiply(0.7));
             }
             self.inspect.refresh(&pr.session, n);
             physics(&overlay, &orbit, rect, pr, &self.inspect);
             if std::mem::take(&mut frame) {
-                let at = origin(pr, n);
+                let at = origin(pr, shown);
                 let near = (at.map(|x| x - 0.1), at.map(|x| x + 0.1));
                 let (lo, hi) = bounds.unwrap_or(near);
                 self.viewport.frame(lo, hi);
@@ -91,12 +94,13 @@ impl Editor {
         ] {
             if pressed(ui, k) {
                 self.gizmo.tool = tool;
+                pr.show_as_built(false);
             }
         }
         if pressed(ui, Key::X) {
             self.gizmo.local = !self.gizmo.local;
         }
-        if let Some(n) = selected.filter(|_| !playing) {
+        if let Some(n) = selected.filter(|_| !playing && !pr.shows_built()) {
             let (av, pose) = (pr.session.avatar(), &pr.live.state.pose);
             let (has, change) = self.gizmo.show(ui, rect, &orbit, av, pose, n);
             self.viewport.hold = has;
@@ -125,6 +129,15 @@ impl Editor {
             playing,
             "Run the avatar's animators on the values tried in Parameters and the action menu",
         ));
+        let as_built = pr.shows_built();
+        if pr.built.is_some() {
+            chips.push((
+                Chip::AsBuilt,
+                "As built",
+                as_built,
+                "With Modular Avatar and VRCFury applied, as a build makes it. Off: as it is edited",
+            ));
+        }
         if !playing {
             let g = &self.gizmo;
             for (tool, name, help) in [
@@ -132,7 +145,7 @@ impl Editor {
                 (Tool::Rotate, "Rotate", "E"),
                 (Tool::Scale, "Scale", "R"),
             ] {
-                chips.push((Chip::Tool(tool), name, g.tool == tool, help));
+                chips.push((Chip::Tool(tool), name, g.tool == tool && !as_built, help));
             }
             let axes = if g.local { "Local" } else { "World" };
             chips.push((Chip::Local, axes, false, "Handles' axes · X"));
@@ -166,8 +179,15 @@ impl Editor {
             }
             if resp.clicked() {
                 match chip {
-                    Chip::Play => self.dock.space().play = !playing,
-                    Chip::Tool(t) => self.gizmo.tool = t,
+                    Chip::Play => {
+                        self.dock.space().play = !playing;
+                        pr.show_as_built(true);
+                    }
+                    Chip::AsBuilt => pr.show_as_built(!as_built),
+                    Chip::Tool(t) => {
+                        self.gizmo.tool = t;
+                        pr.show_as_built(false);
+                    }
                     Chip::Local => self.gizmo.local = !self.gizmo.local,
                     Chip::Shadows => {
                         self.viewport.lighting.shadows = (!shadows).then(Default::default);
@@ -212,7 +232,7 @@ fn chip_box(ui: &Ui, p: &Palette, r: Rect, fill: Color32) {
 
 /// World bounds of what the object and those below it show.
 fn bounds(pr: &Loaded, n: usize) -> Option<(V3, V3)> {
-    let av = pr.session.avatar();
+    let av = pr.shown().avatar();
     let below = |mut m: usize| {
         while m != n {
             match av.nodes[m].parent {
@@ -236,7 +256,7 @@ fn bounds(pr: &Loaded, n: usize) -> Option<(V3, V3)> {
 }
 
 fn origin(pr: &Loaded, n: usize) -> V3 {
-    let m = &pr.live.state.pose.world_matrices(pr.session.avatar())[n];
+    let m = &pr.live.state.pose.world_matrices(pr.shown().avatar())[n];
     [m[0][3], m[1][3], m[2][3]]
 }
 
@@ -261,7 +281,7 @@ fn outline(painter: &egui::Painter, o: &Orbit, rect: Rect, lo: V3, hi: V3, color
 /// The selected object's PhysBone chain and the size of its colliders and contacts.
 fn physics(painter: &egui::Painter, o: &Orbit, rect: Rect, pr: &Loaded, st: &InspectorUi) {
     let s = &pr.session;
-    let av = s.avatar();
+    let av = pr.shown().avatar();
     let mut world = None;
     for (id, fields) in &st.fields {
         let Ok(c) = s.component(*id) else { continue };
@@ -275,6 +295,9 @@ fn physics(painter: &egui::Painter, o: &Orbit, rect: Rect, pr: &Loaded, st: &Ins
             .and_then(|v| v["object"].as_str())
             .and_then(|a| s.find_object(a).ok())
             .unwrap_or(c.node);
+        let Some(root) = pr.shown_node(root) else {
+            continue;
+        };
         let world = world.get_or_insert_with(|| pr.live.state.pose.world_matrices(av));
         let at = |n: usize| [world[n][0][3], world[n][1][3], world[n][2][3]];
         // VRChat scales radii by the transform's largest axis.

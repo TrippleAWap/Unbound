@@ -460,10 +460,13 @@ impl Editor {
                             if edits > 0 {
                                 self.info(format!("With {edits} saved edits"));
                             }
-                            let (av, menu) = (p.session.avatar(), p.session.menu());
+                            let (av, menu) = (p.session.avatar(), p.shown().menu());
                             let warnings = av.warnings.iter().chain(&p.scene.warnings);
                             for w in warnings.chain(&menu.warnings) {
                                 self.warn(w.clone());
+                            }
+                            for w in p.built.iter().flat_map(crate::live::left_out) {
+                                self.warn(w);
                             }
                             for w in &p.problems {
                                 self.warn(format!("A saved edit no longer fits: {w}"));

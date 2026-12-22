@@ -11,7 +11,7 @@ use import::menu::MenuTree;
 use serde_json::Value;
 
 use super::inspector::{Picker, row};
-use super::menu::{self, Params};
+use super::menu::{self, Asked, Params};
 use super::widgets::{button, elide, primary, switch, text_field};
 use super::{Editor, Edits};
 use crate::theme::{Palette, semibold};
@@ -47,7 +47,8 @@ impl Editor {
             .show(ui, |ui| {
                 ui.set_min_width(size.x);
                 ui.set_max_width(size.x);
-                parameters(ui, &p, list, &mut self.toggles, &mut self.edits)
+                let added = pr.tried.get(list.len()..).unwrap_or_default();
+                parameters(ui, &p, list, added, &mut self.toggles, &mut self.edits)
             })
             .inner;
         if form {
@@ -57,25 +58,35 @@ impl Editor {
 
     pub(super) fn menu_preview(&mut self, ui: &mut Ui) {
         let p = self.pal;
-        let Some(pr) = self.project.as_deref() else {
+        let Some(pr) = self.project.as_deref_mut() else {
             return;
         };
-        let s = &pr.session;
-        let tree = drafted(&mut self.draft, s);
+        let draft = drafted(&mut self.draft, &pr.session);
+        let built = pr.shows_built();
+        let shown = pr.shown();
+        let tree = if built { shown.menu() } else { &*draft };
+        self.menu.show(tree, built);
         let mut params = Params {
-            defs: s.parameters(),
+            defs: &pr.tried,
             values: &mut self.toggles,
         };
-        menu::preview(ui, &p, s.project(), tree, &mut self.menu, &mut params);
+        let (project, st) = (shown.project(), &mut self.menu);
+        let asked = menu::preview(ui, &p, project, tree, st, &mut params, pr.built.is_some());
+        match asked {
+            Some(Asked::AddControl) => self.menu.add_control(draft),
+            Some(Asked::AsBuilt(on)) => pr.show_as_built(on),
+            None => {}
+        }
     }
 
     /// The selected menu control, and what the parameters cost.
     pub(super) fn menu_control(&mut self, ui: &mut Ui) {
         let p = self.pal;
-        let Some(pr) = self.project.as_deref() else {
+        let Some(pr) = self.project.as_deref_mut() else {
             return;
         };
         let s = &pr.session;
+        let built = pr.built.as_ref().map_or(s, |b| &b.session);
         let tree = drafted(&mut self.draft, s);
         let mut params = Params {
             defs: s.parameters(),
@@ -83,10 +94,19 @@ impl Editor {
         };
         let picker = &mut self.inspect.picker;
         let area = egui::ScrollArea::vertical().auto_shrink(false);
-        area.show(ui, |ui| {
-            menu::inspector(ui, &p, s, tree, &mut self.menu, &mut params, picker);
-            memory(ui, &p, s.parameters());
+        let edit = area.show(ui, |ui| {
+            let mut edit = false;
+            if pr.shows_built() {
+                edit = as_built_note(ui, &p);
+            } else {
+                menu::inspector(ui, &p, s, tree, &mut self.menu, &mut params, picker);
+            }
+            memory(ui, &p, built.parameters());
+            edit
         });
+        if edit.inner {
+            pr.show_as_built(false);
+        }
     }
 
     /// Turns the menu's draft into an edit once a gesture or a text ends.
@@ -174,6 +194,20 @@ impl Editor {
             self.toggle_form = None;
         }
     }
+}
+
+/// Stands in for the menu's inspector while the built menu shows. Returns whether the
+/// avatar's own is asked for.
+fn as_built_note(ui: &mut Ui, p: &Palette) -> bool {
+    Frame::new()
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            let note = "This is the menu as a build makes it, with what Modular Avatar and \
+                        VRCFury add.";
+            ui.label(RichText::new(note).color(p.fg2));
+            button(ui, p, "Edit the avatar's own menu").clicked()
+        })
+        .inner
 }
 
 /// The menu is edited in a copy, made again after every edit.
@@ -282,6 +316,7 @@ fn parameters(
     ui: &mut Ui,
     p: &Palette,
     list: &[ExpressionParameter],
+    added: &[ExpressionParameter],
     values: &mut [f32],
     edits: &mut Edits,
 ) -> bool {
@@ -333,21 +368,31 @@ fn parameters(
     let line = Stroke::new(1.0, p.line);
     ui.painter()
         .hline(head.x_range(), head.bottom() - 0.5, line);
-    if list.is_empty() {
+    if list.is_empty() && added.is_empty() {
         Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {
             ui.label(RichText::new("This avatar has no expression parameters.").color(p.mute));
         });
     }
-    egui::ScrollArea::vertical()
-        .auto_shrink(false)
-        .show_rows(ui, 34.0, list.len(), |ui, range| {
+    egui::ScrollArea::vertical().auto_shrink(false).show_rows(
+        ui,
+        34.0,
+        list.len() + added.len(),
+        |ui, range| {
             for i in range {
                 let (rect, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
                 ui.painter()
                     .hline(rect.x_range(), rect.bottom() - 0.5, line);
-                parameter(ui, p, rect, i, list, values, edits);
+                match added.get(i.wrapping_sub(list.len())) {
+                    Some(x) => {
+                        if let Some(v) = values.get_mut(i) {
+                            added_parameter(ui, p, rect, x, v);
+                        }
+                    }
+                    None => parameter(ui, p, rect, i, list, values, edits),
+                }
             }
-        });
+        },
+    );
     form
 }
 
@@ -423,6 +468,37 @@ fn parameter(
         }
         edits.live(Op::SetParameters { parameters: all });
     }
+}
+
+/// A row for a parameter the avatar's tools add: only its value can be tried.
+fn added_parameter(ui: &mut Ui, p: &Palette, rect: Rect, x: &ExpressionParameter, v: &mut f32) {
+    let cols = columns(rect.width());
+    let mut left = rect.left() + 12.0;
+    let texts = [&x.name, TYPES[x.value_type.clamp(0, 2) as usize]];
+    for (text, width) in texts.into_iter().zip(cols) {
+        let at = egui::pos2(left, rect.center().y);
+        let font = FontId::proportional(12.5);
+        ui.painter()
+            .text(at, Align2::LEFT_CENTER, elide(text, 40), font, p.mute);
+        left += width;
+    }
+    let cell = Rect::from_min_size(egui::pos2(left, rect.top()), vec2(cols[2] - 8.0, 34.0));
+    let mut now = ui.new_child(
+        UiBuilder::new()
+            .id_salt(("added", &x.name))
+            .max_rect(cell)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    value(&mut now, p, x.value_type, v);
+    let at = egui::pos2(left + cols[2], rect.center().y);
+    let from = "Added by the avatar's tools";
+    ui.painter().text(
+        at,
+        Align2::LEFT_CENTER,
+        from,
+        FontId::proportional(12.0),
+        p.mute,
+    );
 }
 
 fn value(ui: &mut Ui, p: &Palette, value_type: i32, v: &mut f32) {
