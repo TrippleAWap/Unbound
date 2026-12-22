@@ -1,0 +1,476 @@
+//! Edits on a small made-up avatar: what lands in the YAML, undo, and the recipe file.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use avatar::{Op, PropertyValue, Session, Toggle};
+use import::avatar::load;
+use import::controller::{Controller, ExpressionParameter, descriptor, expression_parameters};
+use import::menu::{ControlType, Menu, MenuControl, expressions_menu};
+use import::project::Project;
+use import::unitypackage::PackageAsset;
+use serde_json::{Value, json};
+
+const PREFAB: &str = "Assets/Bot.prefab";
+const PREFAB_GUID: &str = "11111111111111111111111111111111";
+const SDK: &str = "67cc4cb7839cd3741b63733d5adf0442";
+
+/// A root with the descriptor (default layers), `Armature/Hips`, `Hat` and `Hair` with a
+/// PhysBone rooted at the hips.
+fn prefab() -> String {
+    let object = |go: i64, tr: i64, name: &str, comps: &str| {
+        format!(
+            "--- !u!1 &{go}\nGameObject:\n  m_Component:\n  - component: {{fileID: {tr}}}\n{comps}  m_Name: {name}\n  m_IsActive: 1\n"
+        )
+    };
+    let transform = |tr: i64, go: i64, father: i64, children: &[i64]| {
+        let list: String = children
+            .iter()
+            .map(|c| format!("\n  - {{fileID: {c}}}"))
+            .collect();
+        let list = if list.is_empty() { " []".into() } else { list };
+        format!(
+            "--- !u!4 &{tr}\nTransform:\n  m_GameObject: {{fileID: {go}}}\n  m_LocalRotation: {{x: 0, y: 0, z: 0, w: 1}}\n  m_LocalPosition: {{x: 0, y: 0, z: 0}}\n  m_LocalScale: {{x: 1, y: 1, z: 1}}\n  m_Children:{list}\n  m_Father: {{fileID: {father}}}\n"
+        )
+    };
+    [
+        "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n".to_string(),
+        object(10, 11, "Bot", "  - component: {fileID: 12}\n"),
+        transform(11, 10, 0, &[21, 41, 51]),
+        format!(
+            "--- !u!114 &12\nMonoBehaviour:\n  m_GameObject: {{fileID: 10}}\n  m_Enabled: 1\n  m_Script: {{fileID: 542108242, guid: {SDK}, type: 3}}\n  m_Name: \n  customExpressions: 0\n  expressionsMenu: {{fileID: 0}}\n  expressionParameters: {{fileID: 0}}\n  customizeAnimationLayers: 0\n  baseAnimationLayers:\n  - isEnabled: 0\n    type: 0\n    animatorController: {{fileID: 0}}\n    mask: {{fileID: 0}}\n    isDefault: 1\n  - isEnabled: 0\n    type: 5\n    animatorController: {{fileID: 0}}\n    mask: {{fileID: 0}}\n    isDefault: 1\n  specialAnimationLayers: []\n"
+        ),
+        object(20, 21, "Armature", ""),
+        transform(21, 20, 11, &[31]),
+        object(30, 31, "Hips", ""),
+        transform(31, 30, 21, &[]),
+        object(40, 41, "Hat", ""),
+        transform(41, 40, 11, &[]),
+        object(50, 51, "Hair", "  - component: {fileID: 52}\n"),
+        transform(51, 50, 11, &[]),
+        "--- !u!114 &52\nMonoBehaviour:\n  m_GameObject: {fileID: 50}\n  m_Enabled: 1\n  m_Script: {fileID: 1661641543, guid: 2a2c05204084d904aa4945ccff20d8e5, type: 3}\n  m_Name: \n  rootTransform: {fileID: 31}\n  pull: 0.3\n  limitRotation: {x: 1, y: 2, z: 3}\n  colliders: []\n".to_string(),
+    ]
+    .concat()
+}
+
+const MATERIAL: &str = "%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!21 &2100000
+Material:
+  serializedVersion: 8
+  m_Name: Red
+  m_Shader: {fileID: 4800000, guid: 33333333333333333333333333333333, type: 3}
+  m_ValidKeywords: []
+  m_CustomRenderQueue: -1
+  m_SavedProperties:
+    serializedVersion: 3
+    m_TexEnvs: []
+    m_Ints: []
+    m_Floats:
+    - _Gloss: 0.5
+    m_Colors:
+    - _Color: {r: 1, g: 0, b: 0, a: 1}
+";
+
+const SHADER: &str = "Shader \"Test\" {
+Properties {
+  _MainTex (\"Texture\", 2D) = \"white\" {}
+  _Color (\"Color\", Color) = (1,1,1,1)
+  _Gloss (\"Gloss\", Range(0, 1)) = 0.5
+  [Toggle(_GLOW)] _Glow (\"Glow\", Float) = 0
+}
+SubShader { Pass { } }
+}";
+
+fn asset(path: &str, data: &str) -> PackageAsset {
+    PackageAsset {
+        path: path.into(),
+        data: Some(data.as_bytes().into()),
+        meta: None,
+    }
+}
+
+fn open_at(package: &Path) -> Session {
+    let assets = BTreeMap::from([
+        (PREFAB_GUID.to_string(), asset(PREFAB, &prefab())),
+        ("2".repeat(32), asset("Assets/Red.mat", MATERIAL)),
+        ("3".repeat(32), asset("Assets/Test.shader", SHADER)),
+    ]);
+    Session::new(Project::from_assets(assets), package, PREFAB, None).unwrap()
+}
+
+fn open() -> Session {
+    open_at(Path::new("nowhere/Bot.unitypackage"))
+}
+
+/// The prefab as the bundle builder and the preview read it.
+fn reread(s: &Session) -> import::avatar::Avatar {
+    load(&mut Project::clone(s.project()), PREFAB).unwrap()
+}
+
+fn field(s: &Session, component: i64, name: &str) -> Value {
+    let fields = s.component_fields(component).unwrap();
+    fields.into_iter().find(|f| f.name == name).unwrap().value
+}
+
+fn bytes(s: &Session) -> Vec<u8> {
+    s.project().assets[PREFAB_GUID]
+        .data
+        .as_deref()
+        .unwrap()
+        .to_vec()
+}
+
+#[test]
+fn object_edits_land_in_the_prefab() {
+    let mut s = open();
+    let hips = "Armature/Hips".to_string();
+    s.apply(Op::SetActive {
+        object: "Hat".into(),
+        active: false,
+    })
+    .unwrap();
+    s.apply(Op::SetTransform {
+        object: hips.clone(),
+        position: Some([0.0, 1.5, -0.25]),
+        rotation: None,
+        scale: Some([2.0; 3]),
+    })
+    .unwrap();
+    let av = reread(&s);
+    assert_eq!(av.nodes, s.avatar().nodes);
+    let n = s.find_object(&hips).unwrap();
+    assert_eq!(av.nodes[n].position, [0.0, 1.5, -0.25]);
+    assert_eq!(av.nodes[n].scale, [2.0; 3]);
+    assert!(!av.nodes[s.find_object("Hat").unwrap()].active);
+    let bad = Op::SetActive {
+        object: "Nope".into(),
+        active: true,
+    };
+    assert!(s.apply(bad).is_err());
+}
+
+#[test]
+fn undo_restores_bytes_and_a_drag_is_one_step() {
+    let mut s = open();
+    let start = bytes(&s);
+    for x in 1..=5 {
+        s.apply_live(Op::SetTransform {
+            object: "Hat".into(),
+            position: Some([x as f32, 0.0, 0.0]),
+            rotation: None,
+            scale: None,
+        })
+        .unwrap();
+    }
+    s.seal();
+    assert_eq!(s.ops().len(), 1);
+    let moved = bytes(&s);
+    s.apply(Op::SetTransform {
+        object: "Hat".into(),
+        position: Some([9.0; 3]),
+        rotation: None,
+        scale: None,
+    })
+    .unwrap();
+    assert_eq!(s.ops().len(), 2, "sealed gestures don't join");
+    assert!(s.undo());
+    assert_eq!(bytes(&s), moved);
+    assert!(s.undo());
+    assert_eq!(bytes(&s), start);
+    assert!(!s.dirty());
+    assert!(!s.undo());
+    assert!(s.redo() && s.redo());
+    assert_eq!(s.avatar().nodes, reread(&s).nodes);
+    assert_eq!(
+        s.avatar().nodes[s.find_object("Hat").unwrap()].position,
+        [9.0; 3]
+    );
+}
+
+#[test]
+fn component_fields_are_typed() {
+    let mut s = open();
+    let set = |s: &mut Session, component, field: &str, value: Value| {
+        s.apply(Op::SetField {
+            component,
+            field: field.into(),
+            value,
+        })
+    };
+    assert_eq!(field(&s, 52, "pull"), json!(0.3));
+    assert_eq!(
+        field(&s, 52, "rootTransform"),
+        json!({"object": "Armature/Hips"})
+    );
+    // Not in the YAML: the script's own default.
+    assert_eq!(field(&s, 52, "spring"), json!(0.2));
+    set(&mut s, 52, "pull", json!(0.7)).unwrap();
+    set(&mut s, 52, "limitRotation.y", json!(45)).unwrap();
+    set(&mut s, 52, "rootTransform", json!("Hat")).unwrap();
+    set(&mut s, 52, "isAnimated", json!(true)).unwrap();
+    assert_eq!(
+        field(&s, 52, "limitRotation"),
+        json!({"x": 1.0, "y": 45.0, "z": 3.0})
+    );
+    assert_eq!(field(&s, 52, "rootTransform"), json!({"object": "Hat"}));
+    let before = bytes(&s);
+    for (f, v) in [
+        ("pull", json!("lots")),
+        ("nonsense", json!(1)),
+        ("rootTransform", json!("Nope")),
+        ("colliders", json!(["Hat"])),
+        ("m_Script", json!(null)),
+    ] {
+        assert!(set(&mut s, 52, f, v).is_err(), "{f}");
+    }
+    assert_eq!(bytes(&s), before);
+}
+
+#[test]
+fn components_are_added_linked_and_removed() {
+    let mut s = open();
+    let start = bytes(&s);
+    s.apply(Op::AddComponent {
+        object: "Armature/Hips".into(),
+        kind: "VRCPhysBoneCollider".into(),
+        fields: json!({"radius": 0.1, "height": 1})
+            .as_object()
+            .unwrap()
+            .clone(),
+    })
+    .unwrap();
+    let collider = s
+        .components()
+        .iter()
+        .find(|c| c.kind == "VRCPhysBoneCollider")
+        .unwrap()
+        .id;
+    s.apply(Op::SetField {
+        component: 52,
+        field: "colliders".into(),
+        value: json!(["Armature/Hips"]),
+    })
+    .unwrap();
+    assert_eq!(
+        field(&s, 52, "colliders"),
+        json!([{"object": "Armature/Hips", "component": collider}])
+    );
+    let text = String::from_utf8(bytes(&s)).unwrap();
+    assert!(text.contains(&format!("- component: {{fileID: {collider}}}")));
+    assert!(text.contains(
+        "m_Script: {fileID: -1631200402, guid: 2a2c05204084d904aa4945ccff20d8e5, type: 3}"
+    ));
+    s.apply(Op::RemoveComponent {
+        component: collider,
+    })
+    .unwrap();
+    assert_eq!(field(&s, 52, "colliders"), json!([null]));
+    assert!(
+        !String::from_utf8(bytes(&s))
+            .unwrap()
+            .contains(&collider.to_string())
+    );
+    while s.undo() {}
+    assert_eq!(bytes(&s), start);
+    assert_eq!(s.components().len(), 2);
+}
+
+#[test]
+fn objects_are_deleted_with_their_references() {
+    let mut s = open();
+    let notes = s
+        .apply(Op::RemoveObject {
+            object: "Armature".into(),
+        })
+        .unwrap();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(s.avatar().nodes.len(), 3);
+    assert_eq!(field(&s, 52, "rootTransform"), Value::Null);
+    let root = s.apply(Op::RemoveObject { object: "".into() });
+    assert!(root.is_err());
+    s.undo();
+    assert_eq!(s.avatar().nodes.len(), 5);
+    assert_eq!(
+        field(&s, 52, "rootTransform"),
+        json!({"object": "Armature/Hips"})
+    );
+}
+
+#[test]
+fn material_properties_follow_the_shader() {
+    let mut s = open();
+    let guid = "2".repeat(32);
+    let set = |s: &mut Session, property: &str, value| {
+        s.apply(Op::SetMaterialProperty {
+            material: "Assets/Red.mat".into(),
+            property: property.into(),
+            value,
+        })
+    };
+    set(
+        &mut s,
+        "_Color",
+        PropertyValue::Vector([0.0, 0.5, 1.0, 1.0]),
+    )
+    .unwrap();
+    set(&mut s, "_Gloss", PropertyValue::Number(0.1)).unwrap();
+    set(&mut s, "_Glow", PropertyValue::Number(1.0)).unwrap();
+    assert!(set(&mut s, "_Color", PropertyValue::Number(1.0)).is_err());
+    assert!(set(&mut s, "_Nope", PropertyValue::Number(1.0)).is_err());
+    let m = import::avatar::load_material(&mut Project::clone(s.project()), &guid).unwrap();
+    assert_eq!(m.material.color("_Color"), Some([0.0, 0.5, 1.0, 1.0]));
+    assert_eq!(m.material.float("_Gloss"), Some(0.1));
+    assert_eq!(m.material.float("_Glow"), Some(1.0));
+    assert_eq!(m.material.valid_keywords, ["_GLOW"]);
+    set(&mut s, "_Glow", PropertyValue::Number(0.0)).unwrap();
+    let m = import::avatar::load_material(&mut Project::clone(s.project()), &guid).unwrap();
+    assert!(m.material.valid_keywords.is_empty());
+}
+
+fn param(name: &str, value_type: i32) -> ExpressionParameter {
+    ExpressionParameter {
+        name: name.into(),
+        value_type,
+        default: 0.0,
+        synced: true,
+        saved: true,
+    }
+}
+
+#[test]
+fn parameters_and_menus_get_assets() {
+    let mut s = open();
+    s.apply(Op::SetParameters {
+        parameters: vec![param("Hue", 1), param("Hat", 2)],
+    })
+    .unwrap();
+    let guid = s
+        .descriptor()
+        .unwrap()
+        .expression_parameters
+        .clone()
+        .unwrap();
+    assert_eq!(
+        expression_parameters(s.project(), &guid).unwrap(),
+        s.parameters()
+    );
+    let twice = vec![param("A", 2), param("A", 2)];
+    assert!(s.apply(Op::SetParameters { parameters: twice }).is_err());
+    let many = (0..33).map(|i| param(&format!("P{i}"), 1)).collect();
+    assert!(s.apply(Op::SetParameters { parameters: many }).is_err());
+    assert_eq!(s.parameters().len(), 2);
+
+    // A sub-menu made in the editor, and one nothing opens.
+    let mut t = s.menu().clone();
+    for name in ["Colors", "Unused"] {
+        t.menus.push(Menu {
+            guid: None,
+            name: name.into(),
+            controls: Vec::new(),
+        });
+    }
+    let mut sub = MenuControl::new(ControlType::SubMenu, "Colors");
+    sub.sub_menu = Some(1);
+    t.menus[0].controls.push(sub);
+    let mut hue = MenuControl::new(ControlType::RadialPuppet, "Hue: fine");
+    hue.sub_parameters[0] = "Hue".into();
+    t.menus[1].controls.push(hue);
+    s.apply(Op::SetMenus { menus: t }).unwrap();
+    assert_eq!(s.menu().menus.len(), 2);
+    let root = descriptor(s.project(), PREFAB_GUID)
+        .unwrap()
+        .unwrap()
+        .expressions_menu
+        .unwrap();
+    let back = expressions_menu(s.project(), &root).unwrap();
+    assert_eq!(back.menus, s.menu().menus);
+
+    // Moving a control keeps what the editor doesn't know about.
+    let sub_guid = s.menu().menus[1].guid.clone().unwrap();
+    let mut t = s.menu().clone();
+    t.menus[1]
+        .controls
+        .insert(0, MenuControl::new(ControlType::Button, "New"));
+    s.apply(Op::SetMenus { menus: t }).unwrap();
+    let back = expressions_menu(s.project(), &sub_guid).unwrap();
+    assert_eq!(back.menus[0].controls.len(), 2);
+    assert_eq!(back.menus[0].controls[1].sub_parameters, ["Hue"]);
+}
+
+#[test]
+fn a_toggle_compiles_and_replays() {
+    let dir = std::env::temp_dir().join(format!("unbound-toggle-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let package = dir.join("Bot.unitypackage");
+    let mut s = open_at(&package);
+    s.apply(Op::AddToggle(Toggle {
+        name: "Hat".into(),
+        objects: vec!["Hat".into()],
+        hide: vec!["Hair".into()],
+        saved: true,
+        synced: true,
+        ..Toggle::default()
+    }))
+    .unwrap();
+    let av = reread(&s);
+    assert!(!av.nodes[s.find_object("Hat").unwrap()].active);
+    assert!(av.nodes[s.find_object("Hair").unwrap()].active);
+    let d = s.descriptor().unwrap();
+    let fx = d
+        .layers
+        .iter()
+        .find(|l| l.ty == 5)
+        .unwrap()
+        .controller
+        .clone()
+        .unwrap();
+    // The other layers stay on VRChat's defaults.
+    assert!(d.layers.iter().find(|l| l.ty == 0).unwrap().is_default);
+    let c = Controller::load(s.project(), &fx).unwrap();
+    assert_eq!(c.layers[0].name, "Hat");
+    assert_eq!(c.states.len(), 2);
+    // Unity's own compile steps accept what was written.
+    let mut p = Project::clone(s.project());
+    import::controller_build::build(&mut p, &fx).unwrap();
+    let clips = c.clips();
+    assert_eq!(clips.len(), 2);
+    for g in &clips {
+        import::clip_build::build(&mut p, g).unwrap();
+        let clip = import::clip::Clip::load(&mut p, g).unwrap();
+        assert_eq!(clip.floats.len(), 2, "both objects are animated");
+    }
+    assert_eq!(s.menu().menus[0].controls[0].parameter, "Hat");
+
+    // A second one of the same name gets its own everything.
+    s.apply(Op::AddToggle(Toggle {
+        name: "Hat".into(),
+        objects: vec!["Armature".into()],
+        default_on: true,
+        ..Toggle::default()
+    }))
+    .unwrap();
+    assert_eq!(s.parameters()[1].name, "Hat 2");
+
+    // The recipe file rebuilds the same bytes.
+    assert!(s.dirty());
+    s.save_recipe().unwrap();
+    assert!(!s.dirty());
+    let mut again = open_at(&package);
+    assert_eq!(again.load_recipe().unwrap(), Vec::<String>::new());
+    assert!(!again.dirty());
+    assert!(again.project().assets == s.project().assets);
+
+    // Saving over someone else's save is refused.
+    again
+        .apply(Op::SetActive {
+            object: "Hair".into(),
+            active: false,
+        })
+        .unwrap();
+    again.save_recipe().unwrap();
+    assert!(s.save_recipe().is_err());
+    while s.undo() {}
+    assert_eq!(s.project().assets.len(), 3);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

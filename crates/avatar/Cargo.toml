@@ -6,3 +6,9 @@ license.workspace = true
 publish = false
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+builder = { path = "../builder" }
+import = { path = "../import" }
+shaderlab = { path = "../shaderlab" }
+unity-format = { path = "../unity-format" }
