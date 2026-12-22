@@ -4,7 +4,7 @@
 //! Prefabs made of other prefabs or model files are to be flattened first
 //! ([`crate::flatten`]).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use unity_assets::classes::{
@@ -13,7 +13,9 @@ use unity_assets::classes::{
 use unity_assets::mesh::Mesh;
 use unity_assets::reader::Endian;
 
+use crate::parallel;
 use crate::project::{Object, Project};
+use crate::yaml::Document;
 
 /// A transform node.
 #[derive(Debug, Clone, PartialEq)]
@@ -330,21 +332,19 @@ pub fn reload(
             mesh_guids.push(g.clone());
         }
     }
-    let cached: Vec<(Option<std::path::PathBuf>, Option<Mesh>)> = mesh_guids
-        .iter()
-        .map(|g| {
-            let made = project.assets.get(g).and_then(|a| a.data.as_deref());
-            if let Some(m) = made.and_then(crate::mesh_cache::decode) {
-                return (None, Some(m));
-            }
-            let path = cache.and_then(|dir| mesh_cache_path(project, g, dir));
-            let mesh = path
-                .as_deref()
-                .and_then(|p| std::fs::read(p).ok())
-                .and_then(|b| crate::mesh_cache::decode(&b));
-            (path, mesh)
-        })
-        .collect();
+    type Cached = (Option<std::path::PathBuf>, Option<Mesh>);
+    let cached: Vec<Cached> = parallel::map(&mesh_guids, |g| {
+        let made = project.assets.get(g).and_then(|a| a.data.as_deref());
+        if let Some(m) = made.and_then(crate::mesh_cache::decode) {
+            return (None, Some(m));
+        }
+        let path = cache.and_then(|dir| mesh_cache_path(project, g, dir));
+        let mesh = path
+            .as_deref()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| crate::mesh_cache::decode(&b));
+        (path, mesh)
+    });
     let missing: Vec<String> = mesh_guids
         .iter()
         .zip(&cached)
@@ -353,7 +353,8 @@ pub fn reload(
         .collect();
     // Parsing mesh YAML needs only `&Project`: it runs on a few threads; converting (which
     // numbers referenced GUIDs) stays in order.
-    let mut parsed = parse_in_parallel(project, &missing).into_iter();
+    let parsed = parallel::map_on(MESH_PARSERS, &missing, |g| project.documents(g));
+    let mut parsed = parsed.into_iter();
     for (g, (path, hit)) in mesh_guids.into_iter().zip(cached) {
         let mesh = match hit {
             Some(m) => Ok(m),
@@ -389,11 +390,14 @@ pub fn add_materials(
     av: &mut Avatar,
     guids: impl IntoIterator<Item = String>,
 ) {
-    for g in guids {
-        if av.materials.contains_key(&g) {
-            continue;
-        }
-        match load_material(project, &g) {
+    let new: BTreeSet<String> = guids
+        .into_iter()
+        .filter(|g| !av.materials.contains_key(g))
+        .collect();
+    let new = Vec::from_iter(new);
+    let parsed = parallel::map(&new, |g| project.documents(g));
+    for (g, docs) in new.into_iter().zip(parsed) {
+        match docs.and_then(|d| material_from_documents(project, &d.unwrap_or_default())) {
             Ok(m) => {
                 av.materials.insert(g, m);
             }
@@ -407,33 +411,8 @@ pub fn load_mesh(project: &mut Project, guid: &str) -> Result<Mesh, String> {
     mesh_from_objects(&project.objects(guid)?)
 }
 
-/// The YAML documents of each asset, parsed on up to three threads (in `guids` order).
-fn parse_in_parallel(
-    project: &Project,
-    guids: &[String],
-) -> Vec<Result<Option<Vec<crate::yaml::Document>>, String>> {
-    let out = std::sync::Mutex::new((0..guids.len()).map(|_| None).collect::<Vec<_>>());
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    std::thread::scope(|s| {
-        for _ in 0..3.min(guids.len()) {
-            s.spawn(|| {
-                loop {
-                    let j = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(g) = guids.get(j) else {
-                        break;
-                    };
-                    let docs = project.documents(g);
-                    out.lock().expect("no panics while held")[j] = Some(docs);
-                }
-            });
-        }
-    });
-    out.into_inner()
-        .expect("no panics while held")
-        .into_iter()
-        .map(|d| d.expect("every asset parsed"))
-        .collect()
-}
+/// Meshes parsed at a time: each takes hundreds of MB.
+const MESH_PARSERS: usize = 3;
 
 /// Bump when the mesh cache's contents change.
 const MESH_CACHE_VERSION: &[u8] = b"unbound-mesh-2";
@@ -474,7 +453,15 @@ fn mesh_from_objects(objects: &[Object]) -> Result<Mesh, String> {
 
 /// Decodes the Material in a `.mat` file and resolves its references.
 pub fn load_material(project: &mut Project, guid: &str) -> Result<MaterialAsset, String> {
-    let objects = project.objects(guid)?;
+    let docs = project.documents(guid)?.unwrap_or_default();
+    material_from_documents(project, &docs)
+}
+
+fn material_from_documents(
+    project: &mut Project,
+    docs: &[Document],
+) -> Result<MaterialAsset, String> {
+    let objects = project.convert_all(docs);
     let o = objects
         .iter()
         .find(|o| o.class_id == 21)

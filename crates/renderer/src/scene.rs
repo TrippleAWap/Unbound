@@ -396,7 +396,8 @@ pub struct Scene {
     pending_read: Option<bool>,
 }
 
-type CompileKey = (String, usize, Vec<String>);
+/// The source's address, pass index and keywords.
+type CompileKey = (usize, usize, Vec<String>);
 
 /// Key, source, pass index, material keywords, global keywords.
 type CompileJob = (
@@ -442,6 +443,7 @@ impl Scene {
         )?);
 
         // Shader sources and the pass variants each material needs.
+        files.parse_all(project, av.materials.values());
         let mut mat_src: Vec<(String, Arc<ShaderSource>, bool)> = Vec::new();
         for (guid, m) in &av.materials {
             match files.for_material(project, m) {
@@ -491,11 +493,12 @@ impl Scene {
             }
             out
         };
+        let source_id = |src: &Arc<ShaderSource>| Arc::as_ptr(src).addr();
         let mut jobs: Vec<CompileJob> = Vec::new();
         for (guid, src, err) in &mat_src {
             let m = (!err).then(|| &av.materials[guid]);
             for (i, mk, gk, _) in jobs_for(src, m) {
-                let key = (src.text.clone(), i, [mk.clone(), gk.clone()].concat());
+                let key = (source_id(src), i, [mk.clone(), gk.clone()].concat());
                 if !jobs.iter().any(|j| j.0 == key) {
                     jobs.push((key, src.clone(), i, mk, gk));
                 }
@@ -503,7 +506,7 @@ impl Scene {
         }
         for (i, mk, gk, _) in jobs_for(&error_src, None) {
             jobs.push((
-                (error_src.text.clone(), i, [mk.clone(), gk.clone()].concat()),
+                (source_id(&error_src), i, [mk.clone(), gk.clone()].concat()),
                 error_src.clone(),
                 i,
                 mk,
@@ -650,7 +653,7 @@ impl Scene {
                 if kind != JobKind::Main {
                     continue;
                 }
-                let key = (error_src.text.clone(), i, [mk, gk].concat());
+                let key = (source_id(&error_src), i, [mk, gk].concat());
                 match results.get(&key) {
                     Some(Ok(v)) => {
                         let none: TextureLookup = &|_, _| None;
@@ -710,7 +713,7 @@ impl Scene {
             for (i, mk, gk, kind) in jobs_for(src, Some(m)) {
                 let add = AddKind::of(&gk);
                 let caster = kind == JobKind::Caster;
-                let key = (src.text.clone(), i, [mk, gk].concat());
+                let key = (source_id(src), i, [mk, gk].concat());
                 let r = match results.get(&key) {
                     Some(Ok(v)) => build(
                         layout_pass(
@@ -818,14 +821,19 @@ impl Scene {
             warnings,
             background: [0.19, 0.30, 0.47, 0.0],
         };
-        for (ri, r) in av.renderers.iter().enumerate() {
-            let Some((mesh_guid, _)) = &r.mesh else {
-                continue;
-            };
-            let Some(mesh) = av.meshes.get(mesh_guid) else {
-                continue;
-            };
-            let (data, submeshes) = mesh_data(mesh, &mut scene.warnings);
+        let drawn: Vec<(usize, &String, &Mesh)> = (av.renderers.iter().enumerate())
+            .filter_map(|(ri, r)| {
+                let (guid, _) = r.mesh.as_ref()?;
+                Some((ri, guid, &**av.meshes.get(guid)?))
+            })
+            .collect();
+        let datas = import::parallel::map(&drawn, |(.., mesh)| {
+            let mut warnings = Vec::new();
+            (mesh_data(mesh, &mut warnings), warnings)
+        });
+        for (&(ri, mesh_guid, _), ((data, submeshes), warnings)) in drawn.iter().zip(datas) {
+            let r = &av.renderers[ri];
+            scene.warnings.extend(warnings);
             backend!(&mut scene.backend, b => b.add_mesh(&data))?;
             scene.memory.meshes += data.bytes();
             let mut rg = Renderer {

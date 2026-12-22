@@ -1,13 +1,14 @@
 //! Finds what a material needs on disk: its shader source (from the package or Unity's
 //! built-in shader sources) and decoded textures.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use builder::shader_library::ShaderLibrary;
 use import::avatar::MaterialAsset;
 use import::hdr;
 use import::pack_source::ShaderDirs;
+use import::parallel;
 use import::project::Project;
 use import::texture::{self, Image, ImportSettings};
 
@@ -51,6 +52,22 @@ impl ShaderFiles {
         })
     }
 
+    /// Parses the shaders of `materials` ahead of [`Self::for_material`], several at a time.
+    pub fn parse_all<'m>(
+        &mut self,
+        project: &Project,
+        materials: impl Iterator<Item = &'m MaterialAsset>,
+    ) {
+        let new: BTreeSet<(&str, i64)> = materials
+            .filter_map(|m| Some((m.shader.as_deref()?, m.material.shader.path_id)))
+            .filter(|&(guid, id)| !self.parsed.contains_key(&shader_key(guid, id)))
+            .collect();
+        let new = Vec::from_iter(new);
+        let parsed = parallel::map(&new, |&(guid, id)| self.load(project, guid, id));
+        let keys = new.iter().map(|&(guid, id)| shader_key(guid, id));
+        self.parsed.extend(keys.zip(parsed));
+    }
+
     /// The parsed shader a material uses.
     pub fn for_material(
         &mut self,
@@ -58,7 +75,7 @@ impl ShaderFiles {
         m: &MaterialAsset,
     ) -> Result<std::sync::Arc<ShaderSource>, String> {
         let guid = m.shader.as_deref().ok_or("shader reference missing")?;
-        let key = format!("{guid}:{}", m.material.shader.path_id);
+        let key = shader_key(guid, m.material.shader.path_id);
         if let Some(r) = self.parsed.get(&key) {
             return r.clone();
         }
@@ -94,6 +111,10 @@ impl ShaderFiles {
             .map(std::sync::Arc::new)
             .map_err(|e| format!("{}: {e}", path.display()))
     }
+}
+
+fn shader_key(guid: &str, path_id: i64) -> String {
+    format!("{guid}:{path_id}")
 }
 
 /// A decoded texture with its importer settings.
