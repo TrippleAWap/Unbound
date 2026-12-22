@@ -78,6 +78,32 @@ impl<'a> Dxbc<'a> {
         ))
     }
 
+    /// What a geometry program takes: its `dcl_inputprimitive` value (`D3D_PRIMITIVE`: 1 point,
+    /// 2 line, 3 triangle, 6 and 7 with adjacency), 0 for other programs.
+    pub fn input_primitive(&self) -> Result<u8, String> {
+        if self.version()?.0 != 2 {
+            return Ok(0);
+        }
+        let code = self
+            .chunk(b"SHEX")
+            .or_else(|| self.chunk(b"SHDR"))
+            .ok_or("DXBC: no SHDR/SHEX chunk")?;
+        // Version and length, then instructions, each with its length in bits 24-30.
+        let mut at = 8;
+        while at + 4 <= code.len() {
+            let tok = u32_at(code, at)?;
+            let words = match tok & 0x7ff {
+                // dcl_inputprimitive
+                93 => return Ok((tok >> 11 & 0x3f) as u8),
+                // Custom data (immediate constants) has its length in the next word.
+                53 => u32_at(code, at + 4)? as usize,
+                _ => (tok >> 24 & 0x7f) as usize,
+            };
+            at += 4 * words.max(1);
+        }
+        Err("DXBC: a geometry program without an input primitive".into())
+    }
+
     /// The ISGN (input signature) elements.
     pub fn inputs(&self) -> Result<Vec<SignatureElement>, String> {
         parse_signature(self.chunk(b"ISGN").ok_or("DXBC: no ISGN chunk")?)

@@ -102,7 +102,7 @@ pub fn program_entry(v: &CompiledVariant<'_>) -> Result<ProgramEntry, String> {
         byte(count(input_type::CBUFFER))?,
         byte(count(input_type::SAMPLER))?,
         byte(uavs)?,
-        0,
+        Dxbc::parse(v.dxbc)?.input_primitive()?,
     ];
     let mut source_map = 0;
     let mut channels = Vec::new();

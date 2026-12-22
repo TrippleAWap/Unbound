@@ -173,18 +173,62 @@ pub struct NormalPass {
     pub program: Option<ProgramBlock>,
     /// Include blocks at pass level.
     pub includes: Vec<ProgramBlock>,
+    /// For a pass that took the place of a `UsePass`: the directory of its own shader. Its
+    /// tags, state and includes are then complete, and those around it don't apply.
+    pub used_from: Option<std::path::PathBuf>,
+}
+
+impl NormalPass {
+    /// Its tags, then those it gets from its subshader.
+    pub fn tags_in<'a>(&'a self, sub: &'a SubShader) -> impl Iterator<Item = &'a (String, String)> {
+        let own = self.used_from.is_some();
+        self.tags
+            .iter()
+            .chain(sub.tags.iter().filter(move |_| !own))
+    }
+
+    /// State commands in the order they apply: its subshader's, then its own.
+    pub fn state_in<'a>(&'a self, sub: &'a SubShader) -> impl Iterator<Item = &'a StateCommand> {
+        let own = self.used_from.is_some();
+        (sub.state.iter().filter(move |_| !own)).chain(&self.state)
+    }
 }
 
 impl Shader {
+    /// Pass `name` (case ignored, as Unity keeps names in upper case), as a `UsePass` takes it
+    /// from this shader, whose file is in `dir`.
+    pub fn used_pass(&self, name: &str, dir: &std::path::Path) -> Option<NormalPass> {
+        self.subshaders.iter().find_map(|sub| {
+            let pass = sub.passes.iter().find_map(|p| match p {
+                Pass::Normal(p) if p.name.as_deref().is_some_and(|n| eq(n, name)) => Some(p),
+                _ => None,
+            })?;
+            let mut tags = sub.tags.clone();
+            tags.retain(|(k, _)| !pass.tags.iter().any(|(p, _)| eq(p, k)));
+            tags.extend(pass.tags.iter().cloned());
+            let includes = self.includes.iter().chain(&sub.includes);
+            Some(NormalPass {
+                name: pass.name.clone(),
+                tags,
+                state: sub.state.iter().chain(&pass.state).cloned().collect(),
+                program: pass.program.clone(),
+                includes: includes.chain(&pass.includes).cloned().collect(),
+                used_from: Some(dir.to_path_buf()),
+            })
+        })
+    }
+
     /// The text Unity compiles for a pass program: include blocks of the shader, subshader and
     /// pass of the same language (CG with CG, HLSL with HLSL), then the program.
     pub fn program_source(&self, sub: &SubShader, pass: &NormalPass) -> Option<String> {
         let p = pass.program.as_ref()?;
         let mut s = String::new();
+        let own = pass.used_from.is_some();
         for b in self
             .includes
             .iter()
             .chain(&sub.includes)
+            .filter(|_| !own)
             .chain(&pass.includes)
             .filter(|b| b.hlsl == p.hlsl)
         {
