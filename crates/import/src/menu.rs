@@ -11,7 +11,8 @@ use crate::yaml::Node;
 pub const MAX_CONTROLS: usize = 8;
 
 /// `VRCExpressionsMenu.Control.ControlType`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ControlType {
     Button,
     Toggle,
@@ -97,7 +98,8 @@ impl ControlType {
 }
 
 /// A puppet direction label.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MenuLabel {
     pub name: String,
     /// Texture GUID.
@@ -105,19 +107,29 @@ pub struct MenuLabel {
 }
 
 /// One slice of a menu.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MenuControl {
     pub name: String,
     /// Texture GUID.
+    #[serde(default)]
     pub icon: Option<String>,
     pub ty: ControlType,
     /// The parameter set while the control is active (may be empty).
+    #[serde(default)]
     pub parameter: String,
+    #[serde(default = "one")]
     pub value: f32,
     /// Index into [`MenuTree::menus`] for sub-menu controls.
+    #[serde(default)]
     pub sub_menu: Option<usize>,
+    #[serde(default)]
     pub sub_parameters: Vec<String>,
+    #[serde(default)]
     pub labels: Vec<MenuLabel>,
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 impl MenuControl {
@@ -147,7 +159,7 @@ impl MenuControl {
 }
 
 /// One menu asset.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Menu {
     /// Asset GUID; `None` for menus created in the editor.
     pub guid: Option<String>,
@@ -156,10 +168,11 @@ pub struct Menu {
 }
 
 /// Every menu reachable from the avatar's root menu.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct MenuTree {
     pub menus: Vec<Menu>,
     pub root: usize,
+    #[serde(skip)]
     pub warnings: Vec<String>,
 }
 

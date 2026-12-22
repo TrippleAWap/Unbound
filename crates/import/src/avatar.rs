@@ -134,12 +134,27 @@ pub fn load_cached(
     prefab_path: &str,
     cache: Option<&std::path::Path>,
 ) -> Result<Avatar, String> {
+    reload(project, prefab_path, cache, Avatar::default())
+}
+
+/// [`load_cached`], taking the meshes and materials already decoded in `old` instead of
+/// reading them again (after the prefab itself changed).
+pub fn reload(
+    project: &mut Project,
+    prefab_path: &str,
+    cache: Option<&std::path::Path>,
+    old: Avatar,
+) -> Result<Avatar, String> {
     let guid = project
         .guid_of(prefab_path)
         .ok_or_else(|| format!("{prefab_path}: not in the package"))?
         .to_string();
     let objects = project.objects(&guid)?;
-    let mut av = Avatar::default();
+    let mut av = Avatar {
+        meshes: old.meshes,
+        materials: old.materials,
+        ..Avatar::default()
+    };
     if objects.iter().any(|o| o.class_id == 1001 || o.stripped) {
         av.warnings
             .push("nested prefab instances are not applied yet".into());
@@ -272,7 +287,7 @@ pub fn load_cached(
         .iter()
         .filter_map(|r| r.mesh.as_ref().map(|(g, _)| g))
     {
-        if !mesh_guids.contains(g) {
+        if !mesh_guids.contains(g) && !av.meshes.contains_key(g) {
             mesh_guids.push(g.clone());
         }
     }

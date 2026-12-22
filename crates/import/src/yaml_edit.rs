@@ -310,6 +310,16 @@ impl YamlFile {
         self.docs.iter().any(|d| d.file_id == file_id)
     }
 
+    /// File IDs of the objects that refer to object `file_id` of the same file.
+    pub fn users(&self, file_id: i64) -> Vec<i64> {
+        let r = format!("{{fileID: {file_id}}}");
+        self.docs
+            .iter()
+            .filter(|d| d.text.contains(&r))
+            .map(|d| d.file_id)
+            .collect()
+    }
+
     fn raw(&mut self, file_id: i64) -> Result<&mut RawDoc, String> {
         self.docs
             .iter_mut()

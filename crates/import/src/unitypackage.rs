@@ -3,7 +3,7 @@
 //! `asset.meta` (its importer settings).
 
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::sync::Arc;
 
 /// File contents, shared: cloning an asset (or a whole project) copies no bytes.
@@ -51,6 +51,47 @@ pub fn read(gz: impl Read) -> Result<BTreeMap<String, PackageAsset>, String> {
         }
     }
     Ok(assets)
+}
+
+/// Writes assets as a `.unitypackage` Unity (and [`read`]) can import.
+pub fn write(assets: &BTreeMap<String, PackageAsset>, out: impl Write) -> Result<(), String> {
+    let io = |e: std::io::Error| format!("writing the package: {e}");
+    // Mostly textures, which barely compress: favor speed.
+    let mut gz = flate2::write::GzEncoder::new(out, flate2::Compression::fast());
+    for (guid, a) in assets {
+        if let Some(d) = &a.data {
+            entry(&mut gz, &format!("{guid}/asset"), d).map_err(io)?;
+        }
+        if let Some(m) = &a.meta {
+            entry(&mut gz, &format!("{guid}/asset.meta"), m).map_err(io)?;
+        }
+        entry(&mut gz, &format!("{guid}/pathname"), a.path.as_bytes()).map_err(io)?;
+    }
+    // Two zero blocks end a tar.
+    gz.write_all(&[0; 1024]).map_err(io)?;
+    gz.finish().and_then(|mut w| w.flush()).map_err(io)
+}
+
+/// One regular file of a ustar archive. `name` is a GUID and a short fixed name.
+fn entry(out: &mut impl Write, name: &str, data: &[u8]) -> std::io::Result<()> {
+    let mut h = [0u8; 512];
+    let mut put = |at: usize, s: &[u8]| h[at..at + s.len()].copy_from_slice(s);
+    put(0, name.as_bytes());
+    put(100, b"0000644\0");
+    put(108, b"0000000\0");
+    put(116, b"0000000\0");
+    put(124, format!("{:011o}\0", data.len()).as_bytes());
+    put(136, b"00000000000\0");
+    // The checksum counts its own field as spaces.
+    put(148, b"        ");
+    put(156, b"0");
+    put(257, b"ustar\x0000");
+    let sum: u32 = h.iter().map(|&b| u32::from(b)).sum();
+    h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    out.write_all(&h)?;
+    out.write_all(data)?;
+    let pad = data.len().next_multiple_of(512) - data.len();
+    out.write_all(&[0; 512][..pad])
 }
 
 /// The next regular-file entry of a ustar/GNU tar, with GNU long names and pax `path`
@@ -130,7 +171,28 @@ fn next_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+
+    #[test]
+    fn written_packages_read_back() {
+        let mut assets = BTreeMap::new();
+        for (g, data) in [
+            ("a", Some(vec![7u8; 1000])),
+            ("b", None),
+            ("c", Some(vec![])),
+        ] {
+            assets.insert(
+                g.repeat(32),
+                PackageAsset {
+                    path: format!("Assets/{g}.bin"),
+                    data: data.map(Into::into),
+                    meta: Some(b"guid: x\n"[..].into()),
+                },
+            );
+        }
+        let mut out = Vec::new();
+        write(&assets, &mut out).unwrap();
+        assert_eq!(read(&out[..]).unwrap(), assets);
+    }
 
     fn tar_file(out: &mut Vec<u8>, name: &str, data: &[u8]) {
         let mut h = [0u8; 512];

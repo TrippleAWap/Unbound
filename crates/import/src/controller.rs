@@ -755,7 +755,7 @@ impl AvatarMask {
 }
 
 /// An entry of VRCExpressionParameters.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ExpressionParameter {
     /// `name`.
     pub name: String,

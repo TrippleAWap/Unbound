@@ -8,6 +8,8 @@ publish = false
 [dependencies]
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 png = "0.18"
+# Already in the tree; the avatar crate stores menus and parameters in its recipe files.
+serde = { version = "1", features = ["derive"] }
 unity-format = { path = "../unity-format" }
 builder = { path = "../builder" }
 shader-compiler = { path = "../shader-compiler" }
