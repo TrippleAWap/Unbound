@@ -114,14 +114,14 @@ fn sdk_script(class: &str, assembly: &str) -> String {
 }
 
 /// The fields of the avatar's components of a class.
-fn parts(b: &Built, class: &str) -> Vec<Node> {
+pub(super) fn parts(b: &Built, class: &str) -> Vec<Node> {
     let all = b.session.components().iter();
     all.filter(|c| c.kind == class)
         .map(|c| c.body.clone())
         .collect()
 }
 
-fn number(n: &Node, path: &str) -> f32 {
+pub(super) fn number(n: &Node, path: &str) -> f32 {
     let found = path.split('.').try_fold(n, |n, field| n.get(field));
     let found = found.and_then(Node::as_str);
     found

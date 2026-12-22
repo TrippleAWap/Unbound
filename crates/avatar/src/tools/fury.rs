@@ -306,6 +306,7 @@ impl Reader<'_> {
                     object: self.scene.root,
                     class_id: ANIMATOR,
                     attribute: string(a, "name").to_string(),
+                    script: None,
                 },
                 value: Value::Number(number(a, "value")),
                 rest: Some(Value::Number(0.0)),
@@ -342,6 +343,7 @@ impl Reader<'_> {
                         object: n,
                         class_id,
                         attribute: format!("material.{attribute}"),
+                        script: None,
                     },
                     value: Value::Number(*value),
                     rest: Some(Value::Number(rest)),
@@ -384,6 +386,7 @@ impl Reader<'_> {
                 object: resolve(self.scene, from, string(c, "path"))?,
                 class_id: integer(c, "classID") as i32,
                 attribute: string(c, "attribute").to_string(),
+                script: None,
             };
             current(self.scene, self.shapes, &binding)?;
             out.push(Effect {

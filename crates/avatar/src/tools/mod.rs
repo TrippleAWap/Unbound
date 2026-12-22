@@ -11,11 +11,15 @@ mod built;
 mod clip_text;
 mod colliders;
 mod condition;
+mod cutting;
 mod docs;
 mod effects;
 mod fury;
 mod menu;
+mod mesh_edit;
 mod modular;
+mod motions;
+mod moves;
 mod placing;
 mod scene;
 
@@ -35,6 +39,7 @@ pub use built::{Built, as_built, replace_built};
 
 use animators::{ANIMATOR, Animators, Kind, Work, rename_mask};
 use armature::{Joined, clean_up};
+use cutting::Sections;
 use docs::Docs;
 use effects::{Binding, Follower, Followers, Shapes};
 use menu::Menus;
@@ -234,6 +239,7 @@ fn run(
     let session = Session::new(project, Path::new(""), prefab, meshes)?;
     let mut scene = Scene::load(&session.project, guid)?;
     let shapes = shapes(&session, &scene);
+    let mut meshes = session.avatar().meshes.clone();
     let mut project = Project::clone(&session.project);
     let bones = human_bones(&session, &mut project, &scene);
     let mut avatar = Avatar {
@@ -299,8 +305,19 @@ fn run(
     let mut animators = Animators::load(&mut w, body.folder.clone())?;
     modular::merge_animators(&mut animators, &mut w, &renames)?;
     plan.merge_controllers(&mut animators, &mut w)?;
-    let mut reactions = modular::reactions(&mut animators, &mut w, &items, &mut links)?;
+    motions::merge(&mut animators, &mut w, &renames, &body.folder)?;
+    let mut sections = Sections::default();
+    let mut reactions = modular::reactions(
+        &mut animators,
+        &mut w,
+        &items,
+        &shapes,
+        &mut sections,
+        &mut links,
+    )?;
     reactions.extend(plan.reactions(&mut animators, &mut w, &shapes, &kind_of)?);
+    sections.cut(&mut w, &mut meshes, &body, &mut reactions)?;
+    cutting::remove_colors(&mut w, &mut meshes, &body);
     effects::add_reactions(&mut animators, &mut w, &shapes, &reactions, &kind_of)?;
     animators.set_defaults(&avatar.animator_defaults);
     modular::link_shapes(&mut w, &mut links);

@@ -15,6 +15,7 @@ use crate::toggle::{CLIP_BODY, Curve};
 
 const GAME_OBJECT: i32 = 1;
 const TRANSFORM: i32 = 4;
+const MONO_BEHAVIOUR: i32 = 114;
 const SKINNED_MESH: i32 = 137;
 const RENDERERS: [i32; 2] = [23, SKINNED_MESH];
 const SHAPE: &str = "blendShape.";
@@ -37,14 +38,27 @@ pub(super) struct Binding {
     pub object: usize,
     pub class_id: i32,
     pub attribute: String,
+    /// The SDK class of the script component it belongs to.
+    pub script: Option<&'static str>,
 }
 
 impl Binding {
+    /// A field of one of the SDK's components.
+    pub fn field(object: usize, class: &'static str, attribute: String) -> Binding {
+        Binding {
+            object,
+            class_id: MONO_BEHAVIOUR,
+            attribute,
+            script: Some(class),
+        }
+    }
+
     pub fn active(object: usize) -> Binding {
         Binding {
             object,
             class_id: GAME_OBJECT,
             attribute: "m_IsActive".into(),
+            script: None,
         }
     }
 
@@ -53,6 +67,7 @@ impl Binding {
             object,
             class_id: SKINNED_MESH,
             attribute: format!("{SHAPE}{shape}"),
+            script: None,
         }
     }
 
@@ -61,6 +76,7 @@ impl Binding {
             object,
             class_id,
             attribute: format!("{MATERIAL_SLOT}{slot}]"),
+            script: None,
         }
     }
 
@@ -69,6 +85,7 @@ impl Binding {
             object,
             class_id: TRANSFORM,
             attribute: SCALE.into(),
+            script: None,
         }
     }
 }
@@ -125,6 +142,14 @@ fn material_slot(b: &Binding) -> Option<usize> {
     slot.strip_suffix(']')?.parse().ok()
 }
 
+/// The component a field of a script belongs to.
+fn component(scene: &Scene, b: &Binding) -> Option<i64> {
+    let class = b.script?;
+    let mut parts = scene.parts(b.object);
+    let part = parts.find(|d| scene.class(d.file_id) == Some(class))?;
+    Some(part.file_id)
+}
+
 /// The avatar's own value of a property; `None` if it isn't one that can be read.
 pub(super) fn current(scene: &Scene, shapes: &Shapes, b: &Binding) -> Option<Value> {
     let o = &scene.objects[b.object];
@@ -138,6 +163,11 @@ pub(super) fn current(scene: &Scene, shapes: &Shapes, b: &Binding) -> Option<Val
             SCALE => Some(Value::Vector(o.local.scale.to_vec())),
             _ => None,
         };
+    }
+    if let Some(id) = component(scene, b) {
+        let body = &scene.docs.get(id)?.body;
+        let field = b.attribute.split('.').try_fold(body, |n, f| n.get(f))?;
+        return Some(Value::Number(field.as_str()?.parse().ok()?));
     }
     if b.attribute == "m_Enabled" {
         let part = scene.parts(b.object).find(|d| d.class_id == b.class_id)?;
@@ -211,8 +241,18 @@ pub(super) fn apply(scene: &mut Scene, shapes: &Shapes, b: &Binding, value: &Val
     }
     if let Value::Vector(v) = value {
         let scale = <[f32; 3]>::try_from(&v[..]).ok();
+        // A bone that is hidden by a scale of NaN only gets it from animations.
+        let scale = scale.filter(|s| s.iter().all(|v| v.is_finite()));
         if let Some(scale) = scale.filter(|_| b.attribute == SCALE) {
             scene.objects[b.object].local.scale = scale;
+        }
+        return;
+    }
+    if let (Some(id), Value::Number(v)) = (component(scene, b), value) {
+        if let Some(body) = scene.docs.body_mut(id) {
+            let mut fields = b.attribute.split('.');
+            let last = fields.next_back().expect("split gives a part");
+            fields.fold(body, |n, f| n.entry(f)).set(last, float(*v));
         }
         return;
     }
@@ -249,6 +289,7 @@ fn vector_curve(path: &str, from: &[f32], to: &[f32]) -> Node {
         .iter()
         .zip(to)
         .map(|(from, to)| (to - from) * 60.0)
+        .map(|slope| if slope.is_nan() { 0.0 } else { slope })
         .collect();
     let slope = || vector(&changes);
     let weight = || vector(&vec![1.0 / 3.0; from.len()]);
@@ -290,16 +331,21 @@ pub(super) fn clip(scene: &Scene, values: &[(&Binding, &Value, &Value)]) -> Node
             false => scene.objects[b.object].path.clone(),
         };
         match (from, to) {
-            (Value::Number(from), Value::Number(to)) => numbers.push(
-                Curve {
+            (Value::Number(from), Value::Number(to)) => {
+                let mut curve = Curve {
                     path,
                     class_id: b.class_id,
                     attribute: b.attribute.clone(),
                     value: *from,
                     end: *to,
                 }
-                .node(),
-            ),
+                .node();
+                let part = component(scene, b).and_then(|id| scene.docs.get(id));
+                if let Some(script) = part.and_then(|d| d.body.get("m_Script")) {
+                    curve.set("script", script.clone());
+                }
+                numbers.push(curve);
+            }
             (_, Value::Asset(asset)) => {
                 let key = map_of([("time", text(0)), ("value", asset.clone())]);
                 assets.push(map_of([
@@ -346,6 +392,7 @@ pub(super) fn resting_clip(
                 object,
                 class_id,
                 attribute: attribute.to_string(),
+                script: None,
             });
         }
     };

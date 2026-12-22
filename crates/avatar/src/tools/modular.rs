@@ -10,8 +10,9 @@ use import::yaml_edit::local_ref;
 use super::animators::{ANIMATOR, Animators, Merge, Work};
 use super::armature::{Align, Joined, Rule, join};
 use super::condition::Condition;
+use super::cutting::{Sections, has_shape};
 use super::docs::{asset, boolean, integer, items, local, number, string};
-use super::effects::{Binding, Effect, Reaction, Value, animated_objects, renderer};
+use super::effects::{Binding, Effect, Reaction, Shapes, Value, animated_objects, renderer};
 use super::menu::{Menus, rename_control};
 use super::scene::{Pose, Scene};
 use super::{Avatar, Links, parameter_names};
@@ -53,6 +54,15 @@ scripts! {
     WORLD_FIXED_OBJECT = "0e2d9f1d69e34b92a96e6cc162770fad", "World Fixed Object";
     WORLD_SCALE_OBJECT = "e113c01563a14226b5e863befe6fe769", "World Scale Object";
     REPLACE_OBJECT = "7e949680c0864ee7b441d9b2c93b890b", "Replace Object";
+    MERGE_MOTION = "229dd561ca024a6588e388160921a70f", "Merge Motion";
+    REMOVE_VERTEX_COLOR = "dc5f8bfae24244aeaedcd6c2bb7264f9", "Remove Vertex Color";
+    MESH_CUTTER = "762726b8618cac7419e39bdc2b572b3d", "Mesh Cutter";
+    REACTIVE_MOVE = "34bd6a44656b4f2aa58598c1d54e2454", "Reactive Move";
+    VERTEX_FILTER_AXIS = "660848d04d7443b5b6fcfb627e6be5ea", "Vertex Filter (Axis)";
+    VERTEX_FILTER_BONE = "f8e2c9a1b3d44c6d9a7e5f2c1b8d3e4f", "Vertex Filter (Bone)";
+    VERTEX_FILTER_MASK = "96a7b00b1dae4a02b61b29bf02241063", "Vertex Filter (Mask)";
+    VERTEX_FILTER_SHAPE = "da7788c69fae9ff4abae088a0dc92c5b", "Vertex Filter (Shape)";
+    VERTEX_FILTER_UV_TILE = "8c38d6a064dbe9b91f24ee30e85c3c4f", "Vertex Filter (UV Tile)";
     GLOBAL_COLLIDER = "49bb23f95a7baca4186efa68bc5891b6", "Global Collider";
     RENAME_COLLISION_TAGS = "04802bf95b218724a9f4b97003067857", "Rename VRChat Collision Tags";
 }
@@ -68,15 +78,9 @@ const NOTHING_TO_DO: [(&str, &str); 3] = [
     ("89c938d7d8a741df99f2eda501b3a6fe", "VRChat Settings"),
 ];
 
-const NOT_HANDLED: [(&str, &str); 8] = [
-    ("229dd561ca024a6588e388160921a70f", "Merge Motion"),
+const NOT_HANDLED: [(&str, &str); 2] = [
     ("d1d979d3cedd4ddd969f414e2ea04fb8", "MMD Layer Control"),
     ("cd2b9ca1994e4dfcb0745960305b0b5f", "Native Facial Tracking"),
-    ("dc5f8bfae24244aeaedcd6c2bb7264f9", "Remove Vertex Color"),
-    ("762726b8618cac7419e39bdc2b572b3d", "Mesh Cutter"),
-    ("34bd6a44656b4f2aa58598c1d54e2454", "Reactive Move"),
-    ("660848d04d7443b5b6fcfb627e6be5ea", "Vertex Filter"),
-    ("96a7b00b1dae4a02b61b29bf02241063", "Vertex Filter"),
 ];
 
 pub(super) fn is_component(guid: &str) -> bool {
@@ -305,7 +309,14 @@ fn control(scene: &Scene, n: usize, b: &Node) -> Option<MenuControl> {
     Some(control)
 }
 
-const REACTIVE: [&str; 4] = [OBJECT_TOGGLE, SHAPE_CHANGER, MATERIAL_SETTER, MATERIAL_SWAP];
+const REACTIVE: [&str; 6] = [
+    OBJECT_TOGGLE,
+    SHAPE_CHANGER,
+    MATERIAL_SETTER,
+    MATERIAL_SWAP,
+    MESH_CUTTER,
+    REACTIVE_MOVE,
+];
 
 fn is_switch(c: &MenuControl) -> bool {
     matches!(c.ty, ControlType::Toggle | ControlType::Button)
@@ -660,7 +671,13 @@ fn effect(binding: Binding, value: Value) -> Effect {
     }
 }
 
-fn effects(scene: &Scene, script: &str, b: &Node, notes: &mut Vec<String>) -> Vec<Effect> {
+/// `n`: the object the component is on.
+fn effects(
+    scene: &Scene,
+    shapes: &Shapes,
+    (n, script, b): (usize, &str, &Node),
+    sections: &mut Sections,
+) -> Vec<Effect> {
     let mut out = Vec::new();
     match script {
         OBJECT_TOGGLE => {
@@ -670,21 +687,24 @@ fn effects(scene: &Scene, script: &str, b: &Node, notes: &mut Vec<String>) -> Ve
                 }
             }
         }
+        MESH_CUTTER => out.extend(sections.of_cutter(scene, n, b)),
         SHAPE_CHANGER => {
+            let own = b.get("m_threshold").and_then(Node::as_str);
+            let threshold = own.and_then(|t| t.parse().ok()).unwrap_or(0.01);
             for s in items(b, "m_shapes") {
                 let Some(n) = object(scene, s, "Object") else {
                     continue;
                 };
                 let shape = string(s, "ShapeName");
-                let deletes = !boolean(s, "ChangeType");
-                if deletes {
-                    notes.push(format!(
-                        "{}: Shape Changer deletes what {shape} moves; the shape is set to 100 instead, which hides it only if it shrinks",
-                        scene.objects[n].name
-                    ));
+                if !has_shape(shapes, n, shape) {
+                    continue;
                 }
-                let weight = if deletes { 100.0 } else { number(s, "Value") };
-                out.push(effect(Binding::shape(n, shape), Value::Number(weight)));
+                let deletes = !boolean(s, "ChangeType");
+                out.push(sections.of_shape(n, shape, threshold, deletes));
+                if !deletes {
+                    let weight = Value::Number(number(s, "Value"));
+                    out.push(effect(Binding::shape(n, shape), weight));
+                }
             }
         }
         MATERIAL_SETTER => {
@@ -698,7 +718,7 @@ fn effects(scene: &Scene, script: &str, b: &Node, notes: &mut Vec<String>) -> Ve
                 }
             }
         }
-        _ => {
+        MATERIAL_SWAP => {
             let top = object(scene, b, "m_root").unwrap_or(scene.root);
             let swaps: HashMap<String, String> = items(b, "m_swaps")
                 .iter()
@@ -717,6 +737,7 @@ fn effects(scene: &Scene, script: &str, b: &Node, notes: &mut Vec<String>) -> Ve
                 }
             }
         }
+        _ => {}
     }
     out
 }
@@ -779,17 +800,25 @@ pub(super) fn reactions(
     animators: &mut Animators,
     w: &mut Work<'_>,
     items: &Items,
+    shapes: &Shapes,
+    sections: &mut Sections,
     links: &mut Links,
 ) -> Result<Vec<Reaction>, String> {
+    let mut moves = super::moves::add_constraints(w)?;
     let mut pending = Vec::new();
     let scripts: HashSet<&str> = REACTIVE.into_iter().collect();
     for (n, d) in w.scene.components() {
         let script = asset(&d.body, "m_Script").unwrap_or_default();
         if scripts.contains(script.as_str()) {
+            let part = (n, script.as_str(), &d.body);
+            let effects = match moves.remove(&d.file_id) {
+                Some(moves) => moves,
+                None => effects(w.scene, shapes, part, sections),
+            };
             pending.push(Pending {
                 object: n,
                 inverted: boolean(&d.body, "m_inverted"),
-                effects: effects(w.scene, &script, &d.body, w.notes),
+                effects,
             });
         }
     }
