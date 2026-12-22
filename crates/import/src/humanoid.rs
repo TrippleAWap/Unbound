@@ -4,6 +4,7 @@
 
 use unity_assets::value::Value;
 
+use crate::math::{qmul, qrotate};
 use crate::project::Project;
 
 /// Bones in Mecanim's body order (`m_HumanBoneIndex`), then the 15 finger bones of each
@@ -212,8 +213,8 @@ impl Humanoid {
             world.push(match parent {
                 Some(p) => {
                     let (pp, pq) = world[p];
-                    let r = rotate(pq, t);
-                    ([pp[0] + r[0], pp[1] + r[1], pp[2] + r[2]], mul(pq, q))
+                    let r = qrotate(pq, t);
+                    ([pp[0] + r[0], pp[1] + r[1], pp[2] + r[2]], qmul(pq, q))
                 }
                 None => (t, q),
             });
@@ -293,20 +294,6 @@ impl Humanoid {
                 .unwrap_or(0.05),
         })
     }
-}
-
-fn mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
-    [
-        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
-        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
-        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
-        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
-    ]
-}
-
-fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
-    let r = mul(mul(q, [v[0], v[1], v[2], 0.0]), [-q[0], -q[1], -q[2], q[3]]);
-    [r[0], r[1], r[2]]
 }
 
 /// Which bone and axis (0 = x twist, 1 = y, 2 = z) a muscle curve drives, by its clip

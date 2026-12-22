@@ -1,6 +1,8 @@
 //! Small 4×4 matrix helpers in Unity's conventions: `m[row][col]`, column vectors
 //! (`v' = M v`), left-handed world, quaternions as `[x, y, z, w]`.
 
+pub use import::math::{qconj, qmul, qnorm, qrotate};
+
 /// A 4×4 matrix, `m[row][col]`.
 pub type Mat4 = [[f32; 4]; 4];
 
@@ -254,39 +256,6 @@ pub fn flip_y(m: &mut Mat4) {
     for x in &mut m[1] {
         *x = -*x;
     }
-}
-
-/// Quaternion product `a * b` (`[x, y, z, w]`).
-pub fn qmul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
-    let [ax, ay, az, aw] = a;
-    let [bx, by, bz, bw] = b;
-    [
-        aw * bx + ax * bw + ay * bz - az * by,
-        aw * by - ax * bz + ay * bw + az * bx,
-        aw * bz + ax * by - ay * bx + az * bw,
-        aw * bw - ax * bx - ay * by - az * bz,
-    ]
-}
-
-/// Conjugate (the inverse of a unit quaternion).
-pub fn qconj(q: [f32; 4]) -> [f32; 4] {
-    [-q[0], -q[1], -q[2], q[3]]
-}
-
-/// Normalized quaternion.
-pub fn qnorm(q: [f32; 4]) -> [f32; 4] {
-    let l = q.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if l > 1e-12 {
-        q.map(|x| x / l)
-    } else {
-        [0.0, 0.0, 0.0, 1.0]
-    }
-}
-
-/// Rotates a vector.
-pub fn qrotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
-    let p = qmul(qmul(q, [v[0], v[1], v[2], 0.0]), qconj(q));
-    [p[0], p[1], p[2]]
 }
 
 /// Whether a ray (from its origin on) meets an axis-aligned box.
