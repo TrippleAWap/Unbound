@@ -1,11 +1,10 @@
 //! A YAML asset held as parsed documents, for passes that change many of them.
 
-use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use import::project::Project;
 use import::unitypackage::PackageAsset;
-use import::yaml::{self, Document, Node};
+use import::yaml::{Document, Node};
 use import::yaml_edit::{YamlFile, local_ref};
 
 use crate::assets;
@@ -86,80 +85,21 @@ impl Docs {
 
     /// Writes the documents back to the asset they were loaded from.
     pub fn save(&self, project: &mut Project, guid: &str) -> Result<(), String> {
-        let bytes = self.to_bytes()?;
-        let a = project
-            .assets
-            .get_mut(guid)
-            .ok_or_else(|| format!("no asset {guid}"))?;
-        *a = PackageAsset {
-            data: Some(bytes.into()),
-            ..a.clone()
-        };
-        Ok(())
+        save_bytes(project, guid, self.to_bytes()?)
     }
 }
 
-/// The objects and properties a clip's curves name.
-#[derive(Debug, Default, PartialEq)]
-pub(super) struct ClipNames {
-    pub paths: HashSet<String>,
-    pub attributes: HashSet<String>,
-}
-
-impl ClipNames {
-    /// Reads the names off the clip's lines: parsing takes seconds for a long dance, and most
-    /// passes have nothing to change in one. `None` if it isn't YAML.
-    pub fn of(project: &Project, guid: &str) -> Option<ClipNames> {
-        let data = project.assets.get(guid)?.data.as_ref()?;
-        ClipNames::read(std::str::from_utf8(data).ok()?)
-    }
-
-    fn read(yaml: &str) -> Option<ClipNames> {
-        if !yaml.starts_with("%YAML") {
-            return None;
-        }
-        let mut names = ClipNames::default();
-        let indent = |line: &str| line.len() - line.trim_start().len();
-        let mut lines = yaml.lines().peekable();
-        while let Some(line) = lines.next() {
-            let field = line.trim_start();
-            let is_path = field.starts_with("path:");
-            if !is_path && !field.starts_with("attribute:") {
-                continue;
-            }
-            let mut whole = Cow::Borrowed(field);
-            while let Some(more) = lines.next_if(|next| indent(next) > indent(line)) {
-                whole.to_mut().push('\n');
-                whole.to_mut().push_str(more);
-            }
-            let next = lines.peek().map_or("", |next| next.trim());
-            // Compiled bindings (`path`, then `attribute`) are hashes, and the animator's own
-            // values aren't anywhere in the hierarchy.
-            let names_object = !next.starts_with("attribute:") && next != "classID: 95";
-            if is_path && !names_object {
-                continue;
-            }
-            let set = if is_path {
-                &mut names.paths
-            } else {
-                &mut names.attributes
-            };
-            let value = whole.split_once(':')?.1.trim();
-            let plain = matches!(whole, Cow::Borrowed(_)) && !value.starts_with(['"', '\'']);
-            if plain && set.contains(value) {
-                continue;
-            }
-            set.insert(match plain {
-                true => value.to_string(),
-                false => {
-                    let map = yaml::parse_mapping(&whole).ok()?;
-                    let key = if is_path { "path" } else { "attribute" };
-                    string(&map, key).to_string()
-                }
-            });
-        }
-        Some(names)
-    }
+/// Replaces an asset's contents.
+pub(super) fn save_bytes(project: &mut Project, guid: &str, data: Vec<u8>) -> Result<(), String> {
+    let a = project
+        .assets
+        .get_mut(guid)
+        .ok_or_else(|| format!("no asset {guid}"))?;
+    *a = PackageAsset {
+        data: Some(data.into()),
+        ..a.clone()
+    };
+    Ok(())
 }
 
 /// The file ID and GUID of a reference that isn't empty.
@@ -222,29 +162,4 @@ pub(super) fn redirect(n: &mut Node, to: &dyn Fn(i64) -> Option<i64>) {
             *r = local_ref(new);
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::ClipNames;
-
-    #[test]
-    fn names_are_read_off_a_clips_lines() {
-        let paths = |path: &str| {
-            let clip = format!(
-                "%YAML 1.1\nAnimationClip:\n  m_FloatCurves:\n  - curve:\n      m_Curve: []\n    attribute: \"blendShape.\\u3042\"\n    path: {path}\n    classID: 137\n  - curve:\n    attribute: Speed\n    path: \n    classID: 95\n  m_ClipBindingConstant:\n    genericBindings:\n    - serializedVersion: 2\n      path: 123\n      attribute: 4\n"
-            );
-            let names = ClipNames::read(&clip).unwrap();
-            assert!(names.attributes.contains("blendShape.あ"));
-            assert!(names.attributes.contains("Speed"));
-            Vec::from_iter(names.paths)
-        };
-        assert_eq!(paths("Outfit/Left Sleeve"), ["Outfit/Left Sleeve"]);
-        assert_eq!(paths("'Quoted: name'"), ["Quoted: name"]);
-        assert_eq!(
-            paths("A long name\n      that wraps"),
-            ["A long name that wraps"]
-        );
-        assert_eq!(ClipNames::read("binary"), None);
-    }
 }

@@ -7,8 +7,9 @@ use import::project::Project;
 use import::yaml::Node;
 use import::yaml_edit::{asset_ref, flag, float, local_ref, map_of, text, vector};
 
+use super::clip_text;
 use super::condition::{Condition, Test};
-use super::docs::{self, ClipNames, Docs, boolean, integer, items, reference, string};
+use super::docs::{self, Docs, boolean, integer, items, reference, string};
 use super::scene::Scene;
 use crate::assets::{self, template};
 use crate::toggle::{
@@ -23,7 +24,7 @@ const MACHINE: i32 = 1107;
 const ENTRY_TRANSITION: i32 = 1109;
 const BLEND_TREE: i32 = 206;
 const BEHAVIOUR: i32 = 114;
-const TRANSFORM: i64 = 4;
+pub(super) const TRANSFORM: i32 = 4;
 /// The class an animation names when it drives a parameter of its own animator.
 pub(super) const ANIMATOR: i32 = 95;
 
@@ -173,7 +174,13 @@ impl Animators {
             // Each layer gets a file of its own to change.
             let shared = all.loaded.values().any(|l| l.guid == guid);
             let guid = if shared {
-                let copy = all.put(w.project, "Controller", "controller", main, &docs)?;
+                let copy = all.put(
+                    w.project,
+                    "Controller",
+                    "controller",
+                    main,
+                    docs.to_bytes()?,
+                )?;
                 assign(w.scene, layer, main, &copy)?;
                 copy
             } else {
@@ -190,10 +197,10 @@ impl Animators {
         name: &str,
         ext: &str,
         main: i64,
-        docs: &Docs,
+        data: Vec<u8>,
     ) -> Result<String, String> {
         let (path, guid) = assets::free_path(project, &self.folder, name, ext);
-        let asset = assets::native(&path, &guid, main, docs.to_bytes()?);
+        let asset = assets::native(&path, &guid, main, data);
         project.assets.insert(guid.clone(), asset);
         Ok(guid)
     }
@@ -207,7 +214,7 @@ impl Animators {
         body.set("m_Name", text(name));
         let mut docs = Docs::default();
         docs.push(CLIP, CLIP_ID, "AnimationClip", body);
-        self.put(project, name, "anim", CLIP_ID, &docs)
+        self.put(project, name, "anim", CLIP_ID, docs.to_bytes()?)
     }
 
     /// The avatar's controller for a playable layer, made if it uses VRChat's default.
@@ -218,7 +225,7 @@ impl Animators {
             body.set("m_Name", text(layer_name(layer)));
             docs.push(CONTROLLER_CLASS, CONTROLLER, "AnimatorController", body);
             let name = layer_name(layer);
-            let guid = self.put(w.project, name, "controller", CONTROLLER, &docs)?;
+            let guid = self.put(w.project, name, "controller", CONTROLLER, docs.to_bytes()?)?;
             assign(w.scene, layer, CONTROLLER, &guid)?;
             if layer != FX {
                 w.notes.push(format!(
@@ -364,12 +371,17 @@ impl Animators {
         let Some((name, ext)) = motion_name(project, guid) else {
             return Ok(None);
         };
-        let stays = |n: ClipNames| {
-            n.paths.iter().all(|p| *p == (m.path)(p))
-                && n.attributes.iter().all(|a| *a == (m.rename)(a))
-        };
-        if ClipNames::of(project, guid).is_some_and(stays) && ext == "anim" {
-            return Ok(None);
+        if let Some(clip) = clip_text::of(project, guid).filter(|_| ext == "anim") {
+            let rename = |c: &clip_text::Curve<'_>| match c.is_animators() {
+                true => c.attribute.as_deref().map(m.rename),
+                false => Some((m.path)(&c.path)),
+            };
+            let Some(copy) = clip_text::renamed(clip, &rename) else {
+                return Ok(None);
+            };
+            return self
+                .put(project, &name, &ext, CLIP_ID, copy.into_bytes())
+                .map(Some);
         }
         let original = Docs::load(project, guid)?;
         let mut copy = original.clone();
@@ -383,7 +395,8 @@ impl Animators {
             return Ok(None);
         }
         let main = copy.iter().next().map_or(0, |d| d.file_id);
-        self.put(project, &name, &ext, main, &copy).map(Some)
+        self.put(project, &name, &ext, main, copy.to_bytes()?)
+            .map(Some)
     }
 
     pub fn add_layer(
@@ -497,31 +510,27 @@ impl Animators {
         }
     }
 
-    /// Changes every clip and mask the avatar's controllers use.
-    /// Edits the clips `concerned` picks by the names they use, and every mask.
+    /// Edits every clip and mask the avatar's controllers use. Clips that `needs_parsing` turns
+    /// down only have their curves' paths changed, by `rename`.
     pub fn edit_motions(
         &mut self,
         project: &mut Project,
-        concerned: &dyn Fn(&ClipNames) -> bool,
-        edit_clip: &mut dyn FnMut(&mut Node),
-        edit_mask: &mut dyn FnMut(&mut Node),
+        needs_parsing: &dyn Fn(&str) -> bool,
+        rename: &dyn Fn(&clip_text::Curve<'_>) -> Option<String>,
+        edit_clip: &dyn Fn(&mut Node),
+        edit_mask: &dyn Fn(&mut Node),
     ) -> Result<(), String> {
-        let mut used = HashSet::new();
         for d in self.loaded.values_mut().flat_map(|l| l.docs.iter_mut()) {
             if d.class_id == CLIP {
                 edit_clip(&mut d.body);
             }
-            docs::references_mut(&mut d.body, &mut |r| {
-                if let Some((_, Some(guid))) = reference(Some(r)) {
-                    used.insert(guid.to_string());
-                }
-            });
         }
-        for guid in used {
-            let Some((_, ext)) = motion_name(project, &guid) else {
-                continue;
-            };
-            if ext == "anim" && ClipNames::of(project, &guid).is_some_and(|n| !concerned(&n)) {
+        for (guid, ext) in self.motions(project) {
+            let clip = clip_text::of(project, &guid).filter(|_| ext == "anim");
+            if let Some(clip) = clip.filter(|c| !needs_parsing(c)) {
+                if let Some(new) = clip_text::renamed(clip, rename) {
+                    docs::save_bytes(project, &guid, new.into_bytes())?;
+                }
                 continue;
             }
             let mut docs = Docs::load(project, &guid)?;
@@ -539,6 +548,52 @@ impl Animators {
             }
         }
         Ok(())
+    }
+
+    /// The clip and mask assets the avatar's controllers use, with their extensions.
+    fn motions(&mut self, project: &Project) -> Vec<(String, String)> {
+        let mut used = HashSet::new();
+        for d in self.loaded.values_mut().flat_map(|l| l.docs.iter_mut()) {
+            docs::references_mut(&mut d.body, &mut |r| {
+                if let Some((_, Some(guid))) = reference(Some(r)) {
+                    used.insert(guid.to_string());
+                }
+            });
+        }
+        used.into_iter()
+            .filter_map(|g| motion_name(project, &g).map(|(_, ext)| (g, ext)))
+            .collect()
+    }
+
+    /// The paths of objects that the avatar's clips show and hide.
+    pub fn switched_paths(&mut self, project: &Project) -> Result<HashSet<String>, String> {
+        const ACTIVE: &str = "m_IsActive";
+        let mut out = HashSet::new();
+        let look = |docs: &mut Docs, out: &mut HashSet<String>| {
+            for d in docs.iter_mut() {
+                curves_mut(&mut d.body, &mut |c, _| {
+                    if string(c, "attribute") == ACTIVE {
+                        out.insert(string(c, "path").to_string());
+                    }
+                });
+            }
+        };
+        for l in self.loaded.values_mut() {
+            look(&mut l.docs, &mut out);
+        }
+        for (guid, ext) in self.motions(project) {
+            if ext != "anim" {
+                continue;
+            }
+            let Some(clip) = clip_text::of(project, &guid) else {
+                look(&mut Docs::load(project, &guid)?, &mut out);
+                continue;
+            };
+            let switches = |c: &clip_text::Curve<'_>| c.attribute.as_deref() == Some(ACTIVE);
+            let paths = clip_text::curves(clip).filter(switches);
+            out.extend(paths.map(|c| c.path.into_owned()));
+        }
+        Ok(out)
     }
 
     pub fn save(self, project: &mut Project) -> Result<(), String> {
@@ -754,7 +809,7 @@ pub(super) fn curves_mut(clip: &mut Node, f: &mut dyn FnMut(&mut Node, bool)) {
     for list in ["m_FloatCurves", "m_PPtrCurves", "m_EditorCurves"] {
         if let Some(Node::Seq(s)) = clip.get_mut(list) {
             for c in s {
-                let moves = integer(c, "classID") == TRANSFORM;
+                let moves = integer(c, "classID") == i64::from(TRANSFORM);
                 f(c, moves);
             }
         }

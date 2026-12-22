@@ -13,10 +13,9 @@ use super::animators::{
     ANIMATOR, Animators, KindOf, Merge, NewLayer, NewState, Work, curves_mut, motion_name,
 };
 use super::armature::{Align, Joined, Rule, join};
+use super::clip_text;
 use super::condition::Condition;
-use super::docs::{
-    ClipNames, Docs, asset, boolean, integer, items, local, number, reference, string,
-};
+use super::docs::{Docs, asset, boolean, integer, items, local, number, reference, string};
 use super::effects::{
     Binding, Effect, Reaction, Shapes, Value, append_curves, apply, clip, current, load_clip,
     material_value, renderer, resting_clip,
@@ -993,9 +992,8 @@ fn clip_paths(project: &Project, controller: &str) -> Result<HashSet<String>, St
         let Some((_, ext)) = motion_name(project, &guid) else {
             continue;
         };
-        let names = ClipNames::of(project, &guid).filter(|_| ext == "anim");
-        match names {
-            Some(names) => out.extend(names.paths),
+        match clip_text::of(project, &guid).filter(|_| ext == "anim") {
+            Some(clip) => out.extend(clip_text::paths(clip)),
             None => look(&mut Docs::load(project, &guid)?, &mut out),
         }
     }

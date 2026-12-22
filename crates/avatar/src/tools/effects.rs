@@ -6,9 +6,9 @@ use import::project::Project;
 use import::yaml::{Document, Node};
 use import::yaml_edit::{asset_ref, float, local_ref, map_of, text, vector};
 
-use super::animators::{ANIMATOR, Animators, Kind, NewLayer, NewState, Work, curves_mut};
+use super::animators::{ANIMATOR, Animators, Kind, NewLayer, NewState, Work};
 use super::condition::Condition;
-use super::docs::{self, ClipNames, Docs, items, number, string};
+use super::docs::{self, Docs, items, number, string};
 use super::scene::Scene;
 use crate::assets::template;
 use crate::toggle::{CLIP_BODY, Curve};
@@ -489,28 +489,16 @@ pub(super) fn add_reactions(
 /// Objects among `of` that the avatar's clips show and hide.
 pub(super) fn animated_objects(
     animators: &mut Animators,
-    project: &mut Project,
+    project: &Project,
     scene: &Scene,
     of: &HashSet<usize>,
 ) -> Result<HashSet<usize>, String> {
-    let by_path: HashMap<&str, usize> = of
-        .iter()
-        .map(|&n| (scene.objects[n].path.as_str(), n))
-        .collect();
-    let mut found = HashSet::new();
     if of.is_empty() {
-        return Ok(found);
+        return Ok(HashSet::new());
     }
-    let mut look = |clip: &mut Node| {
-        curves_mut(clip, &mut |c, _| {
-            if string(c, "attribute") == "m_IsActive" {
-                found.extend(by_path.get(string(c, "path")));
-            }
-        });
-    };
-    let shows = |n: &ClipNames| n.attributes.contains("m_IsActive");
-    animators.edit_motions(project, &shows, &mut look, &mut |_| {})?;
-    Ok(found)
+    let switched = animators.switched_paths(project)?;
+    let is_switched = |n: &&usize| switched.contains(&scene.objects[**n].path);
+    Ok(of.iter().filter(is_switched).copied().collect())
 }
 
 /// A curve to add beside another: `path`, class and attribute it moves instead.

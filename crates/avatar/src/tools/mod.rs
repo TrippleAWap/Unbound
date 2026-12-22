@@ -7,6 +7,7 @@
 
 mod animators;
 mod armature;
+mod clip_text;
 mod condition;
 mod docs;
 mod effects;
@@ -29,7 +30,7 @@ use import::yaml_edit::{local_ref, map_of, text};
 use crate::{Session, assets};
 use animators::{ANIMATOR, Animators, Kind, Work, rename_mask};
 use armature::{Joined, clean_up};
-use docs::{ClipNames, Docs};
+use docs::Docs;
 use effects::{Binding, Follower, Followers, Shapes};
 use menu::Menus;
 use modular::{Items, Renames};
@@ -385,7 +386,7 @@ fn rename_paths(
     if objects.is_empty() && bones.is_empty() && links.followers.is_empty() {
         return Ok(());
     }
-    let mut edit = |clip: &mut Node| {
+    let edit = |clip: &mut Node| {
         effects::follow(clip, &links.followers);
         animators::curves_mut(clip, &mut |c, is_transform| {
             let map = if is_transform { &bones } else { &objects };
@@ -394,16 +395,22 @@ fn rename_paths(
             }
         });
     };
-    let mut edit_mask = |mask: &mut Node| {
+    let edit_mask = |mask: &mut Node| {
         let new = |p: &str| objects.get(p).cloned().unwrap_or_else(|| p.to_string());
         rename_mask(mask, &new);
     };
-    let followed: HashSet<&str> = links.followers.keys().map(|(p, _)| p.as_str()).collect();
-    let concerned = |n: &ClipNames| {
-        let moved = |p: &str| objects.contains_key(p) || bones.contains_key(p);
-        n.paths
-            .iter()
-            .any(|p| moved(p) || followed.contains(p.as_str()))
+    let rename = |c: &clip_text::Curve<'_>| {
+        let map = if c.moves_transform() {
+            &bones
+        } else {
+            &objects
+        };
+        let new = map.get(&*c.path).filter(|_| !c.is_animators());
+        new.cloned()
     };
-    animators.edit_motions(w.project, &concerned, &mut edit, &mut edit_mask)
+    let followed: HashSet<&str> = links.followers.keys().map(|(p, _)| p.as_str()).collect();
+    let is_followed = |clip: &str| {
+        !followed.is_empty() && clip_text::curves(clip).any(|c| followed.contains(&*c.path))
+    };
+    animators.edit_motions(w.project, &is_followed, &rename, &edit, &edit_mask)
 }

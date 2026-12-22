@@ -57,6 +57,13 @@ fn scalar(out: &mut String, s: &str, flow: bool) {
     }
 }
 
+/// A string as the value of a block mapping's field.
+pub fn scalar_text(s: &str) -> String {
+    let mut out = String::new();
+    scalar(&mut out, s, false);
+    out
+}
+
 fn pad(out: &mut String, indent: usize) {
     out.extend(std::iter::repeat_n(' ', indent));
 }
