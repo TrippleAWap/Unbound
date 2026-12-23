@@ -31,9 +31,11 @@ public class Component : Object
     public T? GetComponent<T>() => gameObject.GetComponent<T>();
     public Component? GetComponent(Type type) => gameObject.GetComponent(type);
     public bool TryGetComponent<T>(out T? component) => gameObject.TryGetComponent(out component);
+    public bool TryGetComponent(Type type, out Component? component) => gameObject.TryGetComponent(type, out component);
     public T[] GetComponents<T>() => gameObject.GetComponents<T>();
     public Component[] GetComponents(Type type) => gameObject.GetComponents(type);
     public void GetComponents<T>(List<T> results) => gameObject.GetComponents(results);
+    public void GetComponents(Type type, List<Component> results) => gameObject.GetComponents(type, results);
     public T[] GetComponentsInChildren<T>() => gameObject.GetComponentsInChildren<T>();
     public T[] GetComponentsInChildren<T>(bool includeInactive) => gameObject.GetComponentsInChildren<T>(includeInactive);
     public Component[] GetComponentsInChildren(Type type, bool includeInactive) =>

@@ -14,10 +14,9 @@ public static class VirtualFiles
 
     private static readonly string WorkingFolder = Environment.CurrentDirectory.Replace('\\', '/').TrimEnd('/') + "/";
 
-    private sealed class Entry(Func<byte[]> read)
+    /// <summary>Asked for each time it is read: an avatar's files can be larger than memory should be.</summary>
+    private sealed record Entry(Func<byte[]> Read)
     {
-        private byte[]? content;
-        public byte[] Content => content ??= read();
         public bool IsWritten { get; init; }
     }
 
@@ -74,12 +73,14 @@ public static class VirtualFiles
 
     public static byte[] Read(string path) =>
         Files.TryGetValue(Normalize(path), out var file)
-            ? file.Content
+            ? file.Read()
             : throw new System.IO.FileNotFoundException($"Could not find file '{path}'.", path);
 
-    public static string ReadText(string path)
+    public static string ReadText(string path) => Text(Read(path));
+
+    public static string Text(byte[] content)
     {
-        using var reader = new System.IO.StreamReader(new System.IO.MemoryStream(Read(path)));
+        using var reader = new System.IO.StreamReader(new System.IO.MemoryStream(content));
         return reader.ReadToEnd();
     }
 

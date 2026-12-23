@@ -36,7 +36,7 @@ pub fn build(
     };
     let mut shaders = dirs.shaders.clone();
     if let Some(host) = &dirs.tools {
-        let run = external::run(host, &project, prefab);
+        let run = external::run(host, &project, prefab, &dirs.meshes);
         let run = run.map_err(|e| format!("running your Unity tools: {e}"))?;
         project = run.project;
         notes.extend(run.notes);

@@ -103,6 +103,11 @@ public class GameObject : Object
         results.Clear();
         results.AddRange(Components.OfType<T>());
     }
+    public void GetComponents(Type type, List<Component> results)
+    {
+        results.Clear();
+        results.AddRange(Components.Where(type.IsInstanceOfType));
+    }
 
     private IEnumerable<GameObject> Hierarchy(bool includeInactive)
     {

@@ -51,6 +51,10 @@ internal sealed class ToolLoader(ToolPackages packages, string cache, Action<str
     /// <summary>Libraries .NET doesn't have itself.</summary>
     private IEnumerable<Library> Libraries => packages.Libraries.Values.Where(l => !RuntimeNames.Contains(l.Name));
 
+    private byte[]? librariesHash;
+    private byte[] LibrariesHash => librariesHash ??= SHA256.HashData(
+        Libraries.SelectMany(l => SHA256.HashData(VirtualFiles.Read(l.Path))).ToArray());
+
     public IReadOnlyList<Assembly> Load()
     {
         AssemblyLoadContext.Default.Resolving += (_, name) => Resolve(name.Name ?? "");
@@ -140,8 +144,7 @@ internal sealed class ToolLoader(ToolPackages packages, string cache, Action<str
         Add(typeof(ToolLoader).Module.ModuleVersionId.ToString());
         foreach (var part in assembly.Defines.Concat(references.Select(r => r.Key)))
             Add(part);
-        foreach (var library in Libraries)
-            hash.AppendData(VirtualFiles.Read(library.Path));
+        hash.AppendData(LibrariesHash);
         foreach (var (path, text) in sources)
         {
             Add(path);

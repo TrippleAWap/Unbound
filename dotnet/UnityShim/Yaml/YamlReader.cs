@@ -9,6 +9,9 @@ public sealed record YamlDocument(int ClassId, long FileId, bool IsStripped, str
 /// <summary>Reads the part of YAML that Unity writes.</summary>
 public sealed class YamlReader
 {
+    /// <summary>Lists of keys, which make up most of a clip and are often only copied.</summary>
+    private const string Keys = "m_Curve";
+
     private readonly string source;
     private int position;
 
@@ -30,12 +33,14 @@ public sealed class YamlReader
     }
 
     /// <summary>Reads a file that is one map, such as a <c>.meta</c>.</summary>
-    public static YamlNode ReadMap(string source)
+    public static YamlNode ReadMap(string source, int start = 0)
     {
-        var reader = new YamlReader(source);
+        var reader = new YamlReader(source) { position = start };
         reader.SkipBlankLines();
         return reader.position < source.Length ? reader.ReadBlock(reader.Indent()) : YamlNode.Map();
     }
+
+    internal static List<YamlNode> ReadItems(string source, int indent) => new YamlReader(source).ReadSequence(indent).Items;
 
     private static int NextDocument(string source, int from)
     {
@@ -61,7 +66,9 @@ public sealed class YamlReader
         if (space >= 0)
             fileId = fileId[..space];
 
-        var body = ReadMap(source[Math.Min(headerEnd + 1, end)..end]);
+        var bodyStart = Math.Min(headerEnd + 1, end);
+        // A clip is the only object of its file, and can be too large to copy lightly.
+        var body = end == source.Length ? ReadMap(source, bodyStart) : ReadMap(source[bodyStart..end]);
         var (typeName, fields) = body.Entries.Count > 0 ? body.Entries[0] : new("", YamlNode.Map());
         if (fields.Kind != YamlKind.Map)
             fields = YamlNode.Map();
@@ -153,10 +160,44 @@ public sealed class YamlReader
             isMidLine = false;
             var key = ReadKey();
             SkipSpaces();
-            map.Add(key, AtLineEnd() ? ReadNested(indent) : ReadValue(indent));
+            if (key is "m_EditorCurves" or "m_EulerEditorCurves" && AtLineEnd())
+            {
+                // The same curves once more, for Unity's animation window.
+                SkipBlock(indent);
+                map.Add(key, YamlNode.Sequence());
+                continue;
+            }
+            map.Add(key, !AtLineEnd() ? ReadValue(indent) : key == Keys ? LeaveUnread(indent) : ReadNested(indent));
             SkipBlankLines();
         }
         return map;
+    }
+
+    private YamlNode LeaveUnread(int indent)
+    {
+        NextLine();
+        var inner = Indent();
+        if (inner < indent || !IsItem(position + inner))
+            return YamlNode.Scalar("");
+        var start = position;
+        SkipItems(inner);
+        var isEnded = source[position - 1] == '\n';
+        var text = new byte[Encoding.UTF8.GetByteCount(source.AsSpan(start, position - start)) + (isEnded ? 0 : 1)];
+        Encoding.UTF8.GetBytes(source.AsSpan(start, position - start), text);
+        text[^1] = (byte)'\n';
+        return YamlNode.Unread(text, inner);
+    }
+
+    private void SkipItems(int indent)
+    {
+        while (position < source.Length && Indent() is var next && (next > indent || (next == indent && IsItem(position + indent))))
+            NextLine();
+    }
+
+    private void SkipBlock(int indent)
+    {
+        NextLine();
+        SkipItems(indent);
     }
 
     private YamlNode ReadNested(int indent)

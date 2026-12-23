@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using UnityEditor;
 using UnityEngine;
+using Object = UnityEngine.Object;
 
 namespace UnboundTools;
 
@@ -30,6 +31,14 @@ internal static class BuildHooks
         foreach (var stage in stages)
             foreach (var hook in Find(types, stage, failures).OrderBy(h => h.Order))
                 Run(hook, stage, failures, note);
+        RemoveEditorOnly(avatar);
+    }
+
+    private static void RemoveEditorOnly(GameObject avatar)
+    {
+        foreach (var component in avatar.GetComponentsInChildren<Component>(true))
+            if (component.GetType().GetInterface("VRC.SDKBase.IEditorOnly") is not null)
+                Object.DestroyImmediate(component);
     }
 
     private static void Run(Hook hook, Stage stage, List<string> failures, Action<string> note)

@@ -88,12 +88,21 @@ public class Material : Object
         MarkDirty();
     }
 
-    private ShaderProperty? Declared(string name) => shader is { } s ? s.Property(name) : null;
+    private ShaderProperty? Declared(string name) => KnownShader is { } s ? s.Property(name) : null;
 
+    private Shader? KnownShader => GetReference<Shader>("m_Shader");
+
+    /// <summary>Never null, as in Unity: one that isn't here is stood in for.</summary>
     public Shader shader
     {
-        get => GetReference<Shader>("m_Shader")!;
-        set => SetReference("m_Shader", value);
+        get => KnownShader ?? Shader.StandInFor(Node.Find("m_Shader"));
+        set
+        {
+            if (value?.StandsFor is { } reference)
+                SetField("m_Shader", reference.Clone());
+            else
+                SetReference("m_Shader", value);
+        }
     }
 
     public Material? parent
@@ -117,7 +126,7 @@ public class Material : Object
 
     public int renderQueue
     {
-        get => Node.Int("m_CustomRenderQueue", -1) is var own and >= 0 ? own : shader?.renderQueue ?? 2000;
+        get => Node.Int("m_CustomRenderQueue", -1) is var own and >= 0 ? own : KnownShader?.renderQueue ?? 2000;
         set => SetField("m_CustomRenderQueue", YamlNode.Scalar(value));
     }
     internal int rawRenderQueue => Node.Int("m_CustomRenderQueue", -1);
@@ -141,7 +150,7 @@ public class Material : Object
     }
 
     public bool HasProperty(string name) =>
-        shader != null ? Declared(name) is not null : new[] { Floats, Ints, Colors, Textures }.Any(l => Saved.ContainsKey((l, name)));
+        KnownShader != null ? Declared(name) is not null : new[] { Floats, Ints, Colors, Textures }.Any(l => Saved.ContainsKey((l, name)));
     public bool HasProperty(int id) => HasProperty(Shader.PropertyName(id));
     public bool HasFloat(string name) => Declared(name)?.Type is ShaderPropertyType.Float or ShaderPropertyType.Range;
     public bool HasInt(string name) => HasFloat(name);
@@ -201,8 +210,19 @@ public class Material : Object
 
     public string[] GetTexturePropertyNames() =>
         Saved.Keys.Where(k => k.List == Textures).Select(k => k.Name)
-            .Union(shader is { } s ? s.Source.Properties.Where(p => p.Type == ShaderPropertyType.Texture).Select(p => p.Name) : [])
+            .Union(KnownShader is { } s ? s.Source.Properties.Where(p => p.Type == ShaderPropertyType.Texture).Select(p => p.Name) : [])
             .ToArray();
+    public void GetTexturePropertyNames(List<string> results)
+    {
+        results.Clear();
+        results.AddRange(GetTexturePropertyNames());
+    }
+    public int[] GetTexturePropertyNameIDs() => Array.ConvertAll(GetTexturePropertyNames(), Shader.PropertyToID);
+    public void GetTexturePropertyNameIDs(List<int> results)
+    {
+        results.Clear();
+        results.AddRange(GetTexturePropertyNameIDs());
+    }
 
     private static IEnumerable<string> Words(YamlNode? list) => list switch
     {
@@ -248,7 +268,7 @@ public class Material : Object
 
     public string GetTag(string tag, bool searchFallbacks, string defaultValue) =>
         Node.Find("stringTagMap")?.Find(tag)?.Text
-        ?? (shader is { } s ? s.Source.Tags.GetValueOrDefault(tag) : null)
+        ?? (KnownShader is { } s ? s.Source.Tags.GetValueOrDefault(tag) : null)
         ?? defaultValue;
 
     public void SetOverrideTag(string tag, string value)

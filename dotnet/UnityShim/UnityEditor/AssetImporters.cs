@@ -6,6 +6,25 @@ namespace UnityEditor
     public class AssetImporter : Object
     {
         public string assetPath { get; internal set; } = "";
+        /// <summary>None: how files were imported can't be changed from here.</summary>
+        public static AssetImporter? GetAtPath(string path) => null;
+        public void SaveAndReimport() { }
+    }
+}
+
+namespace UnityEditor
+{
+    public class TextureImporter : AssetImporter
+    {
+        public bool isReadable { get; set; } = true;
+        public bool sRGBTexture { get; set; } = true;
+        public int maxTextureSize { get; set; }
+        public bool streamingMipmaps { get; set; }
+    }
+
+    public class ModelImporter : AssetImporter
+    {
+        public bool isReadable { get; set; } = true;
     }
 }
 

@@ -12,6 +12,7 @@ namespace UnityShim.Assets;
 internal static class ObjectTypes
 {
     public const int Transform = 4;
+    public const int Mesh = 43;
     public const int Script = 114;
 
     private static readonly (int Id, string Name, Type Type)[] All =
@@ -23,9 +24,11 @@ internal static class ObjectTypes
         (23, "MeshRenderer", typeof(MeshRenderer)),
         (28, "Texture2D", typeof(Texture2D)),
         (33, "MeshFilter", typeof(MeshFilter)),
-        (43, "Mesh", typeof(Mesh)),
+        (Mesh, "Mesh", typeof(UnityEngine.Mesh)),
         (48, "Shader", typeof(Shader)),
         (49, "TextAsset", typeof(TextAsset)),
+        (41, "OcclusionPortal", typeof(OcclusionPortal)),
+        (50, "Rigidbody2D", typeof(Rigidbody2D)),
         (54, "Rigidbody", typeof(Rigidbody)),
         (64, "MeshCollider", typeof(MeshCollider)),
         (65, "BoxCollider", typeof(BoxCollider)),
@@ -37,14 +40,31 @@ internal static class ObjectTypes
         (91, "AnimatorController", typeof(AnimatorController)),
         (95, "Animator", typeof(Animator)),
         (96, "TrailRenderer", typeof(TrailRenderer)),
+        (81, "AudioListener", typeof(AudioListener)),
+        (111, "Animation", typeof(Animation)),
         (108, "Light", typeof(Light)),
         (Script, "MonoBehaviour", typeof(MonoBehaviour)),
         (115, "MonoScript", typeof(MonoScript)),
         (120, "LineRenderer", typeof(LineRenderer)),
+        (123, "LensFlare", typeof(LensFlare)),
+        (124, "FlareLayer", typeof(FlareLayer)),
+        (59, "HingeJoint", typeof(HingeJoint)),
+        (138, "FixedJoint", typeof(FixedJoint)),
+        (144, "CharacterJoint", typeof(CharacterJoint)),
+        (145, "SpringJoint", typeof(SpringJoint)),
+        (146, "WheelCollider", typeof(WheelCollider)),
+        (153, "ConfigurableJoint", typeof(ConfigurableJoint)),
+        (154, "TerrainCollider", typeof(TerrainCollider)),
         (135, "SphereCollider", typeof(SphereCollider)),
         (136, "CapsuleCollider", typeof(CapsuleCollider)),
         (137, "SkinnedMeshRenderer", typeof(SkinnedMeshRenderer)),
+        (102, "TextMesh", typeof(TextMesh)),
+        (182, "WindZone", typeof(WindZone)),
         (183, "Cloth", typeof(Cloth)),
+        (192, "OcclusionArea", typeof(OcclusionArea)),
+        (193, "Tree", typeof(Tree)),
+        (205, "LODGroup", typeof(LODGroup)),
+        (222, "CanvasRenderer", typeof(CanvasRenderer)),
         (187, "Texture2DArray", typeof(Texture2DArray)),
         (198, "ParticleSystem", typeof(ParticleSystem)),
         (199, "ParticleSystemRenderer", typeof(ParticleSystemRenderer)),

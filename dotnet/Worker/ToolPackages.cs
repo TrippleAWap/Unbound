@@ -2,6 +2,7 @@ using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Text.Json;
 using UnityShim.Assets;
+using UnityShim.Yaml;
 
 namespace UnboundTools;
 
@@ -34,6 +35,9 @@ internal sealed class ToolPackages
            select $"UNITY_{version.Item1}_{minor}_OR_NEWER",
     ];
 
+    /// <summary>The program that runs the tools does the work of these itself, before it starts them.</summary>
+    private static readonly string[] AlreadyApplied = ["nadena.dev.modular-avatar", "com.vrcfury.vrcfury"];
+
     private readonly Dictionary<string, string> versions = new(StringComparer.Ordinal);
 
     public Dictionary<string, ToolAssembly> Assemblies { get; } = new(StringComparer.Ordinal);
@@ -54,22 +58,28 @@ internal sealed class ToolPackages
         return packages;
     }
 
-    /// <summary>A folder may be a package, a Unity project, or just files.</summary>
+    /// <summary>A folder may be a package, a folder of them, a Unity project, or just files.</summary>
     private void Mount(string folder, List<string> mounted)
     {
-        var inner = Path.Combine(folder, "Packages");
-        if (Directory.Exists(inner))
+        if (IsPackage(folder))
         {
-            foreach (var package in Directory.EnumerateDirectories(inner).Where(IsPackage))
-                MountPackage(package, mounted);
-            var assets = Path.Combine(folder, "Assets");
-            if (Directory.Exists(assets))
-                MountAt("Assets", assets, mounted);
-        }
-        else if (IsPackage(folder))
             MountPackage(folder, mounted);
-        else
-            MountAt($"Assets/{Path.GetFileName(folder.TrimEnd('/', '\\'))}", folder, mounted);
+            return;
+        }
+        var ofProject = Path.Combine(folder, "Packages");
+        var isProject = Directory.Exists(ofProject);
+        var packages = Directory.EnumerateDirectories(isProject ? ofProject : folder).Where(IsPackage).ToList();
+        foreach (var package in packages)
+            MountPackage(package, mounted);
+        if (!isProject)
+        {
+            if (packages.Count == 0)
+                MountAt($"Assets/{Path.GetFileName(folder.TrimEnd('/', '\\'))}", folder, mounted);
+            return;
+        }
+        var assets = Path.Combine(folder, "Assets");
+        if (Directory.Exists(assets))
+            MountAt("Assets", assets, mounted);
     }
 
     private static bool IsPackage(string folder) => File.Exists(Path.Combine(folder, "package.json"));
@@ -78,6 +88,8 @@ internal sealed class ToolPackages
     {
         using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(folder, "package.json")));
         var name = Text(manifest.RootElement, "name") ?? Path.GetFileName(folder);
+        if (AlreadyApplied.Contains(name))
+            return;
         versions[name] = Text(manifest.RootElement, "version") ?? "0.0.0";
         MountAt($"Packages/{name}", folder, mounted);
     }
@@ -107,7 +119,7 @@ internal sealed class ToolPackages
         foreach (var path in FilesOf(at, ".dll"))
         {
             using var image = new PEReader(new MemoryStream(VirtualFiles.Read(path)));
-            if (!image.HasMetadata)
+            if (!image.HasMetadata || !IsForEditor(path))
                 continue;
             var reader = image.GetMetadataReader();
             if (!reader.IsAssembly)
@@ -115,6 +127,19 @@ internal sealed class ToolPackages
             var name = reader.GetString(reader.GetAssemblyDefinition().Name);
             Libraries.TryAdd(name, new(name, path));
         }
+    }
+
+    /// <summary>Packages bring some libraries twice, for the editor and for the game.</summary>
+    private static bool IsForEditor(string library)
+    {
+        var meta = $"{library}.meta";
+        if (!VirtualFiles.Exists(meta))
+            return true;
+        var platforms = YamlReader.ReadMap(VirtualFiles.ReadText(meta)).FindPath("PluginImporter.platformData");
+        if (platforms is not { Kind: YamlKind.Sequence })
+            return true;
+        var settings = platforms.Items.Select(p => p.FindPath("second.settings")).OfType<YamlNode>();
+        return !settings.Any(s => s.Int("Exclude Editor") != 0);
     }
 
     private void FindAssemblies(string at)

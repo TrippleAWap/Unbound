@@ -47,6 +47,19 @@ internal static class ScriptFields
         return true;
     }
 
+    /// <summary>The object's YAML with its fields as they are now, also those the file didn't have.</summary>
+    public static YamlNode Snapshot(Object target)
+    {
+        var node = target.Node.Clone();
+        foreach (var (name, value) in new Pass(target).WriteAll().Entries)
+            node.Set(name, value);
+        return node;
+    }
+
+    /// <summary>What a saved field called <paramref name="name"/> holds, or what a list does.</summary>
+    public static Type? TypeOfField(Type owner, string name) => Array.Find(FieldsOf(owner), f => f.Name == name)?.Type;
+    public static Type? TypeOfItems(Type list) => ElementOf(list);
+
     private static string Fingerprint(YamlNode node)
     {
         var text = new StringBuilder();
@@ -60,6 +73,8 @@ internal static class ScriptFields
             text.Append('#').Append(target.GetInstanceID());
         else if (node.Kind == YamlKind.Scalar)
             text.Append(node.Text.Length).Append(':').Append(node.Text);
+        else if (node.IsUnread)
+            text.Append(Encoding.UTF8.GetString(node.UnreadText));
         else if (node.Kind == YamlKind.Sequence)
         {
             text.Append('[');

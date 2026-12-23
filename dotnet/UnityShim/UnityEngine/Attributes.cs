@@ -59,10 +59,12 @@ namespace UnityEngine
         public int order { get; set; }
     }
     [AttributeUsage(AttributeTargets.Class, AllowMultiple = true)]
-    public sealed class RequireComponent(params Type[] types) : Attribute
+    public sealed class RequireComponent(Type first, Type? second, Type? third) : Attribute
     {
-        internal Type[] Types { get; } = types;
-        public RequireComponent(Type type) : this([type]) { }
+        public RequireComponent(Type required) : this(required, null, null) { }
+        public RequireComponent(Type first, Type second) : this(first, second, null) { }
+        public Type? m_Type0 = first, m_Type1 = second, m_Type2 = third;
+        internal IEnumerable<Type> Types => new[] { m_Type0, m_Type1, m_Type2 }.OfType<Type>();
     }
     public enum RuntimeInitializeLoadType { AfterSceneLoad, BeforeSceneLoad, AfterAssembliesLoaded, BeforeSplashScreen, SubsystemRegistration }
     public sealed class RuntimeInitializeOnLoadMethodAttribute(RuntimeInitializeLoadType loadType) : Attribute
@@ -104,7 +106,33 @@ namespace UnityEngine.Scripting.APIUpdating
 
 namespace JetBrains.Annotations
 {
-    public sealed class UsedImplicitlyAttribute : Attribute { }
+    [Flags]
+    public enum ImplicitUseKindFlags
+    {
+        Default = 7, Access = 1, Assign = 2, InstantiatedWithFixedConstructorSignature = 4,
+        InstantiatedNoFixedConstructorSignature = 8,
+    }
+    [Flags]
+    public enum ImplicitUseTargetFlags { Default = 1, Itself = 1, Members = 2, WithInheritors = 4, WithMembers = 3 }
+
+    public sealed class UsedImplicitlyAttribute(ImplicitUseKindFlags kinds, ImplicitUseTargetFlags targets) : Attribute
+    {
+        public UsedImplicitlyAttribute() : this(ImplicitUseKindFlags.Default, ImplicitUseTargetFlags.Default) { }
+        public UsedImplicitlyAttribute(ImplicitUseKindFlags kinds) : this(kinds, ImplicitUseTargetFlags.Default) { }
+        public UsedImplicitlyAttribute(ImplicitUseTargetFlags targets) : this(ImplicitUseKindFlags.Default, targets) { }
+        public ImplicitUseKindFlags UseKindFlags { get; } = kinds;
+        public ImplicitUseTargetFlags TargetFlags { get; } = targets;
+    }
+    public sealed class MeansImplicitUseAttribute(ImplicitUseKindFlags kinds, ImplicitUseTargetFlags targets) : Attribute
+    {
+        public MeansImplicitUseAttribute() : this(ImplicitUseKindFlags.Default, ImplicitUseTargetFlags.Default) { }
+        public MeansImplicitUseAttribute(ImplicitUseKindFlags kinds) : this(kinds, ImplicitUseTargetFlags.Default) { }
+        public MeansImplicitUseAttribute(ImplicitUseTargetFlags targets) : this(ImplicitUseKindFlags.Default, targets) { }
+        public ImplicitUseKindFlags UseKindFlags { get; } = kinds;
+        public ImplicitUseTargetFlags TargetFlags { get; } = targets;
+    }
+    [AttributeUsage(AttributeTargets.Class, AllowMultiple = true)]
+    public sealed class BaseTypeRequiredAttribute(Type baseType) : Attribute { public Type BaseType { get; } = baseType; }
     public sealed class PublicAPIAttribute : Attribute { }
     public sealed class NotNullAttribute : Attribute { }
     public sealed class CanBeNullAttribute : Attribute { }

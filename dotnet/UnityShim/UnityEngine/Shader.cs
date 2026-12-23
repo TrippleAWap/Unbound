@@ -24,6 +24,29 @@ public class Shader : Object
         return made;
     }
 
+    private const string BuiltInGuid = "0000000000000000f000000000000000";
+    private const long StandardId = 46;
+    private static readonly Dictionary<(string Guid, long Id), Shader> StandIns = [];
+
+    /// <summary>What a material refers to when this is only there because that isn't.</summary>
+    internal YamlNode? StandsFor { get; private init; }
+
+    internal static Shader StandInFor(YamlNode? reference)
+    {
+        var key = (reference?.String("guid") ?? "", reference?.Long("fileID") ?? 0);
+        if (StandIns.TryGetValue(key, out var known))
+            return known;
+        var name = key switch
+        {
+            (BuiltInGuid, StandardId) => "Standard",
+            (BuiltInGuid, _) => "Hidden/BuiltInShader",
+            _ => "Hidden/InternalErrorShader",
+        };
+        var made = new Shader { StandsFor = reference?.Clone() ?? YamlNode.Reference(null) };
+        made.Read($"Shader \"{name}\" {{ SubShader {{ Pass {{ }} }} }}");
+        return StandIns[key] = made;
+    }
+
     internal ShaderSource Source => parsed;
 
     internal void Read(string text)
@@ -55,7 +78,11 @@ public class Shader : Object
         return list;
     }
 
-    internal void CopyFrom(Shader other) => (parsed, byName) = (other.parsed, other.byName);
+    private protected override void CopyContentFrom(Object other)
+    {
+        var source = (Shader)other;
+        (parsed, byName) = (source.parsed, source.byName);
+    }
 
     internal ShaderProperty? Property(string name) => byName.GetValueOrDefault(name);
 

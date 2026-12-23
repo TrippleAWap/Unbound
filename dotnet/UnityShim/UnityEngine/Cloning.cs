@@ -48,19 +48,15 @@ internal static class Cloning
     private static void Copy(Object from, Dictionary<Object, Object> copies)
     {
         (from as IScript)?.WriteFields();
-        // References have to lead to objects before they are copied out of their file.
         FindTargets(from.Node, from);
-        var made = from is IScript
-            ? Scripts.Construct(from.GetType())
-            : (Object)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(from.GetType());
-        made.Bind(from.ClassId, from.Node.Clone(), null, 0);
-        if (from is Shader source)
-            ((Shader)made).CopyFrom(source);
-        copies[from] = made;
+        copies[from] = from.Duplicate();
     }
 
-    private static void FindTargets(YamlNode node, Object owner)
+    /// <summary>References have to lead to objects before they are copied out of their file.</summary>
+    public static void FindTargets(YamlNode node, Object owner)
     {
+        if (node.IsUnread)
+            return;
         if (node.Kind == YamlKind.Sequence)
             foreach (var item in node.Items)
                 FindTargets(item, owner);
@@ -73,6 +69,8 @@ internal static class Cloning
 
     private static void Redirect(YamlNode node, Object owner, Dictionary<Object, Object> copies)
     {
+        if (node.IsUnread)
+            return;
         if (node.Kind == YamlKind.Sequence)
             foreach (var item in node.Items)
                 Redirect(item, owner, copies);

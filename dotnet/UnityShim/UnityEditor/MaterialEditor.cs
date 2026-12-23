@@ -85,9 +85,18 @@ public class Editor : ScriptableObject
 {
     public Object target { get; internal set; } = null!;
     public Object[] targets => [target];
-    public SerializedObject serializedObject => new(target);
+    private SerializedObject? targetProperties;
+    public SerializedObject serializedObject => targetProperties ??= new(target);
     public virtual void OnInspectorGUI() { }
     public void Repaint() { }
+
+    public static Editor CreateEditor(Object target) => CreateEditor(target, CustomEditors.For(target.GetType()));
+    public static Editor CreateEditor(Object target, Type editorType)
+    {
+        var editor = (Editor)CreateInstance(editorType);
+        editor.target = target;
+        return editor;
+    }
 }
 
 public class MaterialEditor : Editor
@@ -108,6 +117,8 @@ public class MaterialEditor : Editor
 
     public static void ApplyMaterialPropertyDrawers(Object[] targets)
     {
+        if (EditorMaterialUtility.AreDrawersOff)
+            return;
         foreach (var property in GetMaterialProperties(targets))
             foreach (var drawer in property.DrawerAttributes.Select(MaterialPropertyDrawer.Create))
                 drawer?.Apply(property);

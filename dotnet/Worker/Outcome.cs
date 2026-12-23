@@ -55,7 +55,7 @@ internal sealed partial class Outcome(Job job)
         var meta = VirtualFiles.Exists(path + ".meta") ? VirtualFiles.ReadText(path + ".meta") : null;
         foreach (var guid in GuidsIn(meta ?? ""))
             ReachGuid(guid);
-        if (ImportedAssets.IsNative(path))
+        if (ImportedAssets.IsNative(path) && !MeshFile.Is(VirtualFiles.Read(path)))
             foreach (var guid in GuidsIn(VirtualFiles.ReadText(path)))
                 ReachGuid(guid);
 

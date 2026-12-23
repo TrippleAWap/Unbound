@@ -411,6 +411,29 @@ pub fn load_mesh(project: &mut Project, guid: &str) -> Result<Mesh, String> {
     mesh_from_objects(&project.objects(guid)?)
 }
 
+/// The Mesh in an asset file in the form of [`crate::mesh_cache`], converted at most once if there
+/// is a `cache`.
+pub fn encoded_mesh(
+    project: &mut Project,
+    guid: &str,
+    cache: Option<&std::path::Path>,
+) -> Result<Vec<u8>, String> {
+    let made = project.assets.get(guid).and_then(|a| a.data.as_deref());
+    if let Some(data) = made.filter(|d| crate::mesh_cache::is_encoded(d)) {
+        return Ok(data.to_vec());
+    }
+    let path = cache.and_then(|dir| mesh_cache_path(project, guid, dir));
+    let cached = path.as_deref().and_then(|p| std::fs::read(p).ok());
+    if let Some(data) = cached.filter(|d| crate::mesh_cache::is_encoded(d)) {
+        return Ok(data);
+    }
+    let mesh = load_mesh(project, guid)?;
+    if let Some(p) = &path {
+        write_cached_mesh(&mesh, p);
+    }
+    Ok(crate::mesh_cache::encode(&mesh))
+}
+
 /// Meshes parsed at a time: each takes hundreds of MB.
 const MESH_PARSERS: usize = 3;
 

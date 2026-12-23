@@ -42,6 +42,10 @@ pub trait Assets {
     fn meta(&self, guid: &str) -> Cow<'_, [u8]>;
     /// The size a texture has once imported.
     fn texture_size(&self, guid: &str) -> (u32, u32);
+    /// An asset's mesh as `import::mesh_cache` encodes it; empty when it has none.
+    fn mesh(&self, guid: &str) -> Vec<u8>;
+    /// The RGBA pixels of an imported texture, bottom row first; empty when it can't be read.
+    fn texture_pixels(&self, guid: &str) -> Vec<u8>;
 }
 
 /// An asset a tool made or changed.
@@ -219,6 +223,8 @@ fn talk(
                 write_frame(&mut to, &size)?;
             }
             4 => return finish(&mut from, serde_json::from_slice(&body)?),
+            5 => write_frame(&mut to, &assets.mesh(guid()?))?,
+            6 => write_frame(&mut to, &assets.texture_pixels(guid()?))?,
             other => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,

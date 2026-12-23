@@ -88,6 +88,11 @@ pub fn encode(m: &Mesh) -> Vec<u8> {
     w.0
 }
 
+/// Whether `b` starts as what [`encode`] writes does.
+pub fn is_encoded(b: &[u8]) -> bool {
+    b.starts_with(MAGIC)
+}
+
 /// Reads what [`encode`] wrote; `None` for anything else (an older layout, a truncated file).
 pub fn decode(b: &[u8]) -> Option<Mesh> {
     let mut r = R(b.strip_prefix(MAGIC.as_slice())?);

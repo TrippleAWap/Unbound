@@ -52,6 +52,8 @@ public static class Debug
     public static void LogException(Exception exception) => Write(LogType.Exception, exception);
     public static void LogException(Exception exception, Object? context) => Write(LogType.Exception, exception);
 
+    public static ILogger unityLogger { get; } = new Logger(new SinkHandler());
+
     public static void Assert(bool condition) => Assert(condition, "Assertion failed");
     public static void Assert(bool condition, object? message)
     {
@@ -91,4 +93,5 @@ public static class Time
     private static readonly System.Diagnostics.Stopwatch Clock = System.Diagnostics.Stopwatch.StartNew();
     public static float realtimeSinceStartup => (float)Clock.Elapsed.TotalSeconds;
     public static float time => realtimeSinceStartup;
+    public static int frameCount => 1;
 }

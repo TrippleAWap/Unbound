@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.ExceptionServices;
+using UnityEditor;
 using UnityEngine;
 using UnityShim.Yaml;
 using Object = UnityEngine.Object;
@@ -27,8 +28,17 @@ public static class Scripts
     }
 
     /// <summary>The class a reference to a script stands for, if it is one of the tools'.</summary>
-    internal static Type? TypeOf(YamlNode? script) =>
-        Types.GetValueOrDefault((script?.String("guid") ?? "", script?.Long("fileID") ?? 0));
+    internal static Type? TypeOf(YamlNode? script) => TypeOf(script?.String("guid") ?? "", script?.Long("fileID") ?? 0);
+    internal static Type? TypeOf(string guid, long fileId) => Types.GetValueOrDefault((guid, fileId));
+
+    internal static bool HasNoScript(YamlNode body) =>
+        body.Find("m_Script") is not { } script || (script.Target is not Object && script.Long("fileID") == 0);
+
+    /// <summary>The asset that stands for a class of the tools.</summary>
+    internal static MonoScript? AssetOf(Type type) =>
+        Assets.TryGetValue(type, out var asset)
+            ? AssetStore.Load(asset.Guid)?.Find(asset.Id, typeof(MonoScript)) as MonoScript
+            : null;
 
     internal static Type TypeOfObject(YamlNode body)
     {

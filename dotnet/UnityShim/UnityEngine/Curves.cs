@@ -41,6 +41,11 @@ public struct Keyframe
     public float outWeight { get; set; }
     public WeightedMode weightedMode { get; set; }
     internal int TangentMode { get; set; }
+    public int tangentMode
+    {
+        readonly get => TangentMode;
+        set => TangentMode = value;
+    }
 }
 
 public class AnimationCurve
@@ -49,6 +54,8 @@ public class AnimationCurve
 
     public AnimationCurve() { }
     public AnimationCurve(params Keyframe[] keys) => this.keys = keys;
+
+    internal AnimationCurve Copy() => new() { frames = [.. frames], preWrapMode = preWrapMode, postWrapMode = postWrapMode };
 
     public Keyframe[] keys
     {
@@ -77,10 +84,9 @@ public class AnimationCurve
 
     public int AddKey(Keyframe key)
     {
-        var index = frames.FindIndex(k => k.time >= key.time);
-        if (index >= 0 && frames[index].time == key.time)
+        var index = FirstFrom(key.time);
+        if (index < frames.Count && frames[index].time == key.time)
             return -1;
-        index = index < 0 ? frames.Count : index;
         frames.Insert(index, key);
         return index;
     }
@@ -91,6 +97,48 @@ public class AnimationCurve
         return AddKey(key);
     }
     public void RemoveKey(int index) => frames.RemoveAt(index);
+    public void ClearKeys() => frames.Clear();
+
+    internal void Replace(int index, Keyframe key) => frames[index] = key;
+
+    public void SmoothTangents(int index, float weight)
+    {
+        var key = frames[index];
+        key.inTangent = key.outTangent = Mathf.LerpUnclamped(SlopeTo(index, index - 1), SlopeTo(index, index + 1), (1 + weight) / 2);
+        frames[index] = key;
+    }
+
+    private float SlopeTo(int from, int to) =>
+        to < 0 || to >= frames.Count ? 0 : (frames[to].value - frames[from].value) / (frames[to].time - frames[from].time);
+
+    /// <summary>Gives a key the slopes its tangent modes ask for.</summary>
+    internal void ShapeTangents(int index)
+    {
+        var key = frames[index];
+        var (left, right) = UnityEditor.AnimationUtility.ModesOf(key);
+        key.inTangent = Shaped(left, index, index - 1, key.inTangent);
+        key.outTangent = Shaped(right, index, index + 1, key.outTangent);
+        frames[index] = key;
+    }
+
+    private float Shaped(UnityEditor.AnimationUtility.TangentMode mode, int index, int neighbor, float own)
+    {
+        switch (mode)
+        {
+            case UnityEditor.AnimationUtility.TangentMode.Linear:
+                return SlopeTo(index, neighbor);
+            case UnityEditor.AnimationUtility.TangentMode.Constant:
+                return float.PositiveInfinity;
+            case UnityEditor.AnimationUtility.TangentMode.Auto or UnityEditor.AnimationUtility.TangentMode.ClampedAuto:
+                var (before, after) = (SlopeTo(index, index - 1), SlopeTo(index, index + 1));
+                var turnsBack = before * after <= 0;
+                return index == 0 || index == frames.Count - 1 || (turnsBack && mode == UnityEditor.AnimationUtility.TangentMode.ClampedAuto)
+                    ? 0
+                    : (before + after) / 2;
+            default:
+                return own;
+        }
+    }
 
     public float Evaluate(float time)
     {
@@ -98,9 +146,9 @@ public class AnimationCurve
             return 0;
         if (time <= frames[0].time)
             return frames[0].value;
-        var next = frames.FindIndex(k => k.time > time);
-        if (next < 0)
+        if (time >= frames[^1].time)
             return frames[^1].value;
+        var next = FirstFrom(MathF.BitIncrement(time));
         var (a, b) = (frames[next - 1], frames[next]);
         if (float.IsInfinity(a.outTangent) || float.IsInfinity(b.inTangent))
             return a.value;
@@ -143,46 +191,26 @@ public class AnimationCurve
         return u * u * u * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * p3;
     }
 
-    internal static AnimationCurve FromYaml(YamlNode node)
-    {
-        var curve = new AnimationCurve
-        {
-            preWrapMode = FromInfinity(node.Int("m_PreInfinity", 2)),
-            postWrapMode = FromInfinity(node.Int("m_PostInfinity", 2)),
-        };
-        if (node.Find("m_Curve") is not { Kind: YamlKind.Sequence } saved)
-            return curve;
-        curve.frames = saved.Items.ConvertAll(k => new Keyframe
-        {
-            time = k.Float("time"),
-            value = k.Float("value"),
-            inTangent = k.Float("inSlope"),
-            outTangent = k.Float("outSlope"),
-            TangentMode = k.Int("tangentMode"),
-            weightedMode = (WeightedMode)k.Int("weightedMode"),
-            inWeight = k.Float("inWeight", 1 / 3f),
-            outWeight = k.Float("outWeight", 1 / 3f),
-        });
-        return curve;
-    }
+    internal static AnimationCurve FromYaml(YamlNode node) =>
+        FromYaml(node, node.Find("m_Curve") is { Kind: YamlKind.Sequence } keys ? CurveText.Read(keys) : []);
 
-    internal YamlNode ToYaml()
+    /// <summary>One curve for each of the <paramref name="parts"/> of a curve of vectors.</summary>
+    internal static AnimationCurve[] FromYaml(YamlNode node, string parts) =>
+        node.Find("m_Curve") is { Kind: YamlKind.Sequence } keys
+            ? Array.ConvertAll(CurveText.Read(keys, parts), frames => FromYaml(node, frames))
+            : parts.Select(_ => FromYaml(node, [])).ToArray();
+
+    private static AnimationCurve FromYaml(YamlNode node, List<Keyframe> frames) => new()
     {
-        var keys = YamlNode.Sequence();
-        foreach (var k in frames)
-        {
-            var key = YamlNode.Map();
-            key.Add("serializedVersion", YamlNode.Scalar(3));
-            key.Add("time", YamlNode.Scalar(k.time));
-            key.Add("value", YamlNode.Scalar(k.value));
-            key.Add("inSlope", YamlNode.Scalar(k.inTangent));
-            key.Add("outSlope", YamlNode.Scalar(k.outTangent));
-            key.Add("tangentMode", YamlNode.Scalar(k.TangentMode));
-            key.Add("weightedMode", YamlNode.Scalar((int)k.weightedMode));
-            key.Add("inWeight", YamlNode.Scalar(k.inWeight));
-            key.Add("outWeight", YamlNode.Scalar(k.outWeight));
-            keys.Items.Add(key);
-        }
+        frames = frames,
+        preWrapMode = FromInfinity(node.Int("m_PreInfinity", 2)),
+        postWrapMode = FromInfinity(node.Int("m_PostInfinity", 2)),
+    };
+
+    internal YamlNode ToYaml() => ToYaml(CurveText.Write(frames));
+
+    private YamlNode ToYaml(YamlNode keys)
+    {
         var curve = YamlNode.Map();
         curve.Add("serializedVersion", YamlNode.Scalar(2));
         curve.Add("m_Curve", keys);
@@ -190,6 +218,44 @@ public class AnimationCurve
         curve.Add("m_PostInfinity", YamlNode.Scalar(ToInfinity(postWrapMode)));
         curve.Add("m_RotationOrder", YamlNode.Scalar(4));
         return curve;
+    }
+
+    /// <summary>One curve of vectors, with a key wherever any of its parts has one.</summary>
+    internal static YamlNode ToYaml(string parts, AnimationCurve[] each)
+    {
+        var times = each.SelectMany(c => c.frames).Select(k => k.time).Distinct().Order();
+        return each[0].ToYaml(CurveText.Write(parts, times.Select(time => Array.ConvertAll(each, c => c.KeyAt(time)))));
+    }
+
+    /// <summary>The first key at or after a time, or how many there are.</summary>
+    private int FirstFrom(float time)
+    {
+        var (low, high) = (0, frames.Count);
+        while (low < high)
+        {
+            var middle = (low + high) / 2;
+            if (frames[middle].time < time)
+                low = middle + 1;
+            else
+                high = middle;
+        }
+        return low;
+    }
+
+    /// <summary>The key at a time, or one that would leave the curve as it is.</summary>
+    private Keyframe KeyAt(float time)
+    {
+        var next = FirstFrom(time);
+        if (next < frames.Count && frames[next].time == time)
+            return frames[next];
+        if (next == 0 || next == frames.Count)
+            return new(time, Evaluate(time));
+        var (a, b) = (frames[next - 1], frames[next]);
+        if (float.IsInfinity(a.outTangent) || float.IsInfinity(b.inTangent))
+            return new(time, a.value, float.PositiveInfinity, float.PositiveInfinity);
+        var step = (b.time - a.time) * 1e-3f;
+        var slope = (Evaluate(time + step) - Evaluate(time - step)) / (2 * step);
+        return new(time, Evaluate(time), slope, slope);
     }
 
     private static WrapMode FromInfinity(int saved) => saved switch

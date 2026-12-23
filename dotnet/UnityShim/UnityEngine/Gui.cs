@@ -21,6 +21,11 @@ namespace UnityEngine
         public static Event? current => null;
     }
 
+    public static class GUI
+    {
+        public static string GetNameOfFocusedControl() => "";
+    }
+
     public static class GUIUtility
     {
         public static string systemCopyBuffer { get; set; } = "";

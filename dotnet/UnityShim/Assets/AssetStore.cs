@@ -1,5 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
+using UnityEditor;
+using UnityEditor.Animations;
+using UnityEngine;
 using UnityShim.Yaml;
 using Object = UnityEngine.Object;
 
@@ -8,7 +11,9 @@ namespace UnityShim.Assets;
 /// <summary>Finds assets by GUID and by path, and saves the ones that changed.</summary>
 public static class AssetStore
 {
-    private const string GeneratedPath = "Assets/UnboundTools/Generated.asset";
+    private const string GeneratedFolder = "Assets/UnboundTools";
+    private const string GeneratedPath = $"{GeneratedFolder}/Generated.asset";
+    private static int numbered;
 
     private static readonly Dictionary<string, string> Paths = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, string> Guids = new(StringComparer.OrdinalIgnoreCase);
@@ -17,6 +22,12 @@ public static class AssetStore
 
     /// <summary>Sizes textures have once imported, by GUID.</summary>
     public static Func<string, (int Width, int Height)> TextureSize { get; set; } = _ => (0, 0);
+
+    /// <summary>RGBA pixels of textures from the bottom row up, by GUID; empty where they can't be read.</summary>
+    public static Func<string, byte[]> TexturePixels { get; set; } = _ => [];
+
+    /// <summary>Meshes of the avatar in the form <see cref="MeshFile"/> reads, by GUID.</summary>
+    public static Func<string, byte[]> EncodedMesh { get; set; } = _ => [];
 
     public static void Register(string guid, string path)
     {
@@ -95,6 +106,21 @@ public static class AssetStore
             file.RemoveAll();
     }
 
+    public static bool Move(string from, string to)
+    {
+        var (source, target) = (VirtualFiles.Normalize(from), VirtualFiles.Normalize(to));
+        if (GuidOf(source) is not { Length: > 0 } guid || !VirtualFiles.Exists(source))
+            return false;
+        VirtualFiles.Write(target, VirtualFiles.Read(source));
+        VirtualFiles.Delete(source);
+        VirtualFiles.Delete(source + ".meta");
+        Guids.Remove(source);
+        Register(guid, target);
+        if (Files.TryGetValue(guid, out var file))
+            file.Path = target;
+        return true;
+    }
+
     /// <summary>Forgets what a file held, after a tool wrote it itself.</summary>
     public static void Reimport(string path)
     {
@@ -105,22 +131,68 @@ public static class AssetStore
     /// <summary>Writes changed assets, and the objects they use that no file has.</summary>
     public static void Save()
     {
-        AssetFile? generated = null;
-        void Adopt(Object target)
-        {
-            generated ??= LoadPath(GeneratedPath) ?? Create(GeneratedPath);
-            generated.Add(target);
-        }
-        foreach (var file in Files.Values.ToList())
-            if (file is { IsNative: true } && file != generated && file.Update())
-                Write(file, Adopt);
-        if (generated is not null)
-            Write(generated, Adopt);
+        var native = Files.Values.Where(f => f.IsNative).ToList();
+        var changed = native.Where(f => !f.IsMade && f.Update()).ToList();
+        var used = new UsedObjects(changed.SelectMany(f => f.LoadedObjects));
+        foreach (var file in native.Where(f => f.IsMade))
+            file.KeepOnly(used);
+        var controllers = new ControllerFiles();
+        foreach (var controller in changed.SelectMany(f => f.LoadedObjects).Concat(used.All).OfType<AnimatorController>().ToList())
+            controllers.Gather(controller, FileOf(controller));
+        foreach (var target in used.All)
+            GiveFile(target);
+        foreach (var mesh in Files.Values.SelectMany(f => f.ChangedMeshes).ToList())
+            SaveMesh(mesh);
+        foreach (var file in changed.Concat(Files.Values.Where(f => f.IsMade)).ToList())
+            if (file.IsEmpty)
+                Delete(file.Path);
+            else if (file.OnlyMesh is null)
+                Write(file);
     }
 
-    private static void Write(AssetFile file, Action<Object> adopt)
+    private static AssetFile FileOf(AnimatorController controller)
     {
-        VirtualFiles.WriteText(file.Path, file.ToYaml(adopt));
+        if (controller.File is { } own && (!own.IsMade || own.MainObject == controller))
+            return own;
+        var file = CreateNumbered("Controllers", ".controller");
+        file.Add(controller);
+        return file;
+    }
+
+    private static void GiveFile(Object target)
+    {
+        // The importer knows these by their file alone.
+        var ownExtension = target switch
+        {
+            Material => ".mat",
+            AnimationClip => ".anim",
+            _ => null,
+        };
+        if (ownExtension is not null && target.File is not { IsSingle: true })
+            CreateNumbered($"{target.GetType().Name}s", ownExtension).Add(target);
+        else if (target.File is null)
+            (LoadPath(GeneratedPath) ?? Create(GeneratedPath)).Add(target);
+    }
+
+    private static AssetFile CreateNumbered(string folder, string extension) =>
+        Create($"{GeneratedFolder}/{folder}/{++numbered}{extension}");
+
+    /// <summary>Meshes are not written as text, so one that is among other objects moves to a file of
+    /// its own.</summary>
+    private static void SaveMesh(Mesh mesh)
+    {
+        if (mesh.File is not { } file || file.OnlyMesh != mesh || mesh.FileId != MeshFile.MainId)
+        {
+            file = CreateNumbered("Meshes", ".asset");
+            file.Add(mesh);
+        }
+        VirtualFiles.Write(file.Path, mesh.Encode());
+        file.IsDirty = false;
+    }
+
+    private static void Write(AssetFile file)
+    {
+        VirtualFiles.Write(file.Path, file.ToYaml());
         file.IsDirty = false;
     }
 

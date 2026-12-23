@@ -9,6 +9,8 @@ public struct Mathf
     public const float Rad2Deg = 180 / PI;
     public static readonly float Epsilon = float.Epsilon;
 
+    public static float HalfToFloat(ushort half) => (float)BitConverter.UInt16BitsToHalf(half);
+    public static ushort FloatToHalf(float f) => BitConverter.HalfToUInt16Bits((Half)f);
     public static float Abs(float f) => MathF.Abs(f);
     public static int Abs(int i) => Math.Abs(i);
     public static float Sqrt(float f) => MathF.Sqrt(f);

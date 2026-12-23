@@ -9,7 +9,8 @@ namespace UnityEditor;
 public enum SerializedPropertyType
 {
     Generic = -1, Integer, Boolean, Float, String, Color, ObjectReference, LayerMask, Enum, Vector2, Vector3, Vector4,
-    Rect, ArraySize, Character, AnimationCurve, Bounds, Gradient, Quaternion,
+    Rect, ArraySize, Character, AnimationCurve, Bounds, Gradient, Quaternion, ExposedReference, FixedBufferSize,
+    Vector2Int, Vector3Int, RectInt, BoundsInt, ManagedReference, Hash128,
 }
 
 /// <summary>A copy of an object's YAML that tools edit and then apply.</summary>
@@ -27,12 +28,12 @@ public sealed class SerializedObject : IDisposable
 
     public Object targetObject { get; }
     public Object[] targetObjects => [targetObject];
+    public bool isEditingMultipleObjects => false;
     public bool hasModifiedProperties { get; internal set; }
 
     public void Update()
     {
-        (targetObject as IScript)?.WriteFields();
-        root = targetObject.Node.Clone();
+        root = targetObject is IScript ? ScriptFields.Snapshot(targetObject) : targetObject.Node.Clone();
         hasModifiedProperties = false;
     }
     public bool UpdateIfRequiredOrScript()
@@ -42,7 +43,8 @@ public sealed class SerializedObject : IDisposable
     }
 
     public SerializedProperty? FindProperty(string path) => GetIterator().FindPropertyRelative(path);
-    public SerializedProperty GetIterator() => new(this, "", "", root, isRoot: true);
+    public SerializedProperty GetIterator() =>
+        new(this, "", "", root, targetObject is IScript ? targetObject.GetType() : null, isRoot: true);
 
     public bool ApplyModifiedProperties() => ApplyModifiedPropertiesWithoutUndo();
 
@@ -65,14 +67,20 @@ public sealed class SerializedObject : IDisposable
 /// <summary>A place in a <see cref="SerializedObject"/>. Moving on makes it another place.</summary>
 public sealed class SerializedProperty : IDisposable, IEnumerable
 {
+    private const string SizeName = "size", SizePath = ".Array.size";
+
     private readonly SerializedObject owner;
     private YamlNode node;
+    /// <summary>The C# type of a script's field. YAML alone doesn't tell 1 from 1.0 or true.</summary>
+    private Type? declared;
     private bool isRoot;
+    /// <summary>Set when this is the length of a list: the list's own place.</summary>
+    private SerializedProperty? sized;
     /// <summary>What <see cref="Next"/> has yet to visit, nearest last.</summary>
     private readonly Stack<SerializedProperty> ahead = new();
 
-    internal SerializedProperty(SerializedObject owner, string path, string name, YamlNode node, bool isRoot = false) =>
-        (this.owner, propertyPath, this.name, this.node, this.isRoot) = (owner, path, name, node, isRoot);
+    internal SerializedProperty(SerializedObject owner, string path, string name, YamlNode node, Type? declared, bool isRoot = false) =>
+        (this.owner, propertyPath, this.name, this.node, this.declared, this.isRoot) = (owner, path, name, node, declared, isRoot);
 
     public string propertyPath { get; private set; }
     public string name { get; private set; }
@@ -84,7 +92,31 @@ public sealed class SerializedProperty : IDisposable, IEnumerable
         : node.Kind == YamlKind.Map && node.Entries.Count > 0 && node.Entries[0].Value is { Kind: YamlKind.Scalar, Text.Length: > 0 } first ? first.Text
         : ObjectNames.NicifyVariableName(name);
 
-    public SerializedPropertyType propertyType => node.Kind switch
+    public SerializedPropertyType propertyType => sized is not null ? SerializedPropertyType.ArraySize : declared switch
+    {
+        null => TypeByLooks,
+        _ when declared.IsEnum => SerializedPropertyType.Enum,
+        _ when declared == typeof(bool) => SerializedPropertyType.Boolean,
+        _ when declared == typeof(float) || declared == typeof(double) => SerializedPropertyType.Float,
+        _ when declared == typeof(char) => SerializedPropertyType.Character,
+        _ when declared.IsPrimitive => SerializedPropertyType.Integer,
+        _ when declared == typeof(string) => SerializedPropertyType.String,
+        _ when typeof(Object).IsAssignableFrom(declared) => SerializedPropertyType.ObjectReference,
+        _ when declared == typeof(LayerMask) => SerializedPropertyType.LayerMask,
+        _ when declared == typeof(AnimationCurve) => SerializedPropertyType.AnimationCurve,
+        _ when declared == typeof(Gradient) => SerializedPropertyType.Gradient,
+        _ when declared == typeof(Color) || declared == typeof(Color32) => SerializedPropertyType.Color,
+        _ when declared == typeof(Quaternion) => SerializedPropertyType.Quaternion,
+        _ when declared == typeof(Bounds) => SerializedPropertyType.Bounds,
+        _ when declared == typeof(Rect) => SerializedPropertyType.Rect,
+        _ when declared == typeof(RectInt) => SerializedPropertyType.RectInt,
+        _ when declared == typeof(BoundsInt) => SerializedPropertyType.BoundsInt,
+        _ when declared == typeof(Vector2Int) => SerializedPropertyType.Vector2Int,
+        _ when declared == typeof(Vector3Int) => SerializedPropertyType.Vector3Int,
+        _ => TypeByLooks,
+    };
+
+    private SerializedPropertyType TypeByLooks => node.Kind switch
     {
         YamlKind.Scalar when long.TryParse(node.Text, out _) => SerializedPropertyType.Integer,
         YamlKind.Scalar when float.TryParse(node.Text, System.Globalization.CultureInfo.InvariantCulture, out _) => SerializedPropertyType.Float,
@@ -104,13 +136,48 @@ public sealed class SerializedProperty : IDisposable, IEnumerable
     public bool isArray => node.Kind == YamlKind.Sequence || IsDictionary;
     private bool IsDictionary => name is "stringTagMap" && node.Kind == YamlKind.Map;
 
+    public bool hasMultipleDifferentValues => false;
+    public bool hasChildren => Children().Any();
+    public bool editable => true;
+    public int depth => propertyPath.Count(c => c == '.');
+    public int fixedBufferSize => 0;
+
+    /// <summary>The same for places that hold the same.</summary>
+    public uint contentHash
+    {
+        get
+        {
+            var hash = new HashCode();
+            Add(node);
+            return unchecked((uint)hash.ToHashCode());
+            void Add(YamlNode part)
+            {
+                hash.Add(part.Kind);
+                if (part.Target is { } target)
+                    hash.Add(target);
+                else if (part.Kind == YamlKind.Scalar)
+                    hash.Add(part.Text);
+                else if (part.IsUnread)
+                    hash.AddBytes(part.UnreadText);
+                else if (part.Kind == YamlKind.Sequence)
+                    part.Items.ForEach(Add);
+                else
+                    foreach (var (key, value) in part.Entries)
+                    {
+                        hash.Add(key);
+                        Add(value);
+                    }
+            }
+        }
+    }
+
     public int arraySize
     {
         get => IsDictionary ? node.Entries.Count : node.Kind == YamlKind.Sequence ? node.Items.Count : 0;
         set
         {
-            while (node.Items.Count > value)
-                node.Items.RemoveAt(node.Items.Count - 1);
+            if (node.Items.Count > value)
+                node.Items.RemoveRange(value, node.Items.Count - value);
             while (node.Items.Count < value)
                 node.Items.Add(node.Items.Count > 0 ? node.Items[^1].Clone() : YamlNode.Scalar(""));
             Changed();
@@ -121,11 +188,25 @@ public sealed class SerializedProperty : IDisposable, IEnumerable
     {
         var path = $"{propertyPath}.Array.data[{index}]";
         if (!IsDictionary)
-            return new(owner, path, "data", node.Items[index]);
+            return new(owner, path, "data", node.Items[index], declared is null ? null : ScriptFields.TypeOfItems(declared));
         var pair = YamlNode.Map();
         pair.Entries.Add(node.Entries[index]);
-        return new(owner, path, "data", pair);
+        return new(owner, path, "data", pair, null);
     }
+
+    public bool MoveArrayElement(int from, int to)
+    {
+        if (from >= arraySize || to >= arraySize)
+            return false;
+        var moved = node.Items[from];
+        node.Items.RemoveAt(from);
+        node.Items.Insert(to, moved);
+        Changed();
+        return true;
+    }
+
+    private SerializedProperty Size() =>
+        new(owner, propertyPath + SizePath, SizeName, YamlNode.Scalar(arraySize), typeof(int)) { sized = Copy() };
 
     public void InsertArrayElementAtIndex(int index)
     {
@@ -150,6 +231,8 @@ public sealed class SerializedProperty : IDisposable, IEnumerable
 
     public SerializedProperty? FindPropertyRelative(string path)
     {
+        if (path.EndsWith(SizePath, StringComparison.Ordinal))
+            return FindPropertyRelative(path[..^SizePath.Length])?.Size();
         var at = this;
         foreach (var part in path.Replace(".Array.data[", ".[", StringComparison.Ordinal).Split('.'))
         {
@@ -166,7 +249,8 @@ public sealed class SerializedProperty : IDisposable, IEnumerable
     }
 
     private SerializedProperty Child(string name, YamlNode node) =>
-        new(owner, propertyPath.Length == 0 ? name : $"{propertyPath}.{name}", name, node);
+        new(owner, propertyPath.Length == 0 ? name : $"{propertyPath}.{name}", name, node,
+            declared is null ? null : ScriptFields.TypeOfField(declared, name));
 
     private IEnumerable<SerializedProperty> Children()
     {
@@ -177,20 +261,43 @@ public sealed class SerializedProperty : IDisposable, IEnumerable
 
     public bool Next(bool enterChildren)
     {
-        if (enterChildren || isRoot)
-            foreach (var child in Children().Reverse())
-                ahead.Push(child);
+        if (sized is not null)
+            // Only now is it known how many there are: the length may just have been changed.
+            Visit(sized.Children());
+        else if (node.IsUnread)
+            // Walks look for references, and keys have none; indexing still gets to them.
+            Visit([]);
+        else if ((enterChildren || isRoot) && isArray)
+            Visit([Size()]);
+        else if (enterChildren || isRoot)
+            Visit(Children());
         isRoot = false;
         if (!ahead.TryPop(out var next))
             return false;
-        (propertyPath, name, node) = (next.propertyPath, next.name, next.node);
+        (propertyPath, name, node, declared, sized) = (next.propertyPath, next.name, next.node, next.declared, next.sized);
         return true;
+        void Visit(IEnumerable<SerializedProperty> children)
+        {
+            foreach (var child in children.Reverse())
+                ahead.Push(child);
+        }
     }
+
+    /// <summary>Where <see cref="Next"/> gets to after all that is in this.</summary>
+    public SerializedProperty GetEndProperty()
+    {
+        var end = Copy();
+        end.sized = null;
+        return end.Next(false) ? end : new(owner, "", "", YamlNode.Map(), null);
+    }
+
+    public static bool EqualContents(SerializedProperty a, SerializedProperty b) =>
+        a.node == b.node || (a.sized is { } list && b.sized is { } other && list.node == other.node);
     public bool NextVisible(bool enterChildren) => Next(enterChildren);
 
     public SerializedProperty Copy()
     {
-        var copy = new SerializedProperty(owner, propertyPath, name, node, isRoot);
+        var copy = new SerializedProperty(owner, propertyPath, name, node, declared, isRoot) { sized = sized };
         foreach (var next in ahead.Reverse())
             copy.ahead.Push(next);
         return copy;
@@ -226,7 +333,12 @@ public sealed class SerializedProperty : IDisposable, IEnumerable
     public int intValue
     {
         get => (int)node.AsLong();
-        set => SetText(YamlNode.Scalar(value));
+        set
+        {
+            if (sized is not null)
+                sized.arraySize = value;
+            SetText(YamlNode.Scalar(value));
+        }
     }
     public long longValue
     {
@@ -269,6 +381,53 @@ public sealed class SerializedProperty : IDisposable, IEnumerable
         set => SetParts(YamlValues.Of(value));
     }
 
+    public Vector2Int vector2IntValue
+    {
+        get => YamlValues.Vector2Int(node);
+        set => SetParts(YamlValues.Of(value));
+    }
+    public Vector3Int vector3IntValue
+    {
+        get => YamlValues.Vector3Int(node);
+        set => SetParts(YamlValues.Of(value));
+    }
+    public Rect rectValue
+    {
+        get => YamlValues.Rect(node);
+        set => SetParts(YamlValues.Of(value));
+    }
+    public RectInt rectIntValue
+    {
+        get => YamlValues.RectInt(node);
+        set => SetParts(YamlValues.Of(value));
+    }
+    public Bounds boundsValue
+    {
+        get => YamlValues.Bounds(node);
+        set => SetParts(YamlValues.Of(value));
+    }
+    public BoundsInt boundsIntValue
+    {
+        get => new(YamlValues.Vector3Int(node.Find("m_Position")), YamlValues.Vector3Int(node.Find("m_Size")));
+        set
+        {
+            node.Set("m_Position", YamlValues.Of(value.position));
+            node.Set("m_Size", YamlValues.Of(value.size));
+            Changed();
+        }
+    }
+
+    public AnimationCurve animationCurveValue
+    {
+        get => AnimationCurve.FromYaml(node);
+        set
+        {
+            node.Entries.Clear();
+            node.Entries.AddRange(value.ToYaml().Entries);
+            Changed();
+        }
+    }
+
     public Object? objectReferenceValue
     {
         get => owner.targetObject.Resolve(node, typeof(Object));
@@ -278,6 +437,11 @@ public sealed class SerializedProperty : IDisposable, IEnumerable
             node.Target = value == null ? YamlNode.NoTarget : value;
             Changed();
         }
+    }
+    public Object? exposedReferenceValue
+    {
+        get => objectReferenceValue;
+        set => objectReferenceValue = value;
     }
     public int objectReferenceInstanceIDValue =>
         objectReferenceValue is { } found ? found.GetInstanceID() : (int)node.Long("fileID");

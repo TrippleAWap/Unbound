@@ -76,9 +76,7 @@ public static class AssetDatabase
     private static bool IsOfType(string path, string type)
     {
         var name = type[(type.LastIndexOf('.') + 1)..];
-        if (!ImportedAssets.IsNative(path))
-            return Named(ImportedAssets.TypeOf(path), name);
-        return AssetStore.LoadPath(path)?.MainObject is { } main && Named(main.GetType(), name);
+        return Named(ImportedAssets.IsNative(path) ? MainType.Of(path) : ImportedAssets.TypeOf(path), name);
     }
 
     private static bool Named(Type? type, string name)
@@ -108,6 +106,11 @@ public static class AssetDatabase
         VirtualFiles.Write(to, VirtualFiles.Read(from));
         return true;
     }
+
+    /// <summary>Says what went wrong, or nothing.</summary>
+    public static string MoveAsset(string from, string to) =>
+        AssetStore.Move(from, to) ? "" : $"no asset at {from}";
+    public static string GetAssetOrScenePath(Object? target) => GetAssetPath(target);
 
     public static bool DeleteAsset(string path)
     {
@@ -142,7 +145,9 @@ public class DefaultAsset : Object { }
 
 public class MonoScript : TextAsset
 {
-    public Type? GetClass() => null;
+    public Type? GetClass() => File is { } file ? Scripts.TypeOf(file.Guid, FileId) : null;
+    public static MonoScript? FromMonoBehaviour(MonoBehaviour behaviour) => Scripts.AssetOf(behaviour.GetType());
+    public static MonoScript? FromScriptableObject(ScriptableObject target) => Scripts.AssetOf(target.GetType());
 }
 
 public struct GUID(string? hex) : IEquatable<GUID>

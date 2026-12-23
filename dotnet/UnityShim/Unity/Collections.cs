@@ -1,0 +1,156 @@
+using System.Collections;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+namespace Unity.Collections
+{
+    public enum Allocator { Invalid, None, Temp, TempJob, Persistent, AudioKernel }
+    public enum NativeArrayOptions { UninitializedMemory, ClearMemory }
+    public enum NativeLeakDetectionMode { Disabled = 1, Enabled, EnabledWithStackTrace }
+
+    public static class NativeLeakDetection
+    {
+        public static NativeLeakDetectionMode Mode { get; set; } = NativeLeakDetectionMode.Disabled;
+    }
+
+    public sealed class ReadOnlyAttribute : Attribute { }
+    public sealed class WriteOnlyAttribute : Attribute { }
+    public sealed class DeallocateOnJobCompletionAttribute : Attribute { }
+
+    /// <summary>Memory the garbage collector owns but does not move, so pointers to it stay good for
+    /// as long as an array is in use. Disposing only lets go of it.</summary>
+    public struct NativeArray<T> : IDisposable, IEnumerable<T>, IEquatable<NativeArray<T>> where T : struct
+    {
+        private T[]? items;
+        private readonly int start;
+
+        private NativeArray(T[]? items, int start, int length) => (this.items, this.start, Length) = (items, start, length);
+        public NativeArray(int length, Allocator allocator, NativeArrayOptions options = NativeArrayOptions.ClearMemory)
+            : this(GC.AllocateArray<T>(length, pinned: true), 0, length) { }
+        public NativeArray(T[] source, Allocator allocator) : this(source.Length, allocator) => CopyFrom(source);
+        public NativeArray(NativeArray<T> source, Allocator allocator) : this(source.Length, allocator) => CopyFrom(source);
+
+        public int Length { get; private set; }
+        public readonly bool IsCreated => items is not null;
+
+        public readonly T this[int index]
+        {
+            get => AsReadOnlySpan()[index];
+            set => AsSpan()[index] = value;
+        }
+
+        public readonly Span<T> AsSpan() => items.AsSpan(start, Length);
+        public readonly ReadOnlySpan<T> AsReadOnlySpan() => AsSpan();
+        public readonly ReadOnly AsReadOnly() => new(this);
+
+        public readonly NativeArray<T> GetSubArray(int start, int length)
+        {
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(start + length, Length);
+            return new(items, this.start + start, length);
+        }
+
+        public readonly NativeSlice<T> Slice() => new(this);
+        public readonly NativeSlice<T> Slice(int start) => new(this, start);
+        public readonly NativeSlice<T> Slice(int start, int length) => new(this, start, length);
+
+        public readonly T[] ToArray() => AsSpan().ToArray();
+        public readonly void CopyFrom(T[] source) => source.CopyTo(AsSpan());
+        public readonly void CopyFrom(NativeArray<T> source) => source.AsSpan().CopyTo(AsSpan());
+        public readonly void CopyTo(T[] target) => AsSpan().CopyTo(target);
+        public readonly void CopyTo(NativeArray<T> target) => AsSpan().CopyTo(target.AsSpan());
+        public static void Copy(NativeArray<T> source, NativeArray<T> target) => target.CopyFrom(source);
+        public static void Copy(T[] source, NativeArray<T> target) => target.CopyFrom(source);
+        public static void Copy(NativeArray<T> source, T[] target) => source.CopyTo(target);
+        public static void Copy(NativeArray<T> source, int from, NativeArray<T> target, int to, int length) =>
+            source.AsSpan().Slice(from, length).CopyTo(target.AsSpan()[to..]);
+
+        public void Dispose() => (items, Length) = (null, 0);
+        public Jobs.JobHandle Dispose(Jobs.JobHandle after)
+        {
+            Dispose();
+            return after;
+        }
+
+        public readonly IEnumerator<T> GetEnumerator() =>
+            ((IEnumerable<T>)new ArraySegment<T>(items ?? [], start, Length)).GetEnumerator();
+        readonly IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+        public readonly bool Equals(NativeArray<T> other) =>
+            ReferenceEquals(items, other.items) && start == other.start && Length == other.Length;
+        public override readonly bool Equals(object? other) => other is NativeArray<T> a && Equals(a);
+        public override readonly int GetHashCode() => HashCode.Combine(items, start, Length);
+        public static bool operator ==(NativeArray<T> a, NativeArray<T> b) => a.Equals(b);
+        public static bool operator !=(NativeArray<T> a, NativeArray<T> b) => !a.Equals(b);
+        public static implicit operator ReadOnlySpan<T>(NativeArray<T> source) => source.AsReadOnlySpan();
+        public static implicit operator Span<T>(NativeArray<T> source) => source.AsSpan();
+
+        public readonly struct ReadOnly(NativeArray<T> source) : IEnumerable<T>
+        {
+            public int Length => source.Length;
+            public T this[int index] => source[index];
+            public T[] ToArray() => source.ToArray();
+            public ReadOnlySpan<T> AsReadOnlySpan() => source.AsReadOnlySpan();
+            public IEnumerator<T> GetEnumerator() => source.GetEnumerator();
+            IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+        }
+    }
+
+    public readonly struct NativeSlice<T> : IEnumerable<T> where T : struct
+    {
+        internal NativeArray<T> Part { get; }
+
+        public NativeSlice(NativeArray<T> source) => Part = source;
+        public NativeSlice(NativeArray<T> source, int start) : this(source, start, source.Length - start) { }
+        public NativeSlice(NativeArray<T> source, int start, int length) => Part = source.GetSubArray(start, length);
+
+        public static implicit operator NativeSlice<T>(NativeArray<T> source) => new(source);
+        public int Length => Part.Length;
+        public int Stride => Unsafe.SizeOf<T>();
+        public T this[int index]
+        {
+            get => Part[index];
+            set => Part.AsSpan()[index] = value;
+        }
+        public T[] ToArray() => Part.ToArray();
+        public void CopyFrom(NativeSlice<T> source) => Part.CopyFrom(source.Part);
+        public void CopyFrom(T[] source) => Part.CopyFrom(source);
+        public void CopyTo(NativeArray<T> target) => Part.CopyTo(target);
+        public void CopyTo(T[] target) => Part.CopyTo(target);
+        public IEnumerator<T> GetEnumerator() => Part.GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+}
+
+namespace Unity.Collections.LowLevel.Unsafe
+{
+    using Reference = System.Runtime.CompilerServices.Unsafe;
+
+    public sealed class NativeDisableParallelForRestrictionAttribute : Attribute { }
+    public sealed class NativeDisableContainerSafetyRestrictionAttribute : Attribute { }
+    public sealed class NativeDisableUnsafePtrRestrictionAttribute : Attribute { }
+
+    public static unsafe class NativeArrayUnsafeUtility
+    {
+        // SAFETY: NativeArray's memory is pinned, and callers keep the array while they use the pointer.
+        public static void* GetUnsafePtr<T>(this NativeArray<T> array) where T : struct =>
+            Reference.AsPointer(ref MemoryMarshal.GetReference(array.AsSpan()));
+        public static void* GetUnsafeReadOnlyPtr<T>(this NativeArray<T> array) where T : struct => array.GetUnsafePtr();
+    }
+
+    public static unsafe class NativeSliceUnsafeUtility
+    {
+        public static void* GetUnsafePtr<T>(this NativeSlice<T> slice) where T : struct => slice.Part.GetUnsafePtr();
+        public static void* GetUnsafeReadOnlyPtr<T>(this NativeSlice<T> slice) where T : struct => slice.Part.GetUnsafePtr();
+    }
+
+    // SAFETY: as in Unity, callers answer for the pointers and sizes they pass.
+    public static unsafe class UnsafeUtility
+    {
+        public static int SizeOf<T>() where T : struct => Reference.SizeOf<T>();
+        public static void MemCpy(void* target, void* source, long size) => Buffer.MemoryCopy(source, target, size, size);
+        public static void MemClear(void* target, long size) => NativeMemory.Clear(target, (nuint)size);
+        public static int MemCmp(void* a, void* b, long size) =>
+            new ReadOnlySpan<byte>(a, checked((int)size)).SequenceCompareTo(new(b, checked((int)size)));
+        public static ref T AsRef<T>(void* pointer) where T : struct => ref Reference.AsRef<T>(pointer);
+        public static bool IsBlittable<T>() where T : struct => !RuntimeHelpers.IsReferenceOrContainsReferences<T>();
+    }
+}

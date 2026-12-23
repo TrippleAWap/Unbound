@@ -15,7 +15,10 @@ internal sealed class MissingTypes
 
     private enum Kind { Class, Struct, Interface, Attribute }
 
-    private readonly Dictionary<string, SortedDictionary<string, Kind>> byAssembly = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SortedDictionary<string, Kind> types = new(StringComparer.Ordinal);
+
+    /// <summary>What libraries use inside of types, by the outer type's name.</summary>
+    private readonly Dictionary<string, SortedDictionary<string, Kind>> nested = new(StringComparer.Ordinal);
 
     public void Add(MetadataReader reader)
     {
@@ -23,11 +26,13 @@ internal sealed class MissingTypes
         ReadSignatures(reader, new StructFinder(structs));
         var interfaces = reader.TypeDefinitions
             .SelectMany(t => reader.GetTypeDefinition(t).GetInterfaceImplementations())
-            .Select(i => reader.GetInterfaceImplementation(i).Interface)
+            .Select(i => GenericTypeOf(reader, reader.GetInterfaceImplementation(i).Interface))
             .ToHashSet();
         foreach (var handle in reader.TypeReferences)
         {
             var type = reader.GetTypeReference(handle);
+            if (type.ResolutionScope.Kind == HandleKind.TypeReference)
+                AddNested(reader, handle, structs.Contains(handle) ? Kind.Struct : Kind.Class);
             if (type.ResolutionScope.Kind != HandleKind.AssemblyReference)
                 continue;
             var assembly = reader.GetString(reader.GetAssemblyReference((AssemblyReferenceHandle)type.ResolutionScope).Name);
@@ -38,37 +43,64 @@ internal sealed class MissingTypes
                 : interfaces.Contains(handle) ? Kind.Interface
                 : name.EndsWith("Attribute", StringComparison.Ordinal) ? Kind.Attribute
                 : Kind.Class;
-            if (!byAssembly.TryGetValue(assembly, out var types))
-                byAssembly[assembly] = types = new(StringComparer.Ordinal);
             if (kind != Kind.Class || !types.ContainsKey(name))
                 types[name] = kind;
         }
     }
 
-    /// <summary>C# that declares the ones of an assembly.</summary>
-    public string Declare(string assembly)
+    private void AddNested(MetadataReader reader, TypeReferenceHandle handle, Kind kind)
     {
-        var code = new StringBuilder();
-        if (byAssembly.TryGetValue(assembly, out var types))
-            foreach (var (name, kind) in types)
-                code.AppendLine(Declaration(name, kind));
-        return code.ToString();
+        var type = reader.GetTypeReference(handle);
+        var outer = reader.GetTypeReference((TypeReferenceHandle)type.ResolutionScope);
+        var name = $"{reader.GetString(outer.Namespace)}.{reader.GetString(outer.Name)}";
+        if (!nested.TryGetValue(name, out var inside))
+            nested[name] = inside = new(StringComparer.Ordinal);
+        inside[reader.GetString(type.Name)] = kind;
     }
 
-    private static string Declaration(string name, Kind kind)
+    /// <summary>The type itself, or the open one of a generic instance.</summary>
+    private static EntityHandle GenericTypeOf(MetadataReader reader, EntityHandle type)
+    {
+        if (type.Kind != HandleKind.TypeSpecification)
+            return type;
+        var signature = reader.GetBlobReader(reader.GetTypeSpecification((TypeSpecificationHandle)type).Signature);
+        return signature.ReadSignatureTypeCode() == SignatureTypeCode.GenericTypeInstance && signature.ReadByte() is var _
+            ? signature.ReadTypeHandle()
+            : type;
+    }
+
+    /// <summary>C# that declares them all.</summary>
+    public string Declarations => string.Join('\n', types.Select(t => Declaration(t.Key, t.Value)));
+
+    /// <summary>As <c>typeof</c> takes them: <c>Name&lt;,&gt;</c> for a generic one.</summary>
+    public IEnumerable<string> Names => types.Keys.Select(name =>
+    {
+        var parts = name.TrimStart('.').Split('`');
+        return parts.Length == 1 ? parts[0] : $"{parts[0]}<{new string(',', int.Parse(parts[1]) - 1)}>";
+    });
+
+    private string Declaration(string name, Kind kind)
     {
         var dot = name.LastIndexOf('.');
-        var parts = name[(dot + 1)..].Split('`');
+        var inside = nested.TryGetValue(name, out var inner)
+            ? string.Concat(inner.Select(t => TypeDeclaration(t.Key, t.Value, "")))
+            : "";
+        var declared = TypeDeclaration(name[(dot + 1)..], kind, inside);
+        return dot <= 0 ? declared : $"namespace {name[..dot]} {{ {declared} }}";
+    }
+
+    private static string TypeDeclaration(string name, Kind kind, string inside)
+    {
+        var parts = name.Split('`');
         var parameters = parts.Length == 1 ? ""
             : $"<{string.Join(", ", Enumerable.Range(0, int.Parse(parts[1])).Select(i => $"T{i}"))}>";
-        var declared = kind switch
+        return kind switch
         {
-            Kind.Struct => $"public struct {parts[0]}{parameters} {{ }}",
-            Kind.Interface => $"public interface {parts[0]}{parameters} {{ }}",
-            Kind.Attribute => $"public class {parts[0]}{parameters} : System.Attribute {{ }}",
-            _ => $"public class {parts[0]}{parameters} {{ }}",
+            Kind.Struct => $"public struct {parts[0]}{parameters} {{ {inside} }}",
+            Kind.Interface => $"public interface {parts[0]}{parameters} {{ {inside} }}",
+            Kind.Attribute => $"public class {parts[0]}{parameters} : System.Attribute {{ {inside} }}",
+            _ => $"public class {parts[0]}{parameters} {{ {inside} }}",
         };
-        return dot <= 0 ? declared : $"namespace {name[..dot]} {{ {declared} }}";
     }
 
     private static void ReadSignatures(MetadataReader reader, StructFinder finder)

@@ -8,21 +8,23 @@ public static class YamlWriter
 {
     private const string Header = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n";
 
-    public static string Write(IEnumerable<YamlDocument> documents)
+    /// <summary>In UTF-8.</summary>
+    public static byte[] Write(IEnumerable<YamlDocument> documents)
     {
-        var output = new StringBuilder(Header);
+        var output = new YamlOutput();
+        output.Append(Header);
         foreach (var document in documents)
         {
-            output.Append(CultureInfo.InvariantCulture, $"--- !u!{document.ClassId} &{document.FileId}");
+            output.Append(string.Create(CultureInfo.InvariantCulture, $"--- !u!{document.ClassId} &{document.FileId}"));
             if (document.IsStripped)
                 output.Append(" stripped");
             output.Append('\n').Append(document.TypeName).Append(":\n");
             WriteEntries(output, document.Body, 2, isMidLine: false);
         }
-        return output.ToString();
+        return output.ToArray();
     }
 
-    private static void WriteEntries(StringBuilder output, YamlNode map, int indent, bool isMidLine)
+    private static void WriteEntries(YamlOutput output, YamlNode map, int indent, bool isMidLine)
     {
         foreach (var (key, value) in map.Entries)
         {
@@ -34,7 +36,7 @@ public static class YamlWriter
         }
     }
 
-    private static void WriteEntryValue(StringBuilder output, YamlNode value, int indent)
+    private static void WriteEntryValue(YamlOutput output, YamlNode value, int indent)
     {
         if (IsOneLine(value))
         {
@@ -50,8 +52,13 @@ public static class YamlWriter
             WriteItems(output, value, indent, isMidLine: false);
     }
 
-    private static void WriteItems(StringBuilder output, YamlNode sequence, int indent, bool isMidLine)
+    private static void WriteItems(YamlOutput output, YamlNode sequence, int indent, bool isMidLine)
     {
+        if (sequence.IsUnread && !isMidLine)
+        {
+            WriteUnread(output, sequence, indent);
+            return;
+        }
         foreach (var item in sequence.Items)
         {
             if (!isMidLine)
@@ -70,14 +77,31 @@ public static class YamlWriter
         }
     }
 
+    private static void WriteUnread(YamlOutput output, YamlNode sequence, int indent)
+    {
+        var text = sequence.UnreadText;
+        if (sequence.UnreadIndent == indent)
+        {
+            output.Append(text);
+            return;
+        }
+        while (!text.IsEmpty)
+        {
+            var end = text.IndexOf((byte)'\n') + 1;
+            output.Append(' ', indent);
+            output.Append(text[sequence.UnreadIndent..end]);
+            text = text[end..];
+        }
+    }
+
     private static bool IsOneLine(YamlNode value) => value.Kind switch
     {
         YamlKind.Scalar => true,
         YamlKind.Map => value.IsInline || value.Entries.Count == 0,
-        _ => value.Items.Count == 0,
+        _ => !value.IsUnread && value.Items.Count == 0,
     };
 
-    private static void WriteInline(StringBuilder output, YamlNode value)
+    private static void WriteInline(YamlOutput output, YamlNode value)
     {
         switch (value.Kind)
         {
@@ -96,7 +120,7 @@ public static class YamlWriter
                 output.Append('}');
                 break;
             default:
-                output.Append('[').AppendJoin(", ", value.Items.Select(i => Quote(i.Text))).Append(']');
+                output.Append($"[{string.Join(", ", value.Items.Select(i => Quote(i.Text)))}]");
                 break;
         }
     }
@@ -137,5 +161,46 @@ public static class YamlWriter
                 _ => quoted.Append(c),
             };
         return quoted.Append('"').ToString();
+    }
+}
+
+/// <summary>Text that turns into bytes as it grows.</summary>
+internal sealed class YamlOutput
+{
+    private const int FlushedAt = 1 << 16;
+
+    private readonly StringBuilder text = new();
+    private readonly MemoryStream bytes = new();
+
+    public YamlOutput Append(string part)
+    {
+        text.Append(part);
+        if (text.Length > FlushedAt)
+            Flush();
+        return this;
+    }
+
+    public YamlOutput Append(char c, int count = 1)
+    {
+        text.Append(c, count);
+        return this;
+    }
+
+    public void Append(ReadOnlySpan<byte> part)
+    {
+        Flush();
+        bytes.Write(part);
+    }
+
+    public byte[] ToArray()
+    {
+        Flush();
+        return bytes.ToArray();
+    }
+
+    private void Flush()
+    {
+        bytes.Write(Encoding.UTF8.GetBytes(text.ToString()));
+        text.Clear();
     }
 }

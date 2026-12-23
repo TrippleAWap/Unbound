@@ -9,6 +9,8 @@ namespace UnityEditor;
 /// <summary>Questions are answered with their second choice, as nobody is there to read them.</summary>
 public static class EditorUtility
 {
+    public static Object? InstanceIDToObject(int id) => Object.OfInstanceID(id);
+
     public static bool DisplayDialog(string title, string message, string ok, string cancel) => Ask(title, message);
     public static bool DisplayDialog(string title, string message, string ok) => Ask(title, message);
     public static int DisplayDialogComplex(string title, string message, string ok, string cancel, string alt)
@@ -34,12 +36,25 @@ public static class EditorUtility
     public static void CopySerialized(Object from, Object to)
     {
         (from as IScript)?.WriteFields();
+        Cloning.FindTargets(from.Node, from);
         to.Node.Entries.Clear();
         to.Node.Entries.AddRange(from.Node.Clone().Entries);
         (to as Material)?.ForgetProperties();
+        if (from is AnimationClip original)
+            (to as AnimationClip)?.IsCopyOf(original);
         (to as IScript)?.ReadFields();
         to.MarkDirty();
     }
+    public static void CopySerializedIfDifferent(Object from, Object to)
+    {
+        if (from != to)
+            CopySerialized(from, to);
+    }
+
+    /// <summary>1 or 0, or -1 for what can't be switched off.</summary>
+    public static int GetObjectEnabled(Object target) => target is null ? -1 : target.Node.Int("m_Enabled", -1);
+    public static void SetObjectEnabled(Object target, bool enabled) =>
+        target.SetField("m_Enabled", UnityShim.Yaml.YamlNode.Scalar(enabled));
 }
 
 /// <summary>Settings last as long as the run.</summary>
@@ -110,6 +125,11 @@ public static class EditorApplication
     public static bool isPlayingOrWillChangePlaymode => false;
     public static bool isCompiling => false;
     public static bool isUpdating => false;
+    public static bool isFocused => false;
+    public static event Action<bool>? focusChanged { add { } remove { } }
+    public static void Exit(int code) => throw new UnityShim.MissingApiException("tools can't close the editor");
+    public static void QueuePlayerLoopUpdate() { }
+    public static void RepaintHierarchyWindow() { }
     public static double timeSinceStartup => Time.realtimeSinceStartup;
     public static string applicationContentsPath => VirtualFiles.ProjectRoot + "/Editor";
 }
@@ -122,7 +142,13 @@ public static class Selection
         get => objects.FirstOrDefault();
         set => objects = value is null ? [] : [value];
     }
-    public static GameObject? activeGameObject => activeObject as GameObject;
+    public static GameObject? activeGameObject
+    {
+        get => activeObject as GameObject;
+        set => activeObject = value;
+    }
+    public static Transform? activeTransform => activeGameObject?.transform;
+    public static event Action? selectionChanged { add { } remove { } }
     public static GameObject[] gameObjects => objects.OfType<GameObject>().ToArray();
     public static string[] assetGUIDs => [];
 }
@@ -132,6 +158,12 @@ public static class Undo
     public static void RecordObject(Object target, string name) => target.MarkDirty();
     public static void RecordObjects(Object[] targets, string name) => Array.ForEach(targets, t => t.MarkDirty());
     public static void RegisterCompleteObjectUndo(Object target, string name) => target.MarkDirty();
+    public static void RegisterFullObjectHierarchyUndo(Object target, string name) => target.MarkDirty();
+    public static void SetTransformParent(Transform target, Transform? parent, string name) => target.SetParent(parent);
+    public static void SetCurrentGroupName(string name) { }
+    public static int GetCurrentGroup() => 0;
+    public static void CollapseUndoOperations(int group) { }
+    public static event Action? undoRedoPerformed { add { } remove { } }
     public static void RegisterCreatedObjectUndo(Object target, string name) { }
     public static void DestroyObjectImmediate(Object target) => Object.DestroyImmediate(target);
     public static T AddComponent<T>(GameObject target) where T : Component => target.AddComponent<T>();
@@ -143,6 +175,8 @@ public static class PlayerSettings
     public static string companyName => Application.companyName;
     public static string productName => Application.productName;
     public static bool stripUnusedMeshComponents { get; set; }
+    public static bool legacyClampBlendShapeWeights { get; set; }
+    public static string GetScriptingDefineSymbolsForGroup(BuildTargetGroup group) => "";
     public static ApiCompatibilityLevel GetApiCompatibilityLevel(BuildTargetGroup group) => ApiCompatibilityLevel.NET_Standard;
     public static void SetApiCompatibilityLevel(BuildTargetGroup group, ApiCompatibilityLevel level) { }
 }

@@ -2,26 +2,63 @@ using UnityShim.Yaml;
 
 namespace UnityEngine
 {
-    public class Camera : Behaviour { }
+    public class Camera : Behaviour
+    {
+        public delegate void CameraCallback(Camera camera);
+        /// <summary>Never called: nothing is drawn.</summary>
+        public static CameraCallback? onPreCull { get; set; }
+        public static CameraCallback? onPreRender { get; set; }
+        public static CameraCallback? onPostRender { get; set; }
+        public RenderTexture? targetTexture
+        {
+            get => GetReference<RenderTexture>("m_TargetTexture");
+            set => SetReference("m_TargetTexture", value);
+        }
+    }
+
     public class Light : Behaviour { }
-    public class AudioSource : Behaviour { }
-    public class AudioClip : Object { }
-    public class ParticleSystem : Component { }
-    public class Rigidbody : Component { }
-    public class Cloth : Component { }
-    public class Collider : Component
+    public class CanvasRenderer : Component { }
+    public class OcclusionArea : Component { }
+    public class OcclusionPortal : Component { }
+    public class Rigidbody2D : Component { }
+    public class TextMesh : Component { }
+    public class Tree : Component { }
+    public class WindZone : Component { }
+    public class LODGroup : Component
     {
         public bool enabled
         {
-            get => Node.Bool("m_Enabled");
+            get => Node.Int("m_Enabled") != 0;
             set => SetField("m_Enabled", YamlNode.Scalar(value));
         }
     }
-    public class BoxCollider : Collider { }
-    public class SphereCollider : Collider { }
-    public class CapsuleCollider : Collider { }
-    public class MeshCollider : Collider { }
-    public class AvatarMask : Object { }
+    public class LensFlare : Behaviour { }
+    public class FlareLayer : Behaviour { }
+    public class AudioListener : Behaviour { }
+    public class AudioClip : Object { }
+    public class AudioSource : Behaviour
+    {
+        public AudioClip? clip
+        {
+            get => GetReference<AudioClip>("m_audioClip");
+            set => SetReference("m_audioClip", value);
+        }
+    }
+
+    /// <summary>Plays legacy clips, without a controller.</summary>
+    public class Animation : Behaviour
+    {
+        public AnimationClip? clip
+        {
+            get => GetReference<AnimationClip>("m_Animation");
+            set => SetReference("m_Animation", value);
+        }
+        public bool playAutomatically
+        {
+            get => Node.Bool("m_PlayAutomatically");
+            set => SetField("m_PlayAutomatically", YamlNode.Scalar(value));
+        }
+    }
 
     public class Font : Object { }
 
@@ -60,6 +97,11 @@ namespace UnityEngine
             set => SetReference("m_Avatar", value);
         }
 
+        /// <summary>Where the avatar's bones hang: the animator's own object.</summary>
+        public Transform avatarRoot => transform;
+        private void Rebind(bool writeDefaultValues) { }
+        public void Rebind() { }
+
         public bool isHuman => avatar?.isHuman == true;
         public Transform? GetBoneTransform(HumanBodyBones bone) =>
             avatar?.BoneOf(bone) is { } wanted
@@ -68,34 +110,4 @@ namespace UnityEngine
     }
 
     public class StateMachineBehaviour : ScriptableObject { }
-}
-
-namespace UnityEngine.Animations
-{
-    public interface IConstraint
-    {
-        bool constraintActive { get; set; }
-        float weight { get; set; }
-    }
-
-    public class ConstraintBehaviour : Behaviour, IConstraint
-    {
-        public bool constraintActive
-        {
-            get => Node.Bool("m_Active");
-            set => SetField("m_Active", YamlNode.Scalar(value));
-        }
-        public float weight
-        {
-            get => Node.Float("m_Weight", 1);
-            set => SetField("m_Weight", YamlNode.Scalar(value));
-        }
-    }
-
-    public class ParentConstraint : ConstraintBehaviour { }
-    public class PositionConstraint : ConstraintBehaviour { }
-    public class RotationConstraint : ConstraintBehaviour { }
-    public class ScaleConstraint : ConstraintBehaviour { }
-    public class AimConstraint : ConstraintBehaviour { }
-    public class LookAtConstraint : ConstraintBehaviour { }
 }

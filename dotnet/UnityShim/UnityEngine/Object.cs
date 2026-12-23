@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using UnityShim.Assets;
 using UnityShim.Yaml;
 
@@ -58,6 +59,23 @@ public class Object
         return made;
     }
 
+    /// <summary>Takes over what an object holds besides its YAML.</summary>
+    private protected virtual void CopyContentFrom(Object other) { }
+
+    /// <summary>Reads what is still only in the file, before leaving it.</summary>
+    internal virtual void LeaveFile() { }
+
+    /// <summary>An object like this one, in no file.</summary>
+    internal Object Duplicate()
+    {
+        var made = this is IScript
+            ? Scripts.Construct(GetType())
+            : (Object)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(GetType());
+        made.Bind(ClassId, Node.Clone(), null, 0);
+        made.CopyContentFrom(this);
+        return made;
+    }
+
     internal void MarkDestroyed() => isDestroyed = true;
 
     internal void MarkDirty()
@@ -108,7 +126,20 @@ public class Object
         set => SetField("m_ObjectHideFlags", YamlNode.Scalar((int)value));
     }
 
-    public int GetInstanceID() => instanceId != 0 ? instanceId : instanceId = Interlocked.Decrement(ref lastInstanceId);
+    private static readonly ConcurrentDictionary<int, WeakReference<Object>> ById = new();
+
+    public int GetInstanceID()
+    {
+        if (instanceId == 0)
+        {
+            instanceId = Interlocked.Decrement(ref lastInstanceId);
+            ById[instanceId] = new(this);
+        }
+        return instanceId;
+    }
+
+    internal static Object? OfInstanceID(int id) =>
+        ById.TryGetValue(id, out var found) && found.TryGetTarget(out var target) && !target.isDestroyed ? target : null;
 
     public static void Destroy(Object? target) => DestroyImmediate(target);
     public static void Destroy(Object? target, float delay) => DestroyImmediate(target);

@@ -42,6 +42,7 @@ public static class ImportedAssets
         [".wav"] = (8300000, typeof(AudioClip)),
         [".mp3"] = (8300000, typeof(AudioClip)),
         [".ogg"] = (8300000, typeof(AudioClip)),
+        [".po"] = (11400000, typeof(LocalizationAsset)),
         [".fbx"] = (919132149155446097, typeof(GameObject)),
     };
 
@@ -84,6 +85,12 @@ public static class ImportedAssets
     {
         if (expected.IsAbstract || typeof(IScript).IsAssignableFrom(expected))
             expected = typeof(Object);
+        if (expected == typeof(LocalizationAsset))
+        {
+            var texts = LocalizationAsset.Parse(VirtualFiles.ReadText(file.Path));
+            texts.Bind(0, texts.Node, file, id);
+            return texts;
+        }
         var node = YamlNode.Map();
         node.Add("m_Name", YamlNode.Scalar(System.IO.Path.GetFileNameWithoutExtension(file.Path)));
         var made = (Object)RuntimeHelpers.GetUninitializedObject(expected);

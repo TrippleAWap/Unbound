@@ -3,6 +3,8 @@ using UnityShim.Yaml;
 
 namespace UnityEngine;
 
+public enum Space { World, Self }
+
 public class Transform : Component, IEnumerable
 {
     private protected override YamlNode NewNode()
@@ -88,6 +90,25 @@ public class Transform : Component, IEnumerable
     {
         this.position = position;
         this.rotation = rotation;
+    }
+
+    public void Rotate(Vector3 axis, float angle) => Rotate(axis, angle, Space.Self);
+    public void Rotate(Vector3 axis, float angle, Space relativeTo) => Turn(Quaternion.AngleAxis(angle, axis), relativeTo);
+    public void Rotate(Vector3 eulers) => Rotate(eulers, Space.Self);
+    public void Rotate(Vector3 eulers, Space relativeTo) => Turn(Quaternion.Euler(eulers), relativeTo);
+
+    private void Turn(Quaternion turn, Space relativeTo)
+    {
+        if (relativeTo == Space.Self)
+            localRotation *= turn;
+        else
+            rotation = turn * rotation;
+    }
+
+    public void SetLocalPositionAndRotation(Vector3 position, Quaternion rotation)
+    {
+        localPosition = position;
+        localRotation = rotation;
     }
 
     private List<YamlNode> ChildReferences => Node.SequenceAt("m_Children").Items;

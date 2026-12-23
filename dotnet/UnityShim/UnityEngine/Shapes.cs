@@ -55,6 +55,10 @@ public struct Rect(float x, float y, float width, float height)
         point.x >= xMin && point.x < xMax && point.y >= yMin && point.y < yMax;
 }
 
+public record struct RectInt(int x, int y, int width, int height);
+
+public record struct BoundsInt(Vector3Int position, Vector3Int size);
+
 public struct Bounds(Vector3 center, Vector3 size) : IEquatable<Bounds>
 {
     public Vector3 center { get; set; } = center;

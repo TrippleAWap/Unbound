@@ -30,15 +30,29 @@ public sealed class AssetFile
     /// <summary>Whether objects are saved in it, unlike in an image or a script.</summary>
     public bool IsNative { get; private init; }
     public bool IsDirty { get; set; }
+    /// <summary>Whether a tool made it, rather than the avatar's maker.</summary>
+    public bool IsMade { get; private init; }
 
-    public static AssetFile Create(string guid, string path) => new(guid, path) { IsNative = true, IsDirty = true };
+    /// <summary>The mesh of a file that holds nothing else.</summary>
+    internal UnityEngine.Mesh? OnlyMesh => entries is [{ Document.ClassId: ObjectTypes.Mesh } only] ? ObjectOf(only) as Mesh : null;
+
+    /// <summary>Meshes that tools made or changed, in the order they were added.</summary>
+    internal IEnumerable<Mesh> ChangedMeshes => entries.Select(e => e.Object).OfType<Mesh>().Where(m => m.IsChanged || (IsDirty && m == OnlyMesh)).ToList();
+
+    public static AssetFile Create(string guid, string path) => new(guid, path) { IsNative = true, IsDirty = true, IsMade = true };
 
     public static AssetFile Open(string guid, string path)
     {
         if (!ImportedAssets.IsNative(path))
             return new(guid, path);
         var file = new AssetFile(guid, path) { IsNative = true };
-        foreach (var document in YamlReader.ReadDocuments(VirtualFiles.ReadText(path)))
+        var content = VirtualFiles.Read(path);
+        if (MeshFile.Is(content))
+        {
+            file.AddEntry(new() { Document = MeshFile.Outline(content) });
+            return file;
+        }
+        foreach (var document in YamlReader.ReadDocuments(VirtualFiles.Text(content)))
             file.AddEntry(new() { Document = document });
         return file;
     }
@@ -86,6 +100,7 @@ public sealed class AssetFile
     {
         if (!byId.Remove(target.FileId, out var entry))
             return;
+        target.LeaveFile();
         entries.Remove(entry);
         IsDirty = true;
     }
@@ -98,6 +113,20 @@ public sealed class AssetFile
         byId.Clear();
     }
 
+    /// <summary>Objects that something asked for.</summary>
+    internal IEnumerable<Object> LoadedObjects => entries.Select(e => e.Object).OfType<Object>().ToList();
+
+    internal bool IsEmpty => entries.Count == 0;
+    internal bool IsSingle => entries.Count == 1;
+
+    internal void KeepOnly(UsedObjects used)
+    {
+        entries.RemoveAll(e => e.Object is null || !used.Contains(e.Object));
+        byId.Clear();
+        foreach (var entry in entries)
+            byId[entry.Document.FileId] = entry;
+    }
+
     /// <summary>Writes scripts' fields back; tells whether the file differs from when it was opened.</summary>
     public bool Update()
     {
@@ -107,39 +136,39 @@ public sealed class AssetFile
         return IsDirty;
     }
 
-    /// <summary>The file as YAML. Objects it refers to that are in no file go to <paramref name="adopt"/>.</summary>
-    public string ToYaml(Action<Object> adopt)
+    /// <summary>The file as YAML. All it refers to has to be in a file.</summary>
+    public byte[] ToYaml()
     {
-        // Spelling out a reference may add an object to this very file.
-        for (var i = 0; i < entries.Count; i++)
+        foreach (var entry in entries)
         {
-            var entry = entries[i];
             if (entry.Object is { } target)
                 entry.Document = DocumentOf(target);
-            SpellReferences(entry.Document.Body, adopt);
+            SpellReferences(entry.Document.Body);
         }
         return YamlWriter.Write(entries.Select(e => e.Document));
     }
 
-    private void SpellReferences(YamlNode node, Action<Object> adopt)
+    private void SpellReferences(YamlNode node)
     {
         switch (node.Kind)
         {
+            case YamlKind.Sequence when node.IsUnread:
+                break;
             case YamlKind.Sequence:
                 foreach (var item in node.Items)
-                    SpellReferences(item, adopt);
+                    SpellReferences(item);
                 break;
             case YamlKind.Map when node.Target is not null:
-                Spell(node, node.Target as Object, adopt);
+                Spell(node, node.Target as Object);
                 break;
             case YamlKind.Map:
                 foreach (var (_, value) in node.Entries)
-                    SpellReferences(value, adopt);
+                    SpellReferences(value);
                 break;
         }
     }
 
-    private void Spell(YamlNode node, Object? target, Action<Object> adopt)
+    private void Spell(YamlNode node, Object? target)
     {
         node.Entries.Clear();
         if (target == null)
@@ -148,12 +177,9 @@ public sealed class AssetFile
             return;
         }
         if (target.File is null)
-        {
-            (target as IScript)?.WriteFields();
-            adopt(target);
-        }
+            throw new InvalidOperationException($"{target.GetType().Name} {target.name} is in no file");
         node.Add("fileID", YamlNode.Scalar(target.FileId));
-        if (target.File == this || target.File is null)
+        if (target.File == this)
             return;
         node.Add("guid", YamlNode.Scalar(target.File.Guid));
         node.Add("type", YamlNode.Scalar(target.File.IsNative ? 2 : 3));

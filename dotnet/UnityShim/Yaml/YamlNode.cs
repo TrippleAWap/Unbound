@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 
 namespace UnityShim.Yaml;
 
@@ -15,6 +16,7 @@ public sealed class YamlNode
     private string text = "";
     private readonly List<KeyValuePair<string, YamlNode>>? entries;
     private readonly List<YamlNode>? items;
+    private (byte[] Text, int Indent)? unread;
 
     private YamlNode(string text) => (Kind, this.text) = (YamlKind.Scalar, text);
 
@@ -34,6 +36,14 @@ public sealed class YamlNode
     public static YamlNode Scalar(float value) => new(FloatText(value));
     public static YamlNode Map(bool isInline = false) => new(YamlKind.Map, isInline);
     public static YamlNode Sequence() => new(YamlKind.Sequence, false);
+
+    /// <summary>A sequence, never an empty one, that stays text until something looks inside.</summary>
+    internal static YamlNode Unread(byte[] text, int indent) => new(YamlKind.Sequence, false) { unread = (text, indent) };
+
+    internal bool IsUnread => unread is not null;
+    internal int UnreadIndent => unread?.Indent ?? 0;
+    /// <summary>In UTF-8, with a line break at its end.</summary>
+    internal ReadOnlySpan<byte> UnreadText => unread is { } u ? u.Text : [];
 
     public static YamlNode Vector(params ReadOnlySpan<(string Name, float Value)> parts)
     {
@@ -55,7 +65,20 @@ public sealed class YamlNode
     public object? Target { get; set; }
     /// <summary>Written on one line, like <c>{x: 0, y: 1}</c>.</summary>
     public bool IsInline { get; }
-    public List<YamlNode> Items => items ?? throw new InvalidOperationException($"{Kind} has no items");
+    public List<YamlNode> Items
+    {
+        get
+        {
+            if (items is null)
+                throw new InvalidOperationException($"{Kind} has no items");
+            if (unread is { } u)
+            {
+                unread = null;
+                items.AddRange(YamlReader.ReadItems(Encoding.UTF8.GetString(u.Text), u.Indent));
+            }
+            return items;
+        }
+    }
     public List<KeyValuePair<string, YamlNode>> Entries =>
         entries ?? throw new InvalidOperationException($"{Kind} has no entries");
 
@@ -123,7 +146,9 @@ public sealed class YamlNode
     public int Int(string key, int otherwise = 0) => (int)Long(key, otherwise);
     public bool Bool(string key) => Long(key) != 0;
 
-    public float AsFloat() =>
+    public float AsFloat() => ParseFloat(text);
+
+    internal static float ParseFloat(ReadOnlySpan<char> text) =>
         float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ? value : 0;
 
     public long AsLong()
@@ -135,11 +160,36 @@ public sealed class YamlNode
             : (long)AsFloat();
     }
 
+    internal static float ParseFloat(ReadOnlySpan<byte> text) =>
+        float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ? value : 0;
+
+    internal static bool AreEqual(YamlNode a, YamlNode b)
+    {
+        if (a.IsUnread && b.IsUnread)
+            return a.unread!.Value.Text == b.unread!.Value.Text || a.UnreadText.SequenceEqual(b.UnreadText);
+        if (a.Kind != b.Kind || a.IsUnread != b.IsUnread)
+            return false;
+        if (a.Target is not null || b.Target is not null)
+            return TargetOf(a) == TargetOf(b);
+        return a.Kind switch
+        {
+            YamlKind.Scalar => a.text == b.text,
+            YamlKind.Sequence => a.Items.Count == b.Items.Count && a.Items.Zip(b.Items).All(p => AreEqual(p.First, p.Second)),
+            _ => a.Entries.Count == b.Entries.Count
+                && a.Entries.Zip(b.Entries).All(p => p.First.Key == p.Second.Key && AreEqual(p.First.Value, p.Second.Value)),
+        };
+    }
+
+    private static object? TargetOf(YamlNode reference) =>
+        reference.Target ?? (reference.Find("fileID")?.AsLong() == 0 ? NoTarget : null);
+
     public YamlNode Clone()
     {
         if (Kind == YamlKind.Scalar)
             return Scalar(text);
-        var copy = new YamlNode(Kind, IsInline) { Target = Target };
+        var copy = new YamlNode(Kind, IsInline) { Target = Target, unread = unread };
+        if (IsUnread)
+            return copy;
         if (entries is not null)
             foreach (var (name, value) in entries)
                 copy.Add(name, value.Clone());
@@ -149,7 +199,7 @@ public sealed class YamlNode
         return copy;
     }
 
-    private static string FloatText(float value) => value switch
+    internal static string FloatText(float value) => value switch
     {
         float.PositiveInfinity => "Infinity",
         float.NegativeInfinity => "-Infinity",

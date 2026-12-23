@@ -514,8 +514,10 @@ dependencies = [
 name = "dotnet-host"
 version = "0.0.1"
 dependencies = [
+ "import",
  "serde",
  "serde_json",
+ "unity-format",
 ]
 
 [[package]]

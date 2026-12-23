@@ -23,6 +23,8 @@ internal sealed class Channel(Stream input, Stream output) : IDisposable
         Meta = 2,
         TextureSize = 3,
         Done = 4,
+        Mesh = 5,
+        TexturePixels = 6,
     }
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -33,6 +35,8 @@ internal sealed class Channel(Stream input, Stream output) : IDisposable
 
     public byte[] Content(string guid) => Question(Ask.Content, guid);
     public byte[] Meta(string guid) => Question(Ask.Meta, guid);
+    public byte[] Mesh(string guid) => Question(Ask.Mesh, guid);
+    public byte[] TexturePixels(string guid) => Question(Ask.TexturePixels, guid);
 
     public (int Width, int Height) TextureSize(string guid)
     {

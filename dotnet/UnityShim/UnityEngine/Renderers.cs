@@ -47,6 +47,21 @@ public class Renderer : Component
         results.AddRange(sharedMaterials);
     }
 
+    public GameObject? lightProbeProxyVolumeOverride
+    {
+        get => GetReference<GameObject>("m_LightProbeVolumeOverride");
+        set => SetReference("m_LightProbeVolumeOverride", value);
+    }
+
+    public bool allowOcclusionWhenDynamic
+    {
+        get => Node.Bool("m_DynamicOccludee");
+        set => SetField("m_DynamicOccludee", YamlNode.Scalar(value));
+    }
+
+    /// <summary>Not saved, in Unity either.</summary>
+    public bool forceRenderingOff { get; set; }
+
     public ShadowCastingMode shadowCastingMode
     {
         get => (ShadowCastingMode)Node.Int("m_CastShadows");
@@ -77,6 +92,8 @@ public class Renderer : Component
         set => SetField("m_ReflectionProbeUsage", YamlNode.Scalar((int)value));
     }
 }
+
+public enum SkinQuality { Auto, Bone1, Bone2, Bone4 = 4 }
 
 public class MeshRenderer : Renderer { }
 
@@ -110,6 +127,18 @@ public class SkinnedMeshRenderer : Renderer
     {
         get => YamlValues.Bounds(Node.Find("m_AABB"));
         set => SetField("m_AABB", YamlValues.Of(value));
+    }
+
+    public SkinQuality quality
+    {
+        get => (SkinQuality)Node.Int("m_Quality");
+        set => SetField("m_Quality", YamlNode.Scalar((int)value));
+    }
+
+    public bool skinnedMotionVectors
+    {
+        get => Node.Bool("m_SkinnedMotionVectors");
+        set => SetField("m_SkinnedMotionVectors", YamlNode.Scalar(value));
     }
 
     public bool updateWhenOffscreen
@@ -160,6 +189,3 @@ public class MeshFilter : Component
         set => sharedMesh = value;
     }
 }
-
-/// <summary>Passed along by reference; what is in it stays with the program that runs the tools.</summary>
-public class Mesh : Object { }
