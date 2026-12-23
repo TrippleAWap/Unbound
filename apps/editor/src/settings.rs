@@ -13,6 +13,8 @@ pub struct Settings {
     pub builtin_shaders: Option<PathBuf>,
     /// Where compiled shaders are cached.
     pub cache_dir: Option<PathBuf>,
+    /// Where the user keeps tools for Unity to run on builds.
+    pub tool_folders: Vec<PathBuf>,
     /// Light theme.
     pub light: bool,
     /// The 3D preview's graphics backend.
@@ -46,6 +48,7 @@ impl Settings {
                 .unwrap_or_default(),
             builtin_shaders: path("builtin_shaders"),
             cache_dir: path("cache_dir"),
+            tool_folders: preview::tool_folders(&v),
             light: v.get("light").and_then(Value::as_bool).unwrap_or(false),
             backend: v
                 .get("backend")
@@ -70,6 +73,7 @@ impl Settings {
             "recent": self.recent.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
             "builtin_shaders": s(&self.builtin_shaders),
             "cache_dir": s(&self.cache_dir),
+            "tool_folders": self.tool_folders.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
             "light": self.light,
             "backend": self.backend.name(),
             "simplify_moving": self.simplify_moving,

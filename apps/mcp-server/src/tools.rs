@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use avatar::bundle::{self, Compression, PackOptions, Packed};
 use avatar::tools::{Built, as_built, replace_built};
 use avatar::upload::{self, Request, Steps};
-use avatar::{Op, PropertyKind, PropertyValue, Session, Toggle};
+use avatar::{Op, PropertyKind, PropertyValue, Session, Toggle, ToolHost};
 use import::controller::ExpressionParameter;
 use import::menu::{ControlType, Menu, MenuControl};
 use import::project::Project;
@@ -640,6 +640,7 @@ fn dirs(folders: &Folders, s: &Session) -> Result<bundle::Dirs, String> {
         textures: folders.cache.join("bundle-textures"),
         objects: folders.cache.join("bundle-objects"),
         meshes: folders.meshes(),
+        tools: ToolHost::new(folders.tools.clone(), folders.compiled_tools()),
     })
 }
 

@@ -29,6 +29,8 @@ pub const BUILTIN_SHADERS_DIR: &str = "builtin_shaders-2022.3.22f1";
 pub struct Folders {
     pub builtin_shaders: PathBuf,
     pub cache: PathBuf,
+    /// Where the user keeps tools for Unity to run on builds.
+    pub tools: Vec<PathBuf>,
 }
 
 /// The editor's settings file, `%APPDATA%\Unbound\settings.json`.
@@ -52,6 +54,15 @@ pub fn builtin_shaders(set: Option<&Path>) -> Option<PathBuf> {
         .flat_map(|s| s.ancestors().map(Path::to_path_buf).collect::<Vec<_>>())
         .map(|a| a.join("fixtures").join("large").join(BUILTIN_SHADERS_DIR))
         .find(|p| p.join("CGIncludes").is_dir())
+}
+
+/// The folders of tools in the settings.
+pub fn tool_folders(settings: &serde_json::Value) -> Vec<PathBuf> {
+    let folders = settings["tool_folders"].as_array();
+    let folders = folders.into_iter().flatten();
+    folders
+        .filter_map(|f| f.as_str().map(PathBuf::from))
+        .collect()
 }
 
 /// The cache folder: the one set, `UNBOUND_CACHE`, or `%LOCALAPPDATA%\Unbound\cache`.
@@ -82,12 +93,18 @@ impl Folders {
                 "Unity's built-in shaders folder is not set: choose it in Unbound's Settings, or set UNBOUND_BUILTIN_SHADERS",
             )?,
             cache: cache_dir(path("cache_dir").as_deref()),
+            tools: tool_folders(&v),
         })
     }
 
     /// Converted meshes ([`import::avatar::load_cached`]).
     pub fn meshes(&self) -> PathBuf {
         self.cache.join("meshes")
+    }
+
+    /// Compiled tools.
+    pub fn compiled_tools(&self) -> PathBuf {
+        self.cache.join("tools")
     }
 
     /// Indexes of the packages opened ([`Project::open_indexed`]).

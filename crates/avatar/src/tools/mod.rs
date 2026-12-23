@@ -158,6 +158,17 @@ fn strip(scene: &mut Scene) {
     fury::delete_marked(scene);
 }
 
+/// A copy of `project` whose `prefab` holds all its objects itself, and the prefab's GUID.
+pub(crate) fn flatten(project: &Project, prefab: &str) -> Result<(Project, String), String> {
+    let guid = project.guid_of(prefab).ok_or("prefab not in package")?;
+    let guid = guid.to_string();
+    let mut flat = project.clone();
+    Scene::load(project, &guid)?
+        .finish()
+        .save(&mut flat, &guid)?;
+    Ok((flat, guid))
+}
+
 /// Applies the tools of `prefab`. `None` if it uses none and has nothing to strip. `meshes`:
 /// where decoded meshes are kept.
 pub fn apply(

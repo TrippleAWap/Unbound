@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
+use avatar::ToolHost;
 use avatar::bundle::{Dirs, save};
 use import::project::Project;
 use renderer::preview::Folders;
@@ -73,6 +74,7 @@ pub fn dirs(folders: &Folders, project: &Project) -> Result<Dirs, String> {
         textures: folders.cache.join(TEXTURES),
         objects: folders.cache.join("bundle-objects"),
         meshes: folders.meshes(),
+        tools: ToolHost::new(folders.tools.clone(), folders.compiled_tools()),
     })
 }
 

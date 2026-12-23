@@ -9,6 +9,7 @@
 
 pub mod assets;
 pub mod bundle;
+mod external;
 pub mod fields;
 mod menus;
 pub mod op;
@@ -19,6 +20,7 @@ mod toggle;
 pub mod tools;
 pub mod upload;
 
+pub use dotnet_host::Host as ToolHost;
 pub use fields::{Field, FieldKind};
 pub use op::{Op, PropertyValue, Toggle, ToggleShape};
 pub use session::{

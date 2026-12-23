@@ -56,6 +56,7 @@ pub enum WindowCmd {
 pub enum Folder {
     BuiltinShaders,
     Cache,
+    Tools,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -339,6 +340,7 @@ impl Editor {
             Folders {
                 builtin_shaders: builtin,
                 cache: self.settings.cache_dir(),
+                tools: self.settings.tool_folders.clone(),
             },
             ctx,
         );
@@ -379,6 +381,8 @@ impl Editor {
         match target {
             Folder::BuiltinShaders => self.settings.builtin_shaders = Some(p),
             Folder::Cache => self.settings.cache_dir = Some(p),
+            Folder::Tools if self.settings.tool_folders.contains(&p) => return,
+            Folder::Tools => self.settings.tool_folders.push(p),
         }
         self.settings.save();
     }

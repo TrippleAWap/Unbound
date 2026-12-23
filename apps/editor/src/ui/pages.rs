@@ -459,6 +459,26 @@ impl Editor {
                         self.cmds.push(WindowCmd::PickFolder(Folder::Cache));
                     }
                 });
+                setting(ui, &p, "Unity tools", "Folders of tools to run when an avatar is built, such as Poiyomi's or lilToon's lock-in. Their code runs on this PC with your rights, so add only tools you trust. Applies to the next avatar opened.", |ui| {
+                    ui.vertical(|ui| {
+                        let mut removed = None;
+                        for (i, folder) in self.settings.tool_folders.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                path_text(ui, &p, Some(folder));
+                                if button(ui, &p, "Remove").clicked() {
+                                    removed = Some(i);
+                                }
+                            });
+                        }
+                        if let Some(i) = removed {
+                            self.settings.tool_folders.remove(i);
+                            self.settings.save();
+                        }
+                        if button(ui, &p, "Add folder…").clicked() {
+                            self.cmds.push(WindowCmd::PickFolder(Folder::Tools));
+                        }
+                    });
+                });
                 setting(ui, &p, "Light theme", "", |ui| {
                     switch(ui, &p, &mut light);
                 });

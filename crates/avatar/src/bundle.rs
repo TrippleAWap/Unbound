@@ -7,7 +7,7 @@ pub use builder::pack::{Compression, PackOptions, Packed};
 use import::pack_source::{PackageSource, ShaderDirs};
 use import::project::Project;
 
-use crate::tools;
+use crate::{ToolHost, external, tools};
 
 /// Where a build finds shader sources and keeps its caches.
 #[derive(Clone)]
@@ -16,10 +16,12 @@ pub struct Dirs {
     pub textures: std::path::PathBuf,
     pub objects: std::path::PathBuf,
     pub meshes: std::path::PathBuf,
+    /// Runs the tools the user has for Unity.
+    pub tools: Option<ToolHost>,
 }
 
 /// Packs `prefab` of `project` (a copy is converted; the caller's is left alone), with Modular
-/// Avatar's and VRCFury's components applied.
+/// Avatar's and VRCFury's components applied and the user's tools run.
 pub fn build(
     project: &Project,
     prefab: &str,
@@ -28,13 +30,28 @@ pub fn build(
 ) -> Result<Packed, String> {
     let applied = tools::apply(project, prefab, Some(&dirs.meshes))
         .map_err(|e| format!("applying the avatar's tools: {e}"))?;
-    let (mut project, notes) = match applied {
+    let (mut project, mut notes) = match applied {
         Some(a) => (a.project, a.notes),
         None => (project.clone(), Vec::new()),
     };
+    let mut shaders = dirs.shaders.clone();
+    if let Some(host) = &dirs.tools {
+        let run = external::run(host, &project, prefab);
+        let run = run.map_err(|e| format!("running your Unity tools: {e}"))?;
+        project = run.project;
+        notes.extend(run.notes);
+        // Lock-in tools make shaders.
+        project.write_shader_sources(&shaders.project_root)?;
+        shaders = ShaderDirs::new(
+            &project,
+            shaders.project_root,
+            shaders.cg_includes,
+            shaders.cache_dir,
+        );
+    }
     let trees = project.trees().clone();
     let mut source = PackageSource::new(&mut project)
-        .with_shaders(dirs.shaders.clone())?
+        .with_shaders(shaders)?
         .with_texture_cache(&dirs.textures)
         .with_object_cache(&dirs.objects);
     let (guid, root) = source.prefab_root(prefab)?;
