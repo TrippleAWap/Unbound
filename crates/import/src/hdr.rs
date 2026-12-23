@@ -13,7 +13,7 @@ struct Picture {
     texels: Vec<Texel>,
 }
 
-fn file_format(file: &[u8]) -> Option<image::ImageFormat> {
+pub(crate) fn file_format(file: &[u8]) -> Option<image::ImageFormat> {
     match file {
         [0x76, 0x2f, 0x31, 0x01, ..] => Some(image::ImageFormat::OpenExr),
         [b'#', b'?', ..] => Some(image::ImageFormat::Hdr),

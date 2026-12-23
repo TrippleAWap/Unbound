@@ -190,14 +190,10 @@ pub fn decode(bytes: &[u8]) -> Result<Image, String> {
     if crate::hdr::is_hdr(bytes) {
         return crate::hdr::decode_clamped(bytes);
     }
-    use image::ImageFormat as F;
     let format = match bytes {
         [0x89, b'P', b'N', b'G', ..] => return decode_png(bytes),
         [b'8', b'B', b'P', b'S', ..] => return crate::psd::decode(bytes),
-        [0xff, 0xd8, ..] => F::Jpeg,
-        [b'B', b'M', ..] => F::Bmp,
-        [b'I', b'I', 42, 0, ..] | [b'M', b'M', 0, 42, ..] => F::Tiff,
-        _ => F::Tga,
+        _ => common_format(bytes),
     };
     let img = image::load_from_memory_with_format(bytes, format).map_err(|e| e.to_string())?;
     let img = img.into_rgba8();
@@ -206,6 +202,37 @@ pub fn decode(bytes: &[u8]) -> Result<Image, String> {
         height: img.height(),
         rgba: img.into_raw(),
     })
+}
+
+/// The format of a file that is none of the ones with a reader of their own.
+fn common_format(bytes: &[u8]) -> image::ImageFormat {
+    use image::ImageFormat as F;
+    match bytes {
+        [0xff, 0xd8, ..] => F::Jpeg,
+        [b'B', b'M', ..] => F::Bmp,
+        [b'I', b'I', 42, 0, ..] | [b'M', b'M', 0, 42, ..] => F::Tiff,
+        _ => F::Tga,
+    }
+}
+
+/// The size [`apply_import`] leaves a texture file with, read from the file's header.
+pub fn imported_size(bytes: &[u8], s: &ImportSettings) -> Result<(u32, u32), String> {
+    let (mut width, mut height) = match bytes {
+        [0x89, b'P', b'N', b'G', ..] => {
+            let reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info();
+            reader.map_err(|e| e.to_string())?.info().size()
+        }
+        [b'8', b'B', b'P', b'S', ..] => crate::psd::size(bytes).ok_or("psd: no header")?,
+        _ => {
+            let format = crate::hdr::file_format(bytes).unwrap_or_else(|| common_format(bytes));
+            let reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+            reader.into_dimensions().map_err(|e| e.to_string())?
+        }
+    };
+    while width.max(height) > s.max_size.max(1) && width > 1 && height > 1 {
+        (width, height) = (width / 2, height / 2);
+    }
+    Ok((width, height))
 }
 
 /// Applies import settings that change texel values: color dilation under transparent pixels,
@@ -759,6 +786,42 @@ fn decode_pc_record(b: &[u8], settings: &ImportSettings) -> Option<Imported2D> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_imported_size_is_that_of_the_imported_picture() {
+        let picture = image::RgbaImage::from_pixel(300, 70, image::Rgba([9, 8, 7, 255]));
+        let picture = image::DynamicImage::from(picture);
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, 300, 70);
+        encoder.set_color(png::ColorType::Rgba);
+        let mut writer = encoder.write_header().expect("written");
+        writer
+            .write_image_data(picture.as_bytes())
+            .expect("written");
+        writer.finish().expect("written");
+        let saved = |format| {
+            let mut file = std::io::Cursor::new(Vec::new());
+            picture.write_to(&mut file, format).expect("written");
+            file.into_inner()
+        };
+        let tga = saved(image::ImageFormat::Tga);
+        let bmp = saved(image::ImageFormat::Bmp);
+        for (kind, file) in [("png", &png), ("tga", &tga), ("bmp", &bmp)] {
+            for max_size in [2048, 128, 32] {
+                let settings = super::ImportSettings {
+                    max_size,
+                    ..Default::default()
+                };
+                let decoded = super::decode(file).expect("decodes");
+                let imported = super::apply_import(decoded, &settings);
+                assert_eq!(
+                    super::imported_size(file, &settings),
+                    Ok((imported.width, imported.height)),
+                    "{kind} at most {max_size}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn dilates_color_under_transparent_texels() {
         // 40×1: one opaque red texel at x = 0, then transparent black.

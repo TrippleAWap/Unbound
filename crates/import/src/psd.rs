@@ -13,6 +13,12 @@ fn be32(b: &[u8], at: usize) -> Option<usize> {
     usize::try_from(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?)).ok()
 }
 
+/// Width and height.
+pub fn size(b: &[u8]) -> Option<(u32, u32)> {
+    let side = |at| u32::try_from(be32(b, at)?).ok();
+    Some((side(18)?, side(14)?))
+}
+
 /// Decodes the flattened picture: 8 or 16 bits per channel, grayscale or RGB; a fourth (second,
 /// for grayscale) channel is alpha.
 pub fn decode(b: &[u8]) -> Result<Image, String> {
