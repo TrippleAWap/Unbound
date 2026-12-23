@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Unity goes by [Serializable] and [NonSerialized], which .NET no longer wants looked at. -->
+    <NoWarn>$(NoWarn);SYSLIB0050</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="unbound-tools" />
+  </ItemGroup>
+</Project>
