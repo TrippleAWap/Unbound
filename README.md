@@ -21,8 +21,8 @@ live account. See [PLAN.md](PLAN.md).
 | `crates/unity-format` | Unity bundle/SerializedFile read + write |
 | `crates/builder` | Avatar → `.vrca` |
 | `crates/vrchat-api` | Upload (reverse-engineered SDK flow, PLAN Phase 7) |
-| `crates/dotnet-host` | Placeholder: the .NET worker for other Unity editor tools (IPC) |
-| `dotnet/` | C# Unity API shim + bridge (PLAN §9) |
+| `crates/dotnet-host` | Starts the .NET worker that runs other Unity editor tools on builds |
+| `dotnet/` | That worker: C# Unity API shim and tool loader (see its README) |
 | `tools/unity-ref` | Dev-only Unity fixture generator (never used by the product) |
 
 ## Build

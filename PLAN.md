@@ -38,7 +38,7 @@ crates/unity-format    UnityFS bundles, SerializedFile v22, type trees: read + w
 crates/builder         avatar → Unity objects → .vrca bundle (PC)
 crates/vrchat-api      upload via the reverse-engineered SDK upload flow (§6 D1), behind an `upload` feature
 crates/dotnet-host     launches the .NET worker process and exposes the avatar model over IPC (§9)
-dotnet/                C# side: UnityEngine/UnityEditor API shim, bridge, NDMF host
+dotnet/                C# side: UnityEngine/UnityEditor API shim and the worker
 ```
 
 One source of truth for shaders: compile each variant **once** with FXC (`d3dcompiler_47`)
@@ -239,8 +239,12 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   build and upload; EditorOnly objects are left out too. What isn't supported is skipped with a
   note (`NOT_HANDLED` in `tools/modular.rs` and `tools/fury.rs`). Two made-up avatars built this
   way play as expected in Unity 6000.0.67f1; no real outfit has been compared with what the tools
-  themselves build. The previews show the avatar with its tools applied, as built. NDMF plugins, Avatar
-  Optimizer and lock-in are not run: unlocked materials are packed with the shader they have.
+  themselves build. The previews show the avatar with its tools applied, as built.
+- Status (2026-12-23): the .NET worker (§9) runs Poiyomi's and lilToon's lock-in, NDMF and Avatar
+  Optimizer (Trace And Optimize) on builds, but not in previews. Locked materials and an optimised
+  Manuka render like the originals. Not possible yet: whatever needs a graphics card (Avatar
+  Optimizer's texture packing, Merge Material, Merge Toon Lit). Nothing was compared with what the
+  tools make inside Unity.
 - NDMF host → Modular Avatar → Avatar Optimizer → lilToon/Poiyomi lock-in → VRCFury.
 - **Exit:** a named list of N booth avatars (§6, still open) builds without manual fixes and passes
   the Phase 5 in-VRChat checks.
@@ -283,7 +287,7 @@ humanoid mapping and visemes.
 | Upload protocol changes on VRChat's side | Protocol documented + integration test against test account |
 | DXBC→SPIR-V translation gaps | vkd3d-shader primary, HLSLcc fallback; SPIR-V passthrough avoids naga |
 | Geometry/tessellation shaders | D3D11 runs them; compute emulation later for wgpu's backends |
-| Editor-only C# tooling (MA, VRCFury, lock-in) | Modular Avatar and VRCFury: rewritten in Rust (`avatar::tools`). The rest: .NET via our Unity API shim (§9), not started |
+| Editor-only C# tooling (MA, VRCFury, lock-in) | Modular Avatar and VRCFury: rewritten in Rust (`avatar::tools`). The rest: .NET via our Unity API shim (§9) |
 
 ## 6. Decisions
 
@@ -325,7 +329,9 @@ Still open:
 
 Goal: run the real C# of Modular Avatar, NDMF plugins, VRCFury, lilToon/Poiyomi editor
 scripts, so we inherit that ecosystem instead of rewriting it.
-**Not started**, and needed only for tools `avatar::tools` doesn't cover (Phase 6 status).
+Used only for tools `avatar::tools` doesn't cover (Phase 6 status). `dotnet/README.md` describes what
+was built; it differs from the plan below in that the worker is plain `dotnet unbound-tools.dll`
+(no hostfxr embedding), and gets the avatar's files over a pipe once instead of calling back per object.
 
 - **Process model:** a separate `dotnet-worker` child process (IPC to the Rust side), because
   CoreCLR can't be unloaded, has no per-plugin memory limits, and a StackOverflow kills its
