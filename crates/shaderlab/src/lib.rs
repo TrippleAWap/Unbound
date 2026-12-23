@@ -3,6 +3,7 @@
 //! kept verbatim for `shader-compiler`; `#pragma` lines are read by [`pragmas`]. Render-state
 //! commands are kept generic ([`StateCommand`]) and interpreted by the consumer.
 
+mod conditions;
 pub mod fixed;
 mod lex;
 pub mod pragmas;

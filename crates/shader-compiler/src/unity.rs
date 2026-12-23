@@ -201,8 +201,8 @@ impl Program {
     }
 }
 
-/// The defines Unity passes for a variant.
-pub fn defines(env: &Environment, req: &VariantRequest<'_>) -> Vec<(String, String)> {
+/// The defines Unity passes for every program.
+pub fn platform_defines(env: &Environment) -> Vec<(String, String)> {
     let mut d: Vec<(String, String)> = TIER_DEFINES
         .iter()
         .map(|k| (k.to_string(), "1".into()))
@@ -212,6 +212,12 @@ pub fn defines(env: &Environment, req: &VariantRequest<'_>) -> Vec<(String, Stri
     }
     d.push(("SHADER_API_D3D11".into(), "1".into()));
     d.push(("UNITY_VERSION".into(), UNITY_VERSION_2022_3.to_string()));
+    d
+}
+
+/// The defines Unity passes for a variant.
+pub fn defines(env: &Environment, req: &VariantRequest<'_>) -> Vec<(String, String)> {
+    let mut d = platform_defines(env);
     d.push(("SHADER_TARGET".into(), req.target.to_string()));
     d.push((req.stage.define().into(), "1".into()));
     for k in req.keywords {

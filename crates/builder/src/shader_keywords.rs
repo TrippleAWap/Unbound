@@ -628,6 +628,7 @@ mod tests {
     fn dynamic_branches_make_no_variants() {
         let p = shaderlab::pragmas::parse(
             "#pragma multi_compile _ KW_A\n#pragma dynamic_branch _ FOG_LINEAR\n#pragma dynamic_branch _ FOG_EXP\n#pragma dynamic_branch_local LOC_X LOC_Y\n",
+            &[],
         );
         let mut t = KeywordTable::default();
         let v = stage_variants(&p, KwStage::Fragment, &[], &mut t).unwrap();
@@ -645,6 +646,7 @@ mod tests {
     fn multi_compile_outer_to_inner_then_features_then_stereo() {
         let p = shaderlab::pragmas::parse(
             "#pragma multi_compile _ A B\n#pragma shader_feature F\n#pragma multi_compile_vertex _ V\n",
+            &[],
         );
         let mut t = KeywordTable::default();
         let v = stage_variants(&p, KwStage::Vertex, &[vec!["F".into()]], &mut t).unwrap();

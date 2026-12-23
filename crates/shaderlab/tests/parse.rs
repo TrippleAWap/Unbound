@@ -31,7 +31,7 @@ fn parses_reference_shaders() {
     let cmds: Vec<_> = p.state.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(cmds, ["Cull", "ZWrite"]);
     let src = s.program_source(sub, p).unwrap();
-    let pr = shaderlab::pragmas::parse(&src);
+    let pr = shaderlab::pragmas::parse(&src, &[]);
     assert_eq!(pr.vertex.as_deref(), Some("vert"));
     assert_eq!(pr.target, Some(30));
 

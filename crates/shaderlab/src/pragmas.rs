@@ -1,6 +1,9 @@
 //! `#pragma` directives of a program's text (entry points, target, keyword sets). Scanned
-//! textually after removing comments, like Unity's ShaderLab pre-pass; pragmas inside `#if`
-//! blocks are seen regardless of the condition.
+//! textually after removing comments, like Unity's ShaderLab pre-pass. As Unity documents, those
+//! inside `#if` count when the condition, worked out from the program's own `#define`s and the
+//! platform's, is met.
+
+use crate::conditions::Conditions;
 
 /// How a keyword set is declared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,8 +161,9 @@ fn parse_set(directive: &str, args: &[&str], position: usize) -> Option<KeywordS
     })
 }
 
-/// Reads the pragmas of a program's text.
-pub fn parse(text: &str) -> Pragmas {
+/// Reads the pragmas of a program's text. `platform`: what is defined before its first line.
+pub fn parse(text: &str, platform: &[(String, String)]) -> Pragmas {
+    let mut conditions = Conditions::new(platform);
     let mut p = Pragmas::default();
     for line in logical_lines(&strip_comments(text)) {
         let line = line.trim_start();
@@ -167,8 +171,12 @@ pub fn parse(text: &str) -> Pragmas {
             continue;
         };
         let Some(rest) = rest.trim_start().strip_prefix("pragma") else {
+            conditions.directive(rest);
             continue;
         };
+        if !conditions.active() {
+            continue;
+        }
         let words: Vec<&str> = rest.split_whitespace().collect();
         let Some((&directive, args)) = words.split_first() else {
             continue;
@@ -221,6 +229,7 @@ mod tests {
              #pragma shader_feature_local_fragment _EMISSION\n#pragma multi_compile_instancing\n\
              #pragma multi_compile __ \\\n  BAZ\n#pragma exclude_renderers gles\n\
              #pragma skip_variants FOG_EXP INSTANCING_ON\n",
+            &[],
         );
         assert_eq!(p.vertex.as_deref(), Some("vert"));
         assert_eq!(p.fragment.as_deref(), Some("frag"));
@@ -238,5 +247,21 @@ mod tests {
         assert_eq!(p.keyword_sets[2].position, 3);
         assert_eq!(p.exclude_renderers, ["gles"]);
         assert_eq!(p.skip_variants, ["FOG_EXP", "INSTANCING_ON"]);
+    }
+
+    #[test]
+    fn only_pragmas_whose_condition_is_met_count() {
+        let p = parse(
+            "#define BUILT_IN 1\n#define PIPE BUILT_IN\n\
+             #if PIPE == 2\n#pragma multi_compile _ URP\n#elif PIPE == BUILT_IN\n\
+             #pragma multi_compile _ BIRP\n#if UNITY_VERSION >= 600000\n\
+             #pragma multi_compile _ UNITY_6\n#else\n#pragma multi_compile _ UNITY_2022\n\
+             #endif\n#else\n#pragma multi_compile _ NONE\n#endif\n\
+             #ifndef WORLD\n#pragma skip_variants LIGHTMAP_ON\n#endif\n",
+            &[("UNITY_VERSION".into(), "202203".into())],
+        );
+        let sets: Vec<_> = p.keyword_sets.iter().map(|s| &s.keywords[1]).collect();
+        assert_eq!(sets, ["BIRP", "UNITY_2022"]);
+        assert_eq!(p.skip_variants, ["LIGHTMAP_ON"]);
     }
 }

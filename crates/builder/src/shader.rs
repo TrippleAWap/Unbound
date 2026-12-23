@@ -16,8 +16,8 @@ use serde_json::{Value as Json, json};
 use shader_compiler::entries::{BlobBuilder, CompiledVariant, VariantParams};
 use shader_compiler::unity::{
     BlockKind, Environment, FileHashes, Program, Stage, VariantRequest, compile_variant,
-    compile_variant_cached, compile_variant_keyed, off_platform_keywords, variant_key,
-    variant_key_cached,
+    compile_variant_cached, compile_variant_keyed, off_platform_keywords, platform_defines,
+    variant_key, variant_key_cached,
 };
 use shaderlab::{Arg, NormalPass, Pass, Property, PropertyKind, StateCommand, SubShader, fixed};
 use unity_assets::typehash::Md4;
@@ -825,6 +825,10 @@ struct PassPlan<'a> {
     mask: i64,
 }
 
+fn pragmas(source: &str, opts: &ShaderOptions) -> shaderlab::pragmas::Pragmas {
+    shaderlab::pragmas::parse(source, &platform_defines(&opts.env))
+}
+
 /// Enumerates a pass's variants, registering its keywords in `table` in Unity's order.
 fn plan_pass<'a>(
     shader: &shaderlab::Shader,
@@ -838,7 +842,7 @@ fn plan_pass<'a>(
         .as_ref()
         .ok_or("this fixed-function pass is not supported yet")?;
     let source = shader.program_source(sub, pass).expect("program present");
-    let pragmas = shaderlab::pragmas::parse(&source);
+    let pragmas = pragmas(&source, opts);
     let entries = stage_entries(&pragmas)?;
     let pass_target = pass_target(&pragmas);
     requirements(pass_target)?;
@@ -1152,7 +1156,7 @@ fn chain_keywords(name: &str, opts: &ShaderOptions) -> Vec<String> {
                 let Some(source) = shader.program_source(sub, p) else {
                     continue;
                 };
-                let pragmas = shaderlab::pragmas::parse(&source);
+                let pragmas = pragmas(&source, opts);
                 for (_, stage, ..) in stage_entries(&pragmas).unwrap_or_default() {
                     // A pass that can't be built is left out of the fallback too.
                     let _ = stage_variants(&pragmas, stage, &opts.material_keywords, &mut table);
@@ -1212,7 +1216,7 @@ pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, Str
                 Pass::Normal(p) => p,
                 Pass::Use(_) => unreachable!("inlined above"),
             };
-            let pragmas = (shader.program_source(sub, p)).map(|s| shaderlab::pragmas::parse(&s));
+            let pragmas = (shader.program_source(sub, p)).map(|s| pragmas(&s, opts));
             // Unity strips lightmap-baking Meta passes from player builds, but their keywords
             // still enter the shader's keyword table (Ref/Surface: EDITOR_VISUALIZATION).
             if is_meta(p) {
