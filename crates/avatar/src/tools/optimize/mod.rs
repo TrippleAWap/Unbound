@@ -2,6 +2,7 @@
 //! and meshes that are always shown together become one. Runs on a copy, after the avatar's tools.
 
 mod animated;
+mod constants;
 mod merging;
 mod shaders;
 mod shapes;
@@ -36,6 +37,8 @@ pub struct Optimized {
     pub project: Project,
     pub before: Cost,
     pub after: Cost,
+    /// Materials whose values became part of their shader.
+    pub simplified_materials: usize,
     /// Why something was left as it was.
     pub notes: Vec<String>,
 }
@@ -100,6 +103,7 @@ pub fn optimize(
             project: Project::clone(session.project()),
             before,
             after: before,
+            simplified_materials: 0,
             notes: vec![format!(
                 "nothing was optimized: animations inside {files} could need any of it"
             )],
@@ -131,6 +135,7 @@ pub fn optimize(
     moved.rename(&mut animators, w.project)?;
     animators.save(w.project)?;
     scene.finish().save(&mut project, &guid)?;
+    let simplified_materials = constants::compile_in(&mut project, &session, &animated)?;
 
     let session = Session::new(project, Path::new(""), prefab, meshes)?;
     let after = cost(&Scene::load(session.project(), &guid)?, &session);
@@ -138,6 +143,7 @@ pub fn optimize(
         project: Project::clone(session.project()),
         before,
         after,
+        simplified_materials,
         notes,
     })
 }

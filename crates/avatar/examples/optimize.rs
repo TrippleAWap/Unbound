@@ -43,6 +43,7 @@ fn main() -> Result<(), String> {
         "before {:?}\nafter  {:?}",
         optimized.before, optimized.after
     );
+    println!("{} materials simplified", optimized.simplified_materials);
     for note in &optimized.notes {
         println!("  {note}");
     }

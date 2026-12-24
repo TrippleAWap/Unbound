@@ -267,3 +267,91 @@ fn visemes_stay_where_the_descriptor_looks() {
     assert_eq!(shapes.channels.len(), 1);
     assert_eq!(shapes.channels[0].name, "Smile");
 }
+
+/// The shaders of an avatar whose only mesh has the red material, once it is optimized. The
+/// material's `_Glow` is 0.25.
+fn optimized_shaders(shaders: &[(&str, &str)], animates_glow: bool) -> (usize, Vec<String>) {
+    let mut w = Wardrobe::new();
+    w.wear("Skin");
+    let mut all = with_shaders(assets(PREFAB, &w.prefab));
+    for (i, (name, text)) in shaders.iter().enumerate() {
+        let guid = if i == 0 {
+            SOLID.into()
+        } else {
+            format!("{i:032}")
+        };
+        let path = format!("Assets/{name}.shader");
+        all.insert(guid, asset(&path, text.as_bytes().to_vec()));
+    }
+    let mut s = Session::new(Project::from_assets(all), Path::new("x"), PREFAB, None).unwrap();
+    s.apply(Op::AddToggle(toggle("Shine", &["Skin"]))).unwrap();
+    let mut project = Project::clone(s.project());
+    let clips = project.assets.values_mut();
+    for clip in clips.filter(|a| animates_glow && a.path.ends_with(".anim")) {
+        let text = String::from_utf8(clip.data.as_deref().unwrap().to_vec()).unwrap();
+        assert!(text.contains("classID: 1\n"), "{text}");
+        let text = text.replace("m_IsActive", "material._Glow");
+        clip.data = Some(
+            text.replace("classID: 1\n", "classID: 137\n")
+                .into_bytes()
+                .into(),
+        );
+    }
+    let optimized = optimize(&project, PREFAB, None).unwrap();
+    let assets = optimized.project.assets.values();
+    let made = assets.filter(|a| a.path.ends_with(".shader"));
+    let made = made.map(|a| String::from_utf8(a.data.as_deref().unwrap().to_vec()).unwrap());
+    let made = made.filter(|text| !shaders.iter().any(|(_, known)| known == text));
+    (
+        optimized.simplified_materials,
+        made.filter(|text| text.contains("CGPROGRAM") || text.contains("UsePass"))
+            .collect(),
+    )
+}
+
+fn glowing(name: &str, passes: &str) -> String {
+    format!(
+        "Shader \"{name}\" {{ Properties {{ _Glow (\"\", Float) = 0\n _Dim (\"\", Float) = 2\n \
+         [PerRendererData] _Own (\"\", Float) = 3 }} SubShader {{ {passes} }} }}"
+    )
+}
+
+const PASS: &str = "Pass { Name \"MAIN\"\nCGPROGRAM\n#pragma vertex vert\nENDCG\n}";
+
+#[test]
+fn values_nothing_animates_become_part_of_the_shader() {
+    let glow = glowing("Glow", PASS);
+    let (count, made) = optimized_shaders(&[("Glow", &glow)], false);
+    assert_eq!((count, made.len()), (1, 1));
+    assert!(made[0].contains("#pragma unbound_constant _Glow 0.25\n"));
+    assert!(made[0].contains("#pragma unbound_constant _Dim 2.0\n"));
+    assert!(!made[0].contains("_constant _Own"));
+
+    let (_, made) = optimized_shaders(&[("Glow", &glow)], true);
+    assert!(!made[0].contains("_constant _Glow"));
+    assert!(made[0].contains("#pragma unbound_constant _Dim 2.0\n"));
+}
+
+#[test]
+fn shaders_whose_passes_another_uses_get_the_values_too() {
+    let user = glowing("User", "UsePass \"Library/MAIN\"");
+    let library = glowing("Library", PASS);
+    let (count, made) = optimized_shaders(&[("User", &user), ("Library", &library)], false);
+    assert_eq!((count, made.len()), (1, 2));
+    let library = made.iter().find(|s| s.contains(PASS_START)).unwrap();
+    let name = library.split('"').nth(1).unwrap();
+    assert!(name.starts_with("Library "), "{name}");
+    let user = made.iter().find(|s| s.contains("UsePass")).unwrap();
+    assert!(user.contains(&format!("UsePass \"{name}/MAIN\"")), "{user}");
+}
+
+const PASS_START: &str = "CGPROGRAM\n#pragma unbound_constant _Glow 0.25\n";
+
+#[test]
+fn locked_and_surface_shaders_stay() {
+    let locked = glowing("Hidden/Locked/Glow", PASS);
+    let surface = glowing("Glow", &PASS.replace("vertex vert", "surface surf Lambert"));
+    for text in [locked, surface] {
+        assert_eq!(optimized_shaders(&[("Glow", &text)], false), (0, vec![]));
+    }
+}

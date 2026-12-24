@@ -1,9 +1,9 @@
 //! What the avatar's animations do to its objects and renderers. Names are kept as the hashes
 //! that Unity finds things by: a clip can have other names than the avatar, with the same hash.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use import::clip_build::{RendererValue, crc32};
+use import::clip_build::{PROPERTY_NAME_BITS, RendererValue, crc32, property_name_hash};
 use import::project::Project;
 
 use super::super::animators::Animators;
@@ -31,6 +31,8 @@ pub(super) struct OfRenderer {
 pub(super) struct Animated {
     active: HashMap<NameHash, Timeline>,
     renderers: HashMap<NameHash, OfRenderer>,
+    /// The names of all material properties, whatever renders with them.
+    properties: HashSet<NameHash>,
 }
 
 impl Animated {
@@ -38,6 +40,9 @@ impl Animated {
         let mut all = Animated::default();
         animators.visit_curves(project, &mut |a| {
             let path = name_hash(a.path);
+            if let Some(RendererValue::Property(hash)) = RendererValue::set_by(a.attribute) {
+                all.properties.insert(hash & PROPERTY_NAME_BITS);
+            }
             let timeline = if a.class_id == GAME_OBJECT && a.attribute == ACTIVE {
                 all.active.entry(path).or_default()
             } else if a.class_id == SKINNED_MESH {
@@ -62,6 +67,10 @@ impl Animated {
 
     pub fn renderer(&self, path: &str) -> Option<&OfRenderer> {
         self.renderers.get(&name_hash(path))
+    }
+
+    pub fn is_property_animated(&self, name: &str) -> bool {
+        self.properties.contains(&property_name_hash(name))
     }
 
     pub fn shape(&self, path: &str, shape: &str) -> Option<&Timeline> {
