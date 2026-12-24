@@ -14,8 +14,9 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 1
 
-# For daily work: an edit only compiles what it changed again. Our crates are optimized little,
-# which cuts rebuilds by a third; opening an avatar takes as long, as its cost is in dependencies. `cargo build --profile fast -p editor`
+# For daily work: an edit only compiles what it changed again. Light optimization of our own crates
+# cuts rebuilds by about a third, and opening an avatar takes as long as with full optimization.
+# `cargo build --profile fast -p editor`
 [profile.fast]
 inherits = "release"
 incremental = true
