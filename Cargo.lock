@@ -148,7 +148,7 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "avatar"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "builder",
  "dotnet-host",
@@ -222,7 +222,7 @@ dependencies = [
 
 [[package]]
 name = "builder"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "lz4_flex",
  "serde_json",
@@ -514,7 +514,7 @@ dependencies = [
 
 [[package]]
 name = "dotnet-host"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "import",
  "serde",
@@ -546,7 +546,7 @@ dependencies = [
 
 [[package]]
 name = "editor"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "avatar",
  "builder",
@@ -1080,7 +1080,7 @@ dependencies = [
 
 [[package]]
 name = "import"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "bevy_mikktspace",
  "builder",
@@ -1346,7 +1346,7 @@ checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
 
 [[package]]
 name = "mcp-server"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "avatar",
  "import",
@@ -2173,7 +2173,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "renderer"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "builder",
  "import",
@@ -2317,14 +2317,14 @@ dependencies = [
 
 [[package]]
 name = "shader-compiler"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "unity-format",
 ]
 
 [[package]]
 name = "shaderlab"
-version = "0.0.1"
+version = "0.0.2"
 
 [[package]]
 name = "shlex"
@@ -2867,7 +2867,7 @@ checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "unity-format"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "lz4_flex",
  "lzma-rs",
@@ -2948,7 +2948,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vrchat-api"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "serde_json",
  "windows",
