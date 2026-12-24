@@ -1,3 +1,4 @@
+using UnityEngine.Experimental.Rendering;
 using UnityShim.Assets;
 
 namespace UnityEngine;
@@ -27,6 +28,11 @@ public static class SystemInfo
     public static string graphicsDeviceName => "Direct3D 11";
     public static Rendering.GraphicsDeviceType graphicsDeviceType => Rendering.GraphicsDeviceType.Direct3D11;
     public static string operatingSystem => "Windows";
+    public static bool supportsComputeShaders => false;
+    public static int maxTextureSize => 16384;
+    public static GraphicsFormat GetCompatibleFormat(GraphicsFormat format, FormatUsage usage) =>
+        usage == FormatUsage.Sample ? format : GraphicsFormatUtility.Drawable(format);
+    public static bool IsFormatSupported(GraphicsFormat format, FormatUsage usage) => GetCompatibleFormat(format, usage) == format;
 }
 
 public enum LogType { Error, Assert, Warning, Log, Exception }

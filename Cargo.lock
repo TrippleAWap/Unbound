@@ -156,6 +156,7 @@ dependencies = [
  "renderer",
  "serde",
  "serde_json",
+ "shader-compiler",
  "shaderlab",
  "unity-format",
  "vrchat-api",

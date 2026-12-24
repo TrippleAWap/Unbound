@@ -18,6 +18,13 @@ public class Rigidbody : Component
 
 public class Collider : Component
 {
+    private protected override YamlNode NewNode()
+    {
+        var made = base.NewNode();
+        made.Add("m_Enabled", YamlNode.Scalar(1));
+        return made;
+    }
+
     public bool enabled
     {
         get => Node.Bool("m_Enabled");
@@ -117,6 +124,13 @@ public struct ClothSphereColliderPair(SphereCollider? first, SphereCollider? sec
 
 public class Cloth : Component
 {
+    private protected override YamlNode NewNode()
+    {
+        var made = base.NewNode();
+        made.Add("m_Enabled", YamlNode.Scalar(1));
+        return made;
+    }
+
     public bool enabled
     {
         get => Node.Bool("m_Enabled");

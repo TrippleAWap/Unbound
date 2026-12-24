@@ -46,6 +46,9 @@ public static class ImportedAssets
         [".fbx"] = (919132149155446097, typeof(GameObject)),
     };
 
+    /// <summary>What image files hold when they are imported as a cube.</summary>
+    public const long CubemapId = 8900000;
+
     private static readonly Dictionary<string, Type> Importers = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Has files of a tool's own formats read by its importer.</summary>
@@ -101,7 +104,7 @@ public static class ImportedAssets
                 shader.Read(VirtualFiles.ReadText(file.Path));
                 break;
             case Texture texture:
-                (texture.width, texture.height) = AssetStore.TextureSize(file.Guid);
+                texture.Describe(AssetStore.TextureInfo(file.Guid));
                 break;
         }
         return made;

@@ -203,6 +203,8 @@ public sealed class AssetFile
             return scripted ??= ImportedAssets.RunImporter(this, id);
         if (id == ImportedAssets.MainId(Path))
             expected = ImportedAssets.TypeOf(Path);
+        else if (id == ImportedAssets.CubemapId)
+            expected = typeof(Cubemap);
         if (imported.TryGetValue((id, expected), out var known))
             return known;
         var made = ImportedAssets.Load(this, id, expected);

@@ -7,7 +7,8 @@ pub use builder::pack::{Compression, PackOptions, Packed};
 use import::pack_source::{PackageSource, ShaderDirs};
 use import::project::Project;
 
-use crate::{ToolHost, external, tools};
+use crate::tools::{self, Applied};
+use crate::{ToolHost, external};
 
 /// Where a build finds shader sources and keeps its caches.
 #[derive(Clone)]
@@ -20,28 +21,43 @@ pub struct Dirs {
     pub tools: Option<ToolHost>,
 }
 
-/// Packs `prefab` of `project` (a copy is converted; the caller's is left alone), with Modular
-/// Avatar's and VRCFury's components applied and the user's tools run.
+/// A copy of `project` with Modular Avatar's and VRCFury's components on `prefab` applied and the
+/// user's tools run on it, as avatars are uploaded.
+pub fn apply_tools(project: &Project, prefab: &str, dirs: &Dirs) -> Result<Applied, String> {
+    let applied = tools::apply(project, prefab, Some(&dirs.meshes))
+        .map_err(|e| format!("applying the avatar's tools: {e}"))?;
+    let Some(host) = &dirs.tools else {
+        return Ok(applied.unwrap_or_else(|| Applied {
+            project: project.clone(),
+            notes: Vec::new(),
+        }));
+    };
+    let (project, mut notes) = match &applied {
+        Some(a) => (&a.project, a.notes.clone()),
+        None => (project, Vec::new()),
+    };
+    let run = external::run(host, project, prefab, dirs)
+        .map_err(|e| format!("running your Unity tools: {e}"))?;
+    // Lock-in tools make shaders.
+    run.project
+        .write_shader_sources(&dirs.shaders.project_root)?;
+    notes.extend(run.notes);
+    Ok(Applied {
+        project: run.project,
+        notes,
+    })
+}
+
+/// Packs `prefab` of `project`, after [`apply_tools`]; the caller's project is left alone.
 pub fn build(
     project: &Project,
     prefab: &str,
     dirs: &Dirs,
     options: &PackOptions,
 ) -> Result<Packed, String> {
-    let applied = tools::apply(project, prefab, Some(&dirs.meshes))
-        .map_err(|e| format!("applying the avatar's tools: {e}"))?;
-    let (mut project, mut notes) = match applied {
-        Some(a) => (a.project, a.notes),
-        None => (project.clone(), Vec::new()),
-    };
+    let Applied { mut project, notes } = apply_tools(project, prefab, dirs)?;
     let mut shaders = dirs.shaders.clone();
-    if let Some(host) = &dirs.tools {
-        let run = external::run(host, &project, prefab, &dirs.meshes);
-        let run = run.map_err(|e| format!("running your Unity tools: {e}"))?;
-        project = run.project;
-        notes.extend(run.notes);
-        // Lock-in tools make shaders.
-        project.write_shader_sources(&shaders.project_root)?;
+    if dirs.tools.is_some() {
         shaders = ShaderDirs::new(
             &project,
             shaders.project_root,

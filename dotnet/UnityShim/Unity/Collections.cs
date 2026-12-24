@@ -19,19 +19,39 @@ namespace Unity.Collections
 
     /// <summary>Memory the garbage collector owns but does not move, so pointers to it stay good for
     /// as long as an array is in use. Disposing only lets go of it.</summary>
-    public struct NativeArray<T> : IDisposable, IEnumerable<T>, IEquatable<NativeArray<T>> where T : struct
+    public unsafe struct NativeArray<T> : IDisposable, IEnumerable<T>, IEquatable<NativeArray<T>> where T : struct
     {
-        private T[]? items;
-        private readonly int start;
+        /// <summary>Keeps the memory alive; always pinned.</summary>
+        private Array? owner;
+        private readonly byte* start;
 
-        private NativeArray(T[]? items, int start, int length) => (this.items, this.start, Length) = (items, start, length);
+        private NativeArray(Array? owner, byte* start, int length)
+        {
+            (this.owner, Length) = (owner, length);
+            this.start = start;
+        }
+
         public NativeArray(int length, Allocator allocator, NativeArrayOptions options = NativeArrayOptions.ClearMemory)
-            : this(GC.AllocateArray<T>(length, pinned: true), 0, length) { }
+        {
+            var items = GC.AllocateArray<T>(length, pinned: true);
+            // SAFETY: pinned memory doesn't move, and owner keeps it.
+            start = (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(items));
+            (owner, Length) = (items, length);
+        }
         public NativeArray(T[] source, Allocator allocator) : this(source.Length, allocator) => CopyFrom(source);
         public NativeArray(NativeArray<T> source, Allocator allocator) : this(source.Length, allocator) => CopyFrom(source);
 
+        /// <summary>Shows pinned bytes as items: writing to one changes the other.</summary>
+        internal static NativeArray<T> Over(byte[] pinned, int from, int bytes)
+        {
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(from + bytes, pinned.Length);
+            // SAFETY: inside of the array, whose memory the caller had pinned.
+            var start = (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(pinned)) + from;
+            return new(pinned, start, bytes / Unsafe.SizeOf<T>());
+        }
+
         public int Length { get; private set; }
-        public readonly bool IsCreated => items is not null;
+        public readonly bool IsCreated => owner is not null;
 
         public readonly T this[int index]
         {
@@ -39,14 +59,15 @@ namespace Unity.Collections
             set => AsSpan()[index] = value;
         }
 
-        public readonly Span<T> AsSpan() => items.AsSpan(start, Length);
+        // SAFETY: start leads to Length items for as long as owner is kept.
+        public readonly Span<T> AsSpan() => new(start, Length);
         public readonly ReadOnlySpan<T> AsReadOnlySpan() => AsSpan();
         public readonly ReadOnly AsReadOnly() => new(this);
 
         public readonly NativeArray<T> GetSubArray(int start, int length)
         {
             ArgumentOutOfRangeException.ThrowIfGreaterThan(start + length, Length);
-            return new(items, this.start + start, length);
+            return new(owner, this.start + (long)start * Unsafe.SizeOf<T>(), length);
         }
 
         public readonly NativeSlice<T> Slice() => new(this);
@@ -64,20 +85,23 @@ namespace Unity.Collections
         public static void Copy(NativeArray<T> source, int from, NativeArray<T> target, int to, int length) =>
             source.AsSpan().Slice(from, length).CopyTo(target.AsSpan()[to..]);
 
-        public void Dispose() => (items, Length) = (null, 0);
+        public void Dispose() => (owner, Length) = (null, 0);
         public Jobs.JobHandle Dispose(Jobs.JobHandle after)
         {
             Dispose();
             return after;
         }
 
-        public readonly IEnumerator<T> GetEnumerator() =>
-            ((IEnumerable<T>)new ArraySegment<T>(items ?? [], start, Length)).GetEnumerator();
+        public readonly IEnumerator<T> GetEnumerator()
+        {
+            for (var i = 0; i < Length; i++)
+                yield return this[i];
+        }
         readonly IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
         public readonly bool Equals(NativeArray<T> other) =>
-            ReferenceEquals(items, other.items) && start == other.start && Length == other.Length;
+            start == other.start && Length == other.Length;
         public override readonly bool Equals(object? other) => other is NativeArray<T> a && Equals(a);
-        public override readonly int GetHashCode() => HashCode.Combine(items, start, Length);
+        public override readonly int GetHashCode() => HashCode.Combine((nint)start, Length);
         public static bool operator ==(NativeArray<T> a, NativeArray<T> b) => a.Equals(b);
         public static bool operator !=(NativeArray<T> a, NativeArray<T> b) => !a.Equals(b);
         public static implicit operator ReadOnlySpan<T>(NativeArray<T> source) => source.AsReadOnlySpan();

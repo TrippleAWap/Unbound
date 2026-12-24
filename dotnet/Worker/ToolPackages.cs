@@ -35,19 +35,19 @@ internal sealed class ToolPackages
            select $"UNITY_{version.Item1}_{minor}_OR_NEWER",
     ];
 
-    /// <summary>The program that runs the tools does the work of these itself, before it starts them.</summary>
-    private static readonly string[] AlreadyApplied = ["nadena.dev.modular-avatar", "com.vrcfury.vrcfury"];
-
     private readonly Dictionary<string, string> versions = new(StringComparer.Ordinal);
+    private readonly string[] ignored;
+
+    private ToolPackages(string[] ignored) => this.ignored = ignored;
 
     public Dictionary<string, ToolAssembly> Assemblies { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, Library> Libraries { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public bool HasVrcSdk => Libraries.ContainsKey("VRCSDKBase");
 
-    public static ToolPackages Open(IEnumerable<string> folders)
+    public static ToolPackages Open(IEnumerable<string> folders, string[] ignored)
     {
-        var packages = new ToolPackages();
+        var packages = new ToolPackages(ignored);
         var mounted = new List<string>();
         foreach (var folder in folders)
             packages.Mount(folder, mounted);
@@ -88,7 +88,7 @@ internal sealed class ToolPackages
     {
         using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(folder, "package.json")));
         var name = Text(manifest.RootElement, "name") ?? Path.GetFileName(folder);
-        if (AlreadyApplied.Contains(name))
+        if (ignored.Contains(name))
             return;
         versions[name] = Text(manifest.RootElement, "version") ?? "0.0.0";
         MountAt($"Packages/{name}", folder, mounted);

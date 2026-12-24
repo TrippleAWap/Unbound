@@ -1,13 +1,15 @@
 using System.Buffers.Binary;
 using System.Text;
 using System.Text.Json;
+using UnityShim.Assets;
 
 namespace UnboundTools;
 
 internal sealed record AssetEntry(string Guid, string Path);
 
 /// <summary>What the program that started the worker wants done.</summary>
-internal sealed record Job(string Prefab, AssetEntry[] Assets, string[] Tools, string Cache);
+/// <param name="Applied">Packages whose work it has done already.</param>
+internal sealed record Job(string Prefab, AssetEntry[] Assets, string[] Tools, string Cache, string[]? Applied);
 
 internal sealed record ChangedAsset(string Guid, string Path, int Size, string? Meta);
 
@@ -21,10 +23,11 @@ internal sealed class Channel(Stream input, Stream output) : IDisposable
     {
         Content = 1,
         Meta = 2,
-        TextureSize = 3,
+        TextureInfo = 3,
         Done = 4,
         Mesh = 5,
         TexturePixels = 6,
+        Graphics = 7,
     }
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -38,10 +41,16 @@ internal sealed class Channel(Stream input, Stream output) : IDisposable
     public byte[] Mesh(string guid) => Question(Ask.Mesh, guid);
     public byte[] TexturePixels(string guid) => Question(Ask.TexturePixels, guid);
 
-    public (int Width, int Height) TextureSize(string guid)
+    public byte[] Graphics(byte[] command) => Question(Ask.Graphics, command);
+
+    public ImportedTexture TextureInfo(string guid)
     {
-        var answer = Question(Ask.TextureSize, guid);
-        return (BinaryPrimitives.ReadInt32LittleEndian(answer), BinaryPrimitives.ReadInt32LittleEndian(answer.AsSpan(4)));
+        var answer = Question(Ask.TextureInfo, guid);
+        int Number(int index) => BinaryPrimitives.ReadInt32LittleEndian(answer.AsSpan(index * sizeof(int)));
+        return new(
+            Width: Number(0), Height: Number(1), HasMipmaps: Number(2) != 0, IsSrgb: Number(3) != 0, Filter: Number(4),
+            WrapU: Number(5), WrapV: Number(6), Aniso: Number(7), MipBias: BitConverter.Int32BitsToSingle(Number(8)),
+            IsReadable: Number(9) != 0, IsStreaming: Number(10) != 0);
     }
 
     public void Finish(Report report, IEnumerable<byte[]> contents)
@@ -52,11 +61,13 @@ internal sealed class Channel(Stream input, Stream output) : IDisposable
         output.Flush();
     }
 
-    private byte[] Question(Ask ask, string guid)
+    private byte[] Question(Ask ask, string guid) => Question(ask, Encoding.ASCII.GetBytes(guid));
+
+    private byte[] Question(Ask ask, byte[] body)
     {
         lock (turn)
         {
-            WriteFrame(ask, Encoding.ASCII.GetBytes(guid));
+            WriteFrame(ask, body);
             output.Flush();
             return ReadFrame();
         }

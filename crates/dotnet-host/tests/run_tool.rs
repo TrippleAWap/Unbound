@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use dotnet_host::{Assets, Changed, Host, Outcome};
+use dotnet_host::{Assets, Changed, Host, Outcome, TextureInfo};
 use import::clip_build::crc32;
 use import::mesh_cache;
 use unity_assets::classes::Aabb;
@@ -35,8 +35,8 @@ impl Assets for Avatar {
         Cow::Borrowed(&[])
     }
 
-    fn texture_size(&self, _: &str) -> (u32, u32) {
-        (0, 0)
+    fn texture_info(&self, _: &str) -> TextureInfo {
+        TextureInfo::default()
     }
 
     fn mesh(&self, guid: &str) -> Vec<u8> {
@@ -45,6 +45,10 @@ impl Assets for Avatar {
 
     fn texture_pixels(&self, _: &str) -> Vec<u8> {
         Vec::new()
+    }
+
+    fn graphics(&self, _: &[u8]) -> Result<Vec<u8>, String> {
+        Err("there is no graphics card here".into())
     }
 }
 

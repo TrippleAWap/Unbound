@@ -5,6 +5,20 @@ namespace UnityEngine;
 
 public class Renderer : Component
 {
+    private protected override YamlNode NewNode()
+    {
+        var made = base.NewNode();
+        made.Add("m_Enabled", YamlNode.Scalar(1));
+        made.Add("m_CastShadows", YamlNode.Scalar(1));
+        made.Add("m_ReceiveShadows", YamlNode.Scalar(1));
+        made.Add("m_DynamicOccludee", YamlNode.Scalar(1));
+        made.Add("m_MotionVectors", YamlNode.Scalar(1));
+        made.Add("m_LightProbeUsage", YamlNode.Scalar(1));
+        made.Add("m_ReflectionProbeUsage", YamlNode.Scalar(1));
+        made.Add("m_RenderingLayerMask", YamlNode.Scalar(1));
+        return made;
+    }
+
     public bool enabled
     {
         get => Node.Bool("m_Enabled");

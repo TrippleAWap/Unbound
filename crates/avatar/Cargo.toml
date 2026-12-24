@@ -12,10 +12,10 @@ dotnet-host = { path = "../dotnet-host" }
 builder = { path = "../builder" }
 import = { path = "../import" }
 shaderlab = { path = "../shaderlab" }
+renderer = { path = "../renderer" }
+shader-compiler = { path = "../shader-compiler" }
 unity-format = { path = "../unity-format" }
 vrchat-api = { path = "../vrchat-api", features = ["upload"] }
 
 [dev-dependencies]
 vrchat-api = { path = "../vrchat-api", features = ["fake"] }
-# Plays built avatars' animators in tests.
-renderer = { path = "../renderer" }

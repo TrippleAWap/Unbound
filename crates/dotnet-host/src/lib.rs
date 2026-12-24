@@ -17,6 +17,8 @@ const WORKER: &str = "unbound-tools.dll";
 const FOLDER: &str = "tools-host";
 /// Names another worker, for development.
 const WORKER_VARIABLE: &str = "UNBOUND_TOOLS_HOST";
+/// Names a file to write what the tools said to, for finding out what went wrong.
+const LOG_VARIABLE: &str = "UNBOUND_TOOLS_LOG";
 /// Tools can loop forever, and their first run compiles them.
 const TIME_LIMIT: Duration = Duration::from_secs(15 * 60);
 /// 6 GiB, in the hexadecimal .NET reads.
@@ -34,18 +36,52 @@ pub struct Host {
     pub cache: PathBuf,
 }
 
+/// What a texture is once imported.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TextureInfo {
+    pub size: (u32, u32),
+    pub mipmaps: bool,
+    pub srgb: bool,
+    pub filter: u32,
+    pub wrap: [i32; 2],
+    pub aniso: i32,
+    pub mip_bias: f32,
+    pub readable: bool,
+    pub streaming: bool,
+}
+
+impl TextureInfo {
+    fn encode(&self) -> Vec<u8> {
+        let numbers = [
+            self.size.0,
+            self.size.1,
+            u32::from(self.mipmaps),
+            u32::from(self.srgb),
+            self.filter,
+            self.wrap[0] as u32,
+            self.wrap[1] as u32,
+            self.aniso as u32,
+            self.mip_bias.to_bits(),
+            u32::from(self.readable),
+            u32::from(self.streaming),
+        ];
+        numbers.map(u32::to_le_bytes).concat()
+    }
+}
+
 /// What a tool can ask of the avatar's project.
 pub trait Assets {
     /// GUIDs and paths of every asset with content.
     fn list(&self) -> Vec<(&str, &str)>;
     fn content(&self, guid: &str) -> Cow<'_, [u8]>;
     fn meta(&self, guid: &str) -> Cow<'_, [u8]>;
-    /// The size a texture has once imported.
-    fn texture_size(&self, guid: &str) -> (u32, u32);
+    fn texture_info(&self, guid: &str) -> TextureInfo;
     /// An asset's mesh as `import::mesh_cache` encodes it; empty when it has none.
     fn mesh(&self, guid: &str) -> Vec<u8>;
     /// The RGBA pixels of an imported texture, bottom row first; empty when it can't be read.
     fn texture_pixels(&self, guid: &str) -> Vec<u8>;
+    /// Does what tools need a graphics card for: a command in JSON after its length, then bytes.
+    fn graphics(&self, command: &[u8]) -> Result<Vec<u8>, String>;
 }
 
 /// An asset a tool made or changed.
@@ -143,6 +179,12 @@ impl Host {
         done.store(true, Ordering::Relaxed);
         let ran_out = watch.join().unwrap_or(false);
         let said = errors.join().unwrap_or_default();
+        if let (Some(file), Ok(outcome)) = (std::env::var_os(LOG_VARIABLE), &talked) {
+            let text = [&outcome.failures[..], &outcome.log[..]]
+                .concat()
+                .join("\n");
+            std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
+        }
         talked.map_err(|e| match (ran_out, said.is_empty()) {
             (true, _) => format!(
                 "the tools took longer than {} minutes",
@@ -217,14 +259,18 @@ fn talk(
         match ask[0] {
             1 => write_frame(&mut to, &assets.content(guid()?))?,
             2 => write_frame(&mut to, &assets.meta(guid()?))?,
-            3 => {
-                let (width, height) = assets.texture_size(guid()?);
-                let size = [width.to_le_bytes(), height.to_le_bytes()].concat();
-                write_frame(&mut to, &size)?;
-            }
+            3 => write_frame(&mut to, &assets.texture_info(guid()?).encode())?,
             4 => return finish(&mut from, serde_json::from_slice(&body)?),
             5 => write_frame(&mut to, &assets.mesh(guid()?))?,
             6 => write_frame(&mut to, &assets.texture_pixels(guid()?))?,
+            7 => {
+                let mut answer = vec![1];
+                match assets.graphics(&body) {
+                    Ok(made) => answer.extend(made),
+                    Err(why) => answer = [&[0], why.as_bytes()].concat(),
+                }
+                write_frame(&mut to, &answer)?;
+            }
             other => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,

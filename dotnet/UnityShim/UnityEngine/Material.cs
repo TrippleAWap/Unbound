@@ -21,7 +21,29 @@ public class Material : Object
         source.FindReferences();
         Bind(source.ClassId, source.Node.Clone(), null, 0);
         name = source.name;
+        CopyContentFrom(source);
     }
+
+    // Materials can't save these.
+    private Dictionary<string, Matrix4x4>? matrices;
+
+    private protected override void CopyContentFrom(Object other) =>
+        matrices = ((Material)other).matrices is { } theirs ? new(theirs) : null;
+
+    /// <summary>Rows, one after another.</summary>
+    internal Dictionary<string, float[]> Matrices => (matrices ?? []).ToDictionary(
+        m => m.Key, m => Enumerable.Range(0, 16).Select(i => m.Value[i / 4, i % 4]).ToArray());
+
+    internal Dictionary<string, float> FloatValues => Named(
+        [Floats, Ints], p => p.Type is ShaderPropertyType.Float or ShaderPropertyType.Range or ShaderPropertyType.Int,
+        n => HasInteger(n) ? GetInteger(n) : GetFloat(n));
+    internal Dictionary<string, Color> Vectors => Named(
+        [Colors], p => p.Type is ShaderPropertyType.Color or ShaderPropertyType.Vector, GetColor);
+
+    private Dictionary<string, T> Named<T>(string[] lists, Predicate<ShaderProperty> isKind, Func<string, T> value) =>
+        Saved.Keys.Where(k => lists.Contains(k.List)).Select(k => k.Name)
+            .Union(KnownShader is { } s ? s.Source.Properties.FindAll(isKind).Select(p => p.Name) : [])
+            .ToDictionary(n => n, value);
 
     private protected override YamlNode NewNode()
     {
@@ -149,13 +171,20 @@ public class Material : Object
         set => SetField("m_LightmapFlags", YamlNode.Scalar((int)value));
     }
 
-    public bool HasProperty(string name) =>
+    /// <summary>The texture whose scale and offset <paramref name="name"/> stands for, as in <c>_MainTex_ST</c>.</summary>
+    private string? PlacedBy(string name) =>
+        name.EndsWith("_ST", StringComparison.Ordinal) && name[..^3] is var texture
+        && (HasTexture(texture) || Saved.ContainsKey((Textures, texture))) ? texture : null;
+
+    public bool HasProperty(string name) => PlacedBy(name) is not null || IsOwnProperty(name);
+    private bool IsOwnProperty(string name) =>
         KnownShader != null ? Declared(name) is not null : new[] { Floats, Ints, Colors, Textures }.Any(l => Saved.ContainsKey((l, name)));
     public bool HasProperty(int id) => HasProperty(Shader.PropertyName(id));
     public bool HasFloat(string name) => Declared(name)?.Type is ShaderPropertyType.Float or ShaderPropertyType.Range;
     public bool HasInt(string name) => HasFloat(name);
     public bool HasInteger(string name) => Declared(name)?.Type == ShaderPropertyType.Int;
-    public bool HasColor(string name) => Declared(name)?.Type is ShaderPropertyType.Color or ShaderPropertyType.Vector;
+    public bool HasColor(string name) =>
+        Declared(name)?.Type is ShaderPropertyType.Color or ShaderPropertyType.Vector || PlacedBy(name) is not null;
     public bool HasVector(string name) => HasColor(name);
     public bool HasTexture(string name) => Declared(name)?.Type == ShaderPropertyType.Texture;
 
@@ -168,8 +197,21 @@ public class Material : Object
         Saved.TryGetValue((Ints, name), out var value) ? (int)value.AsLong() : (int)(Declared(name)?.Default.x ?? 0);
     public void SetInteger(string name, int value) => Save(Ints, name, YamlNode.Scalar(value));
     public Color GetColor(string name) =>
-        Saved.TryGetValue((Colors, name), out var value) ? YamlValues.Color(value) : Declared(name)?.Default ?? default;
-    public void SetColor(string name, Color value) => Save(Colors, name, YamlValues.Of(value));
+        PlacedBy(name) is { } texture ? Placement(texture)
+        : Saved.TryGetValue((Colors, name), out var value) ? YamlValues.Color(value) : Declared(name)?.Default ?? default;
+    public void SetColor(string name, Color value)
+    {
+        if (PlacedBy(name) is { } texture)
+            SaveTexture(texture, TextureReference(texture), new(value.r, value.g), new(value.b, value.a));
+        else
+            Save(Colors, name, YamlValues.Of(value));
+    }
+
+    private Vector4 Placement(string texture)
+    {
+        var (scale, offset) = (GetTextureScale(texture), GetTextureOffset(texture));
+        return new(scale.x, scale.y, offset.x, offset.y);
+    }
     public Vector4 GetVector(string name) => GetColor(name);
     public void SetVector(string name, Vector4 value) => SetColor(name, value);
 
@@ -179,6 +221,14 @@ public class Material : Object
     public void SetColor(int id, Color value) => SetColor(Shader.PropertyName(id), value);
     public Vector4 GetVector(int id) => GetVector(Shader.PropertyName(id));
     public void SetVector(int id, Vector4 value) => SetVector(Shader.PropertyName(id), value);
+    public int GetInt(int id) => GetInt(Shader.PropertyName(id));
+    public void SetInt(int id, int value) => SetInt(Shader.PropertyName(id), value);
+    public int GetInteger(int id) => GetInteger(Shader.PropertyName(id));
+    public void SetInteger(int id, int value) => SetInteger(Shader.PropertyName(id), value);
+    public Matrix4x4 GetMatrix(string name) => matrices?.GetValueOrDefault(name) ?? default;
+    public void SetMatrix(string name, Matrix4x4 value) => (matrices ??= [])[name] = value;
+    public Matrix4x4 GetMatrix(int id) => GetMatrix(Shader.PropertyName(id));
+    public void SetMatrix(int id, Matrix4x4 value) => SetMatrix(Shader.PropertyName(id), value);
     public Texture? GetTexture(int id) => GetTexture(Shader.PropertyName(id));
     public void SetTexture(int id, Texture? value) => SetTexture(Shader.PropertyName(id), value);
 

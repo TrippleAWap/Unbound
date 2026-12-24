@@ -21,12 +21,13 @@ void Note(string text)
 Debug.Sink = (type, text) => Note($"{type}: {text}");
 
 var job = channel.ReadJob();
-AssetStore.TextureSize = channel.TextureSize;
+AssetStore.TextureInfo = channel.TextureInfo;
+GraphicsCard.Run = channel.Graphics;
 AssetStore.EncodedMesh = channel.Mesh;
 AssetStore.TexturePixels = channel.TexturePixels;
 
 var failures = new List<string>();
-var packages = ToolPackages.Open(job.Tools);
+var packages = ToolPackages.Open(job.Tools, job.Applied ?? []);
 foreach (var (guid, path) in job.Assets)
 {
     // As in a Unity project: an avatar's old copy of a shader gives way to the installed one.
@@ -43,7 +44,6 @@ Note($"loaded {loaded.Count} assemblies");
 var file = AssetStore.Load(job.Prefab) ?? throw new InvalidDataException("the avatar isn't among the assets");
 SceneManager.Scene = file;
 var avatar = file.MainObject as GameObject ?? throw new InvalidDataException("the avatar has no root object");
-UnsupportedSettings.TurnOff(avatar, failures);
 BuildHooks.Run(avatar, loaded, failures, Note);
 AssetStore.Save();
 Note("done");

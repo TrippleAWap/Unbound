@@ -8,6 +8,11 @@ using Object = UnityEngine.Object;
 
 namespace UnityShim.Assets;
 
+/// <summary>What an importer makes of an image file.</summary>
+public readonly record struct ImportedTexture(
+    int Width, int Height, bool HasMipmaps, bool IsSrgb, int Filter, int WrapU, int WrapV, int Aniso, float MipBias,
+    bool IsReadable, bool IsStreaming);
+
 /// <summary>Finds assets by GUID and by path, and saves the ones that changed.</summary>
 public static class AssetStore
 {
@@ -20,8 +25,8 @@ public static class AssetStore
     private static readonly Dictionary<string, AssetFile> Files = new(StringComparer.Ordinal);
     private static List<string> unreadMetas = [];
 
-    /// <summary>Sizes textures have once imported, by GUID.</summary>
-    public static Func<string, (int Width, int Height)> TextureSize { get; set; } = _ => (0, 0);
+    /// <summary>What textures are once imported, by GUID.</summary>
+    public static Func<string, ImportedTexture> TextureInfo { get; set; } = _ => default;
 
     /// <summary>RGBA pixels of textures from the bottom row up, by GUID; empty where they can't be read.</summary>
     public static Func<string, byte[]> TexturePixels { get; set; } = _ => [];
@@ -161,17 +166,33 @@ public static class AssetStore
 
     private static void GiveFile(Object target)
     {
+        if (target is Texture2D { FitsInImage: true } picture)
+        {
+            GiveImageFile(picture);
+            return;
+        }
+        (target as Texture2D)?.WriteTexels();
         // The importer knows these by their file alone.
         var ownExtension = target switch
         {
             Material => ".mat",
             AnimationClip => ".anim",
+            Texture2D => ".asset",
             _ => null,
         };
         if (ownExtension is not null && target.File is not { IsSingle: true })
             CreateNumbered($"{target.GetType().Name}s", ownExtension).Add(target);
         else if (target.File is null)
             (LoadPath(GeneratedPath) ?? Create(GeneratedPath)).Add(target);
+    }
+
+    private static void GiveImageFile(Texture2D picture)
+    {
+        var path = $"{GeneratedFolder}/Textures/{++numbered}.png";
+        Register(NewGuid(path), path);
+        ImageFile.Save(picture, path);
+        picture.File?.Remove(picture);
+        (picture.File, picture.FileId) = (Load(GuidOf(path)), ImportedAssets.MainId(path));
     }
 
     private static AssetFile CreateNumbered(string folder, string extension) =>

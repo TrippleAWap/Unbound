@@ -7,6 +7,8 @@ using Object = UnityEngine.Object;
 namespace UnityEditor;
 
 /// <summary>Questions are answered with their second choice, as nobody is there to read them.</summary>
+public enum TextureCompressionQuality { Fast = 0, Normal = 50, Best = 100 }
+
 public static class EditorUtility
 {
     public static Object? InstanceIDToObject(int id) => Object.OfInstanceID(id);
@@ -50,6 +52,9 @@ public static class EditorUtility
         if (from != to)
             CopySerialized(from, to);
     }
+
+    public static void CompressTexture(Texture2D texture, TextureFormat format, TextureCompressionQuality quality) => texture.Compress(format);
+    public static void CompressTexture(Texture2D texture, TextureFormat format, int quality) => texture.Compress(format);
 
     /// <summary>1 or 0, or -1 for what can't be switched off.</summary>
     public static int GetObjectEnabled(Object target) => target is null ? -1 : target.Node.Int("m_Enabled", -1);

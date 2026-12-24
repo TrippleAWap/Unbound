@@ -17,6 +17,9 @@ public class Shader : Object
     /// <summary>The source of a shader a tool made; one that is a file has it there.</summary>
     internal string? MadeSource { get; private init; }
 
+    internal string SourceText => MadeSource ?? VirtualFiles.ReadText(
+        File?.Path ?? throw new UnityShim.MissingApiException($"the source of shader {name} isn't here"));
+
     internal static Shader FromSource(string source)
     {
         var made = new Shader { MadeSource = source };
