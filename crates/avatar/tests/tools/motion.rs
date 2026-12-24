@@ -13,7 +13,7 @@ fn animated(b: &Built, attribute: &str) -> Vec<f32> {
     let project = b.session.project();
     let mut out = Vec::new();
     for (guid, asset) in &project.assets {
-        if !asset.path.contains("/Build/") {
+        if asset.path.starts_with("Packages/") {
             continue;
         }
         for d in project.documents(guid).ok().flatten().unwrap_or_default() {
@@ -127,13 +127,54 @@ fn a_motion_always_plays() {
 }
 
 #[test]
-fn what_no_component_can_do_is_said() {
-    let mut p = Prefab::avatar();
-    let n = p.add("Outfit", Some(1), [0.0; 3]);
-    p.tool(n, "d1d979d3cedd4ddd969f414e2ea04fb8", "");
-    let b = build(assets(PREFAB, &p));
-    let [note] = &b.notes[..] else {
-        panic!("{:?}", b.notes);
-    };
-    assert!(note.contains("MMD Layer Control"), "{note}");
+fn components_that_need_their_package_are_named() {
+    const LEFT_OUT: [(Package, &str, &str); 6] = [
+        (
+            Package::ModularAvatar,
+            "d1d979d3cedd4ddd969f414e2ea04fb8",
+            "MMD Layer Control",
+        ),
+        (
+            Package::ModularAvatar,
+            "cd2b9ca1994e4dfcb0745960305b0b5f",
+            "Native Facial Tracking",
+        ),
+        (
+            Package::VrcFury,
+            "2d4cd252f8c146639507ecd55bc2b48a",
+            "Haptic Plug",
+        ),
+        (
+            Package::VrcFury,
+            "703106f8586c4f64b5aa39b6b4676684",
+            "Haptic Socket",
+        ),
+        (
+            Package::VrcFury,
+            "f70fb861c8004cd4b5af94fd3fd7da0e",
+            "Haptic Touch Receiver",
+        ),
+        (
+            Package::VrcFury,
+            "26089cfa1cdd4901ad7650f312669353",
+            "Haptic Touch Sender",
+        ),
+    ];
+    // One of them fails when it has neither this nor a mesh to measure.
+    const SIZE: &str = "  autoLength: 0\n  length: 0.1\n  autoRadius: 0\n  radius: 0.1\n";
+    for (package, script, name) in LEFT_OUT {
+        let mut p = Prefab::avatar();
+        let n = p.add("Outfit", Some(1), [0.0; 3]);
+        p.tool(n, script, SIZE);
+        let b = build(assets(PREFAB, &p));
+        if is_real(package) {
+            assert!(b.notes.is_empty(), "{name}: {:?}", b.notes);
+            continue;
+        }
+        let [note] = &b.notes[..] else {
+            panic!("{name}: {:?}", b.notes);
+        };
+        assert!(note.contains(name), "{note}");
+        assert!(note.contains(package.id()), "{note}");
+    }
 }

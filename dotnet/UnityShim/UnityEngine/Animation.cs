@@ -78,6 +78,8 @@ public class AnimationClip : Motion
     public void SetCurve(string relativePath, Type type, string propertyName, AnimationCurve? curve) =>
         UnityEditor.AnimationUtility.SetEditorCurve(this, UnityEditor.EditorCurveBinding.FloatCurve(relativePath, type, propertyName), curve);
 
+    public void SampleAnimation(GameObject root, float time) => UnityShim.Assets.AnimatedField.Pose(root, this, time);
+
     public void ClearCurves()
     {
         foreach (var list in CurveLists)

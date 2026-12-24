@@ -186,8 +186,10 @@ fn objects_stay_in_the_world() {
     let bag = p.add("Bag", Some(hand), [0.0, 0.5, 0.0]);
     let item = p.add("Item", Some(bag), [0.0, 0.0, 0.25]);
     p.tool(item, "0e2d9f1d69e34b92a96e6cc162770fad", "");
+    p.keep(item);
     let sign = p.add("Sign", Some(1), [0.0; 3]);
     p.tool(sign, "e113c01563a14226b5e863befe6fe769", "");
+    p.keep(sign);
     let switch = p.add("Switch", Some(1), [0.0; 3]);
     let toggle = format!(
         "  m_objects:\n  - Object: {}\n    Active: 0\n",
@@ -203,9 +205,15 @@ fn objects_stay_in_the_world() {
     let av = b.session.avatar();
     let item = b.node("Item");
     let above: Vec<&str> = std::iter::successors(av.nodes[item].parent, |&n| av.nodes[n].parent)
-        .map(|n| av.nodes[n].name.as_str())
+        .map(|n| without_id(&av.nodes[n].name))
         .collect();
-    assert_eq!(above, ["Bag", "Hand", "(MA WorldFixedRoot)", "Bot"]);
+    // The real one leaves out parents that nothing switches.
+    let kept: &[&str] = if is_real(Package::ModularAvatar) {
+        &["Bag"]
+    } else {
+        &["Bag", "Hand"]
+    };
+    assert_eq!(above, [kept, &["(MA WorldFixedRoot)", "Bot"]].concat());
     assert_eq!(world(&b.session, "Item"), [1.0, 1.5, 0.25]);
     let bag = av.nodes[item].parent.unwrap();
     for (dropped, shown) in [(0.0, true), (1.0, false)] {
@@ -233,6 +241,9 @@ fn objects_stay_in_the_world() {
     }
     assert_eq!(constrained, 2);
 
+    if is_real(Package::ModularAvatar) {
+        return;
+    }
     let fixed = b
         .session
         .project()
@@ -254,8 +265,11 @@ fn an_object_takes_anothers_place() {
     let head = p.add("Head", Some(1), [0.0, 1.0, 0.0]);
     let tail = p.add("Tail", Some(1), [0.0, 0.5, 0.0]);
     p.add("Ribbon", Some(tail), [0.0, 0.0, 0.1]);
-    p.add("Last", Some(1), [0.0; 3]);
+    let last = p.add("Last", Some(1), [0.0; 3]);
     let outfit = p.add("Outfit", Some(1), [0.0; 3]);
+    for n in [last, outfit] {
+        p.keep(n);
+    }
     let fluffy = p.add("Fluffy", Some(outfit), [0.0, 0.6, 0.0]);
     let collider = sdk_script("VRCPhysBoneCollider", import::sdk::PHYSBONE);
     let old_collider = p.script(tail, &collider);
@@ -315,7 +329,12 @@ fn colliders_become_global() {
 
     let colliders = parts(&b, "VRCPhysBoneCollider");
     assert_eq!(colliders.len(), 4);
-    for c in &colliders {
+    // Packages that run themselves come after what we apply, and the real ones have other fingers
+    // in mind for those that are too many.
+    let of_fury = |c: &&Node| number(c, "radius") == 0.2;
+    let first_come = usize::from(is_real(Package::ModularAvatar) && !is_real(Package::VrcFury));
+    assert_eq!(colliders.iter().filter(of_fury).count(), first_come);
+    for c in colliders.iter().filter(|c| !of_fury(c)) {
         let fields = ["globalCollision", "shapeType", "radius", "height"];
         assert_eq!(fields.map(|f| number(c, f)), [1.0, 1.0, 0.1, 0.4]);
         assert_eq!(number(c, "rootTransform.fileID"), (tail * 10 + 1) as f32);
@@ -325,6 +344,9 @@ fn colliders_become_global() {
     assert_eq!(number(left, "state"), 1.0);
     assert_eq!(number(left, "position.y"), 1.0);
     assert_eq!(number(descriptor, "collider_handR.isMirrored"), 0.0);
+    if real_packages_run() {
+        return;
+    }
     let ring = descriptor.get("collider_fingerRingL").unwrap();
     assert_eq!(number(ring, "radius"), 0.2);
     let tip = &b.session.avatar().nodes[b.node("GlobalColliderTip")];

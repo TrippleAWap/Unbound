@@ -125,3 +125,8 @@ public enum ColorSpace
     Gamma,
     Linear,
 }
+
+public static class QualitySettings
+{
+    public static ColorSpace activeColorSpace => ColorSpace.Linear;
+}

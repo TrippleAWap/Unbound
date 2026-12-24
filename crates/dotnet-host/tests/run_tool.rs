@@ -62,7 +62,7 @@ fn run(tool: &str, avatar: &Avatar) -> Outcome {
         tools: vec![here.join("tests").join(tool)],
         cache: here.join("../../target/tools-test-cache"),
     };
-    host.run(PREFAB, avatar).expect("runs")
+    host.run(PREFAB, avatar, &[]).expect("runs")
 }
 
 fn data<'a>(changed: &'a [Changed], path: &str) -> &'a [u8] {

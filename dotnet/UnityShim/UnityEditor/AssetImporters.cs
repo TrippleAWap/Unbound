@@ -20,6 +20,17 @@ namespace UnityEditor
         public bool sRGBTexture { get; set; } = true;
         public int maxTextureSize { get; set; }
         public bool streamingMipmaps { get; set; }
+        public TextureImporterPlatformSettings GetDefaultPlatformTextureSettings() => new();
+    }
+
+    public enum TextureImporterCompression { Uncompressed, Compressed, CompressedHQ, CompressedLQ }
+
+    public sealed class TextureImporterPlatformSettings
+    {
+        public string name { get; set; } = "";
+        public bool overridden { get; set; }
+        public int maxTextureSize { get; set; } = 2048;
+        public TextureImporterCompression textureCompression { get; set; } = TextureImporterCompression.Compressed;
     }
 
     public class ModelImporter : AssetImporter

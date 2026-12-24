@@ -21,6 +21,9 @@ public static class Scripts
     private static readonly Dictionary<(string Guid, long Id), Type> Types = [];
     private static readonly Dictionary<Type, (string Guid, long Id)> Assets = [];
 
+    /// <summary>Loads the tools' library with a GUID and registers its classes, if there is such a library.</summary>
+    public static Action<string> LoadLibrary { private get; set; } = _ => { };
+
     public static void Register(string guid, long fileId, Type type)
     {
         Types[(guid, fileId)] = type;
@@ -29,7 +32,12 @@ public static class Scripts
 
     /// <summary>The class a reference to a script stands for, if it is one of the tools'.</summary>
     internal static Type? TypeOf(YamlNode? script) => TypeOf(script?.String("guid") ?? "", script?.Long("fileID") ?? 0);
-    internal static Type? TypeOf(string guid, long fileId) => Types.GetValueOrDefault((guid, fileId));
+    internal static Type? TypeOf(string guid, long fileId)
+    {
+        if (!Types.ContainsKey((guid, fileId)))
+            LoadLibrary(guid);
+        return Types.GetValueOrDefault((guid, fileId));
+    }
 
     internal static bool HasNoScript(YamlNode body) =>
         body.Find("m_Script") is not { } script || (script.Target is not Object && script.Long("fileID") == 0);

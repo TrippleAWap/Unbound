@@ -11,6 +11,12 @@ namespace Unity.Jobs
         public static JobHandle CombineDependencies(Collections.NativeArray<JobHandle> jobs) => default;
     }
 
+    [AttributeUsage(AttributeTargets.Assembly, AllowMultiple = true)]
+    public sealed class RegisterGenericJobTypeAttribute(Type type) : Attribute
+    {
+        public Type ConcreteType { get; } = type;
+    }
+
     public interface IJob
     {
         void Execute();

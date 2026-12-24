@@ -48,6 +48,8 @@ public static class PrefabUtility
     public static void RevertPropertyOverride(SerializedProperty property, InteractionMode mode) { }
     public static void UnpackPrefabInstance(GameObject target, PrefabUnpackMode mode, InteractionMode interaction) { }
 
+    public static void RevertObjectOverride(Object target, InteractionMode mode) { }
+
     public static GameObject SavePrefabAsset(GameObject asset)
     {
         asset.MarkDirty();

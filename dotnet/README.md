@@ -1,8 +1,11 @@
 # dotnet (Unity editor tools without Unity)
 
 Runs the real C# of Unity editor tools (Poiyomi's and lilToon's lock-in, NDMF plugins, Avatar
-Optimizer) on an avatar as it is built. See PLAN.md §9. Modular Avatar and VRCFury are applied in
-Rust before (`avatar::tools`), so their packages are passed over here.
+Optimizer, Modular Avatar, VRCFury) on an avatar as it is built. See PLAN.md §9.
+
+Modular Avatar and VRCFury components are applied in Rust (`avatar::tools`) unless their packages
+are in the user's tool folders. Then the real, unmodified package runs here, with all its features,
+and the Rust version stands in only if it fails (the build says so).
 
 - `UnityShim/`: our own `UnityEngine` and `UnityEditor`, written from the public documentation. No
   Unity code or IL is copied. Objects keep their fields as the YAML they were read from.
@@ -21,5 +24,17 @@ Rules:
   package.
 - Code that needs an API the shim lacks is compiled to throw `MissingApiException`, so the rest of a
   tool still works and the build says what failed.
-- There is no graphics card here: nothing that blits, reads back or runs compute shaders works.
-  `Worker/UnsupportedSettings.cs` turns such parts off where a tool can do without.
+- Blits, read-backs and textures go to the renderer in the Rust process. Compute shaders don't work.
+
+To see what happened, set `UNBOUND_TOOLS_LOG` to a file: the worker writes its log and the tools'
+messages there. What was left out of a tool because the shim lacks it is listed beside the compiled
+tool in the cache (`<assembly>-<key>.txt`).
+
+```powershell
+# What the tools make of an avatar, without building it:
+cargo run --release -p avatar --example apply_tools -- <pkg> <prefab path> <built-in shaders> <out package> <tool folder>...
+
+# The Modular Avatar and VRCFury tests against the real packages instead of ours:
+$env:UNBOUND_TEST_TOOLS = "<ndmf>;<com.vrchat.base>;<com.vrchat.avatars>;<modular-avatar>;<com.vrcfury.vrcfury>"
+cargo test -p avatar --test tools -- --test-threads=1
+```

@@ -14,6 +14,7 @@ use crate::bundle::Dirs;
 use crate::tools::{Applied, flatten};
 
 mod graphics;
+mod rig;
 
 use graphics::{Card, Command};
 
@@ -106,8 +107,14 @@ impl Assets for ProjectAssets<'_> {
     }
 }
 
-/// Runs the tools of `host` on a copy of `project`.
-pub fn run(host: &Host, project: &Project, prefab: &str, dirs: &Dirs) -> Result<Applied, String> {
+/// Runs the tools of `host` on a copy of `project`, but for the packages `done`.
+pub fn run(
+    host: &Host,
+    project: &Project,
+    prefab: &str,
+    dirs: &Dirs,
+    done: &[&str],
+) -> Result<Applied, String> {
     let (mut project, guid) = flatten(project, prefab)?;
     let assets = ProjectAssets {
         project: &project,
@@ -116,7 +123,7 @@ pub fn run(host: &Host, project: &Project, prefab: &str, dirs: &Dirs) -> Result<
         textures: &dirs.textures,
         card: RefCell::new(Card::new(dirs.shaders.clone())),
     };
-    let outcome = host.run(&guid, &assets)?;
+    let outcome = host.run(&guid, &assets, done)?;
     for changed in outcome.changed {
         let known = project.assets.get(&changed.guid);
         let meta = changed.meta.map(|m| m.into_bytes().into());

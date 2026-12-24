@@ -62,6 +62,11 @@ public class AnimationCurve
         get => frames.ToArray();
         set => frames = value.OrderBy(k => k.time).ToList();
     }
+    public void CopyFrom(AnimationCurve other)
+    {
+        keys = other.keys;
+        (preWrapMode, postWrapMode) = (other.preWrapMode, other.postWrapMode);
+    }
     public int length => frames.Count;
     public Keyframe this[int index] => frames[index];
     public WrapMode preWrapMode { get; set; } = WrapMode.ClampForever;

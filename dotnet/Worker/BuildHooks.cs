@@ -28,10 +28,29 @@ internal static class BuildHooks
         ];
         var types = tools.SelectMany(ToolLoader.LoadableTypes).ToList();
         Initialize(types, note);
+        Tick(note);
         foreach (var stage in stages)
             foreach (var hook in Find(types, stage, failures).OrderBy(h => h.Order))
                 Run(hook, stage, failures, note);
         RemoveEditorOnly(avatar);
+    }
+
+    /// <summary>The editor's first tick, when tools do what had to wait until everything was loaded.</summary>
+    private static void Tick(Action<string> note)
+    {
+        var waiting = new[] { EditorApplication.delayCall, EditorApplication.update };
+        EditorApplication.delayCall = null;
+        foreach (var call in waiting.SelectMany(w => w?.GetInvocationList() ?? []))
+        {
+            try
+            {
+                ((EditorApplication.CallbackFunction)call)();
+            }
+            catch (Exception e)
+            {
+                note($"{call.Method.DeclaringType?.FullName} failed on the first tick: {e.GetBaseException().Message}");
+            }
+        }
     }
 
     private static void RemoveEditorOnly(GameObject avatar)

@@ -50,6 +50,16 @@ public class Object
     internal void Bind(int classId, YamlNode body, AssetFile? file, long fileId) =>
         (ClassId, node, File, FileId) = (classId, body, file, fileId);
 
+    /// <summary>What the object was saved with, and defaults for what it was saved without, as older versions of Unity do.</summary>
+    internal YamlNode CompleteCopy()
+    {
+        var copy = Node.Clone();
+        foreach (var (key, value) in NewNode().Entries)
+            if (copy.Find(key) is null)
+                copy.Add(key, value);
+        return copy;
+    }
+
     /// <summary>The fields a new object of this class has.</summary>
     private protected virtual YamlNode NewNode()
     {
@@ -78,8 +88,11 @@ public class Object
 
     internal void MarkDestroyed() => isDestroyed = true;
 
+    internal int DirtyCount { get; private set; }
+
     internal void MarkDirty()
     {
+        DirtyCount++;
         if (File is not null)
             File.IsDirty = true;
     }
@@ -161,11 +174,14 @@ public class Object
     public static T Instantiate<T>(T original) where T : Object => (T)Cloning.Clone(original);
     public static Object Instantiate(Object original) => Cloning.Clone(original);
 
-    public static T Instantiate<T>(T original, Transform? parent) where T : Object
+    public static T Instantiate<T>(T original, Transform? parent) where T : Object =>
+        Instantiate(original, parent, false);
+
+    public static T Instantiate<T>(T original, Transform? parent, bool worldPositionStays) where T : Object
     {
         var copy = Instantiate(original);
         var placed = copy is GameObject o ? o.transform : (copy as Component)?.transform;
-        placed?.SetParent(parent, false);
+        placed?.SetParent(parent, worldPositionStays);
         return copy;
     }
 

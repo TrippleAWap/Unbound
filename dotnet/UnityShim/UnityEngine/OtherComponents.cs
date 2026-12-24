@@ -9,6 +9,7 @@ namespace UnityEngine
         public static CameraCallback? onPreCull { get; set; }
         public static CameraCallback? onPreRender { get; set; }
         public static CameraCallback? onPostRender { get; set; }
+        public static void SetupCurrent(Camera? camera) { }
         public RenderTexture? targetTexture
         {
             get => GetReference<RenderTexture>("m_TargetTexture");
@@ -16,7 +17,70 @@ namespace UnityEngine
         }
     }
 
-    public class Light : Behaviour { }
+    public enum LightType { Spot, Directional, Point, Area, Rectangle = 3, Disc }
+    public enum LightShadows { None, Hard, Soft }
+    public enum LightRenderMode { Auto, ForcePixel, ForceVertex }
+
+    public class Light : Behaviour
+    {
+        private protected override YamlNode NewNode()
+        {
+            var made = base.NewNode();
+            made.Add("serializedVersion", YamlNode.Scalar(10));
+            made.Add("m_Type", YamlNode.Scalar((int)LightType.Point));
+            made.Add("m_Color", YamlValues.Of(Color.white));
+            made.Add("m_Intensity", YamlNode.Scalar(1));
+            made.Add("m_Range", YamlNode.Scalar(10));
+            made.Add("m_SpotAngle", YamlNode.Scalar(30));
+            made.Add("m_InnerSpotAngle", YamlNode.Scalar(21.80208f));
+            made.Add("m_CookieSize", YamlNode.Scalar(10));
+            made.Add("m_RenderMode", YamlNode.Scalar(0));
+            var everything = YamlNode.Map();
+            everything.Add("serializedVersion", YamlNode.Scalar(2));
+            everything.Add("m_Bits", YamlNode.Scalar(uint.MaxValue));
+            made.Add("m_CullingMask", everything);
+            made.Add("m_RenderingLayerMask", YamlNode.Scalar(1));
+            made.Add("m_Lightmapping", YamlNode.Scalar(4));
+            made.Add("m_BounceIntensity", YamlNode.Scalar(1));
+            made.Add("m_ColorTemperature", YamlNode.Scalar(6570));
+            return made;
+        }
+
+        public LightType type
+        {
+            get => (LightType)Node.Int("m_Type");
+            set => SetField("m_Type", YamlNode.Scalar((int)value));
+        }
+        public Color color
+        {
+            get => YamlValues.Color(Node.Find("m_Color"));
+            set => SetField("m_Color", YamlValues.Of(value));
+        }
+        public float range
+        {
+            get => Node.Float("m_Range");
+            set => SetField("m_Range", YamlNode.Scalar(value));
+        }
+        public float intensity
+        {
+            get => Node.Float("m_Intensity");
+            set => SetField("m_Intensity", YamlNode.Scalar(value));
+        }
+        public LightRenderMode renderMode
+        {
+            get => (LightRenderMode)Node.Int("m_RenderMode");
+            set => SetField("m_RenderMode", YamlNode.Scalar((int)value));
+        }
+        public LightShadows shadows
+        {
+            get => (LightShadows)(Node.FindPath("m_Shadows.m_Type")?.AsLong() ?? 0);
+            set
+            {
+                Node.MapAt("m_Shadows").Set("m_Type", YamlNode.Scalar((int)value));
+                MarkDirty();
+            }
+        }
+    }
     public class CanvasRenderer : Component { }
     public class OcclusionArea : Component { }
     public class OcclusionPortal : Component { }
@@ -35,7 +99,14 @@ namespace UnityEngine
     public class LensFlare : Behaviour { }
     public class FlareLayer : Behaviour { }
     public class AudioListener : Behaviour { }
-    public class AudioClip : Object { }
+    public enum AudioClipLoadType { DecompressOnLoad, CompressedInMemory, Streaming }
+
+    public class AudioClip : Object
+    {
+        /// <summary>Always, as bundles are built with it.</summary>
+        public bool loadInBackground => true;
+        public AudioClipLoadType loadType => AudioClipLoadType.CompressedInMemory;
+    }
     public class AudioSource : Behaviour
     {
         public AudioClip? clip
@@ -71,6 +142,9 @@ namespace UnityEngine
         public override string ToString() => text;
     }
 
+    public enum AnimatorUpdateMode { Normal, AnimatePhysics, UnscaledTime }
+    public enum AnimatorCullingMode { AlwaysAnimate, CullUpdateTransforms, CullCompletely }
+
     public class Animator : Behaviour
     {
         /// <summary>CRC-32 of the name, as controllers are built with.</summary>
@@ -101,6 +175,28 @@ namespace UnityEngine
         public Transform avatarRoot => transform;
         private void Rebind(bool writeDefaultValues) { }
         public void Rebind() { }
+
+        public bool applyRootMotion
+        {
+            get => Node.Bool("m_ApplyRootMotion");
+            set => SetField("m_ApplyRootMotion", YamlNode.Scalar(value));
+        }
+        public AnimatorUpdateMode updateMode
+        {
+            get => (AnimatorUpdateMode)Node.Int("m_UpdateMode");
+            set => SetField("m_UpdateMode", YamlNode.Scalar((int)value));
+        }
+        public AnimatorCullingMode cullingMode
+        {
+            get => (AnimatorCullingMode)Node.Int("m_CullingMode");
+            set => SetField("m_CullingMode", YamlNode.Scalar((int)value));
+        }
+        public bool hasTransformHierarchy => Node.Int("m_HasTransformHierarchy", 1) != 0;
+        public AnimatorControllerParameter[] parameters =>
+            (runtimeAnimatorController as UnityEditor.Animations.AnimatorController)?.parameters ?? [];
+        /// <summary>No clip plays here.</summary>
+        public bool IsParameterControlledByCurve(string name) => false;
+        public bool IsParameterControlledByCurve(int id) => false;
 
         public bool isHuman => avatar?.isHuman == true;
         public Transform? GetBoneTransform(HumanBodyBones bone) =>

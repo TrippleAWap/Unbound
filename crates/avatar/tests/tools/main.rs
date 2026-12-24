@@ -6,13 +6,15 @@ mod motion;
 mod placing;
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use avatar::tools::{Applied, apply, as_built, replace_built};
-use avatar::{Changes, Op, Session, Toggle};
+use avatar::bundle::{Dirs, apply_tools};
+use avatar::tools::{Applied, Package, apply, as_built, replace_built};
+use avatar::{Changes, Op, Session, Toggle, ToolHost};
 use import::controller::ExpressionParameter;
 use import::menu::MenuTree;
 use import::mesh_yaml;
+use import::pack_source::ShaderDirs;
 use import::project::Project;
 use import::unitypackage::PackageAsset;
 use renderer::animate::AnimState;
@@ -90,11 +92,41 @@ const DESCRIPTOR: &str = "  m_Script: {fileID: 542108242, guid: SDK, type: 3}
     mask: {fileID: 0}
     isDefault: 1
   - isEnabled: 0
+    type: 2
+    animatorController: {fileID: 0}
+    mask: {fileID: 0}
+    isDefault: 1
+  - isEnabled: 0
+    type: 3
+    animatorController: {fileID: 0}
+    mask: {fileID: 0}
+    isDefault: 1
+  - isEnabled: 0
+    type: 4
+    animatorController: {fileID: 0}
+    mask: {fileID: 0}
+    isDefault: 1
+  - isEnabled: 0
     type: 5
     animatorController: {fileID: 0}
     mask: {fileID: 0}
     isDefault: 1
-  specialAnimationLayers: []
+  specialAnimationLayers:
+  - isEnabled: 0
+    type: 6
+    animatorController: {fileID: 0}
+    mask: {fileID: 0}
+    isDefault: 1
+  - isEnabled: 0
+    type: 7
+    animatorController: {fileID: 0}
+    mask: {fileID: 0}
+    isDefault: 1
+  - isEnabled: 0
+    type: 8
+    animatorController: {fileID: 0}
+    mask: {fileID: 0}
+    isDefault: 1
 ";
 
 /// A prefab written object by object. Object `n` has the file IDs `n0` (GameObject) and `n1`
@@ -144,6 +176,12 @@ impl Prefab {
     fn tool(&mut self, n: usize, guid: &str, fields: &str) -> i64 {
         let script = format!("  m_Script: {{fileID: 11500000, guid: {guid}, type: 3}}\n");
         self.script(n, &(script + fields))
+    }
+
+    /// Gives an object something to be there for: Modular Avatar removes those without a use.
+    fn keep(&mut self, n: usize) {
+        let list = &mut self.objects[n - 1].components;
+        list.push((33, "MeshFilter", "  m_Mesh: {fileID: 0}\n".into()));
     }
 
     fn mesh(&mut self, n: usize, bones: &[usize]) {
@@ -315,9 +353,46 @@ struct Built {
     notes: Vec<String>,
 }
 
+/// Names folders of the real packages, `;` between them, to hold them to the same tests as ours.
+const REAL_PACKAGES: &str = "UNBOUND_TEST_TOOLS";
+
+fn real_packages_run() -> bool {
+    std::env::var_os(REAL_PACKAGES).is_some()
+}
+
+fn is_real(package: Package) -> bool {
+    let folders = std::env::var(REAL_PACKAGES).unwrap_or_default();
+    let host = ToolHost::new(folders.split(';').map(Into::into).collect(), PathBuf::new());
+    host.is_some_and(|h| h.packages().iter().any(|name| name == package.id()))
+}
+
+fn applied(project: &Project) -> Applied {
+    let Ok(folders) = std::env::var(REAL_PACKAGES) else {
+        return apply(project, PREFAB, None, &[]).unwrap().expect("tools");
+    };
+    let kept = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let sources = kept.join(format!("{:?}", std::thread::current().id()));
+    let cg_includes = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/large/builtin_shaders-2022.3.22f1/CGIncludes");
+    let dirs = Dirs {
+        shaders: ShaderDirs::new(project, sources, cg_includes, Some(kept.join("shaders"))),
+        textures: kept.join("textures"),
+        objects: kept.join("objects"),
+        meshes: kept.join("meshes"),
+        tools: ToolHost::new(
+            folders.split(';').map(Into::into).collect(),
+            kept.join("compiled"),
+        ),
+    };
+    let applied = apply_tools(project, PREFAB, &dirs).unwrap();
+    let is_ours = |n: &String| n.contains("so ours was used");
+    assert!(!applied.notes.iter().any(is_ours), "{:?}", applied.notes);
+    applied
+}
+
 fn build(assets: Assets) -> Built {
     let project = Project::from_assets(assets);
-    let Applied { project, notes } = apply(&project, PREFAB, None).unwrap().expect("tools");
+    let Applied { project, notes } = applied(&project);
     let session = Session::new(project, Path::new("x"), PREFAB, None).unwrap();
     assert!(session.avatar().warnings.is_empty());
     for c in session.components() {
@@ -354,7 +429,15 @@ impl Built {
     }
 
     fn node(&self, name: &str) -> usize {
-        self.session.find_object(name).unwrap()
+        find(&self.session, name)
+    }
+
+    /// Without what the real packages put around the bones they move.
+    fn path(&self, node: usize) -> String {
+        let path = self.session.avatar().path(node);
+        let is_wrapper = |name: &&str| name.starts_with("[VF") || *name == "Original Object";
+        let kept = path.split('/').filter(|name| !is_wrapper(name));
+        kept.map(without_id).collect::<Vec<_>>().join("/")
     }
 
     fn shown(&self, state: &AnimState, name: &str) -> bool {
@@ -434,9 +517,24 @@ fn to(path: &str, object: usize) -> String {
     format!("{{referencePath: {path}, targetObject: {{fileID: {object}0}}}}")
 }
 
+/// The real Modular Avatar names what it moved `<name>$<id>`.
+fn without_id(name: &str) -> &str {
+    name.split_once('$').map_or(name, |(name, _)| name)
+}
+
+fn find(s: &Session, name: &str) -> usize {
+    let nodes = &s.avatar().nodes;
+    s.find_object(name)
+        .or_else(|e| {
+            let moved = |n: &import::avatar::Node| without_id(&n.name) == name;
+            nodes.iter().position(moved).ok_or(e)
+        })
+        .unwrap()
+}
+
 fn world(s: &Session, name: &str) -> [f32; 3] {
     let av = s.avatar();
-    let n = s.find_object(name).unwrap();
+    let n = find(s, name);
     let m = renderer::pose::Pose::rest(av).world_matrices(av)[n];
     [0, 1, 2].map(|i| (m[i][3] * 1e4).round() / 1e4)
 }
@@ -444,15 +542,27 @@ fn world(s: &Session, name: &str) -> [f32; 3] {
 fn assert_joined(b: &Built) {
     let av = b.session.avatar();
     let skirt = b.node("Skirt");
-    assert_eq!(av.path(skirt), "Armature/Hips/Skirt");
+    assert_eq!(b.path(skirt), "Armature/Hips/Skirt");
     assert_eq!(world(&b.session, "Skirt"), [0.0, 0.9, 0.0]);
     let shirt = b.node("Shirt");
     let r = av.renderers.iter().find(|r| r.node == shirt).unwrap();
-    let hips = b.node("Armature/Hips");
-    assert_eq!(r.bones[0], Some(hips), "an identical bone is the avatar's");
-    assert_eq!(r.root_bone, Some(hips));
+    for bone in [r.bones[0], r.root_bone] {
+        let bone = bone.unwrap();
+        assert_eq!(b.path(bone), "Armature/Hips", "an identical bone");
+        if !real_packages_run() {
+            assert_eq!(bone, b.node("Armature/Hips"), "is the avatar's");
+        }
+    }
     let spine = r.bones[1].unwrap();
-    assert_eq!(av.path(spine), "Armature/Hips/Spine/Spine.x");
+    // The real one hangs the mesh from the avatar's bone and corrects its bind pose instead.
+    let is_moved = b.path(spine) == "Armature/Hips/Spine" && real_packages_run();
+    if is_moved {
+        let mesh = &av.meshes[&r.mesh.as_ref().unwrap().0];
+        let offset = mesh.bind_poses[1][7];
+        assert!((offset - 0.01).abs() < 1e-5, "{offset}");
+    } else {
+        assert_eq!(b.path(spine), "Armature/Hips/Spine/Spine.x");
+    }
     assert!(b.session.find_object("Hips.x").is_err());
     // Both the skirt and the leftover spine are kept from the avatar's chain.
     let all = b.session.components().iter();
@@ -461,14 +571,15 @@ fn assert_joined(b: &Built) {
     let fields = b.session.component_fields(own).unwrap();
     let ignored = fields.iter().find(|f| f.name == "ignoreTransforms");
     let ignored = ignored.unwrap().value.to_string();
-    assert!(ignored.contains("Skirt") && ignored.contains("Spine.x"));
+    let has_skirt = ignored.contains("Skirt") || ignored.contains("] Hips.x from Bones");
+    assert!(has_skirt && (is_moved || ignored.contains("Spine.x")));
 }
 
 #[test]
 fn an_avatar_without_tools_is_left_alone() {
     let (p, _) = dressed();
     let project = Project::from_assets(assets(PREFAB, &p));
-    assert!(apply(&project, PREFAB, None).unwrap().is_none());
+    assert!(apply(&project, PREFAB, None, &[]).unwrap().is_none());
 }
 
 #[test]
@@ -476,7 +587,7 @@ fn editor_only_objects_stay_out() {
     let (mut p, [_, _, outfit, ..]) = dressed();
     p.objects[outfit - 1].tag = "EditorOnly";
     let project = Project::from_assets(assets(PREFAB, &p));
-    let applied = apply(&project, PREFAB, None).unwrap().unwrap();
+    let applied = apply(&project, PREFAB, None, &[]).unwrap().unwrap();
     let s = Session::new(applied.project, Path::new("x"), PREFAB, None).unwrap();
     assert_eq!(s.avatar().nodes.len(), 5);
     assert!(s.find_object("Shirt").is_err());
@@ -589,7 +700,7 @@ fn modular_avatar_dresses_the_avatar() {
     assert_eq!(world(&b.session, "Cap Model"), [0.0, 2.0, 0.0]);
     let cap = b.node("Cap Model");
     assert_eq!(
-        b.session.avatar().path(cap),
+        b.path(cap),
         "Armature/Hips/Cap Model",
         "a bone proxy moves its object"
     );
@@ -662,8 +773,10 @@ fn fury(class: &str, fields: &str, actions: &[(&str, String)]) -> String {
         "  version: 3\n  config:\n    features: []\n  content:\n    rid: 1000\n  references:\n    version: 2\n    RefIds:\n    - rid: 1000\n      type: {{class: {class}, ns: VF.Model.Feature, asm: VRCFury}}\n      data:\n{fields}"
     );
     for (i, (class, fields)) in actions.iter().enumerate() {
+        let is_versioned = ["ObjectToggleAction", "MaterialPropertyAction"].contains(class);
+        let version = u8::from(is_versioned);
         out += &format!(
-            "    - rid: {}\n      type: {{class: {class}, ns: VF.Model.StateAction, asm: VRCFury}}\n      data:\n        version: 1\n{fields}",
+            "    - rid: {}\n      type: {{class: {class}, ns: VF.Model.StateAction, asm: VRCFury}}\n      data:\n        version: {version}\n{fields}",
             1001 + i
         );
     }
@@ -791,23 +904,27 @@ fn vrcfury_dresses_the_avatar() {
     all.extend(extra);
     all.insert(WAVE.into(), asset("Assets/Wave.anim", WAVE_CLIP.into()));
     let mut b = build(all);
-    assert_eq!(b.notes.len(), 1, "{:?}", b.notes);
-    assert!(b.notes[0].contains("SmoothLoop"));
+    if is_real(Package::VrcFury) {
+        assert!(b.notes.is_empty(), "{:?}", b.notes);
+    } else {
+        assert_eq!(b.notes.len(), 1, "{:?}", b.notes);
+        assert!(b.notes[0].contains("SmoothLoop"));
+    }
 
     assert_joined(&b);
-    let mut menu = b.menu();
-    menu.sort();
-    let open = menu
-        .iter()
-        .find(|m| m.0 == "Clothes/Shirt/Open")
-        .map(|m| m.1.clone());
-    let open = open.unwrap_or_else(|| panic!("{menu:?}"));
-    assert_eq!(b.parameter(&open).default, 1.0);
-    assert!(menu.contains(&("Clothes/Hat".into(), "Open".into())));
+    let menu = b.menu();
+    let parameter_of = |label: &str| {
+        let control = menu.iter().find(|(path, _)| path == label);
+        control
+            .unwrap_or_else(|| panic!("no {label} in {menu:?}"))
+            .1
+            .as_str()
+    };
+    let open = parameter_of("Clothes/Shirt/Open");
+    assert_eq!(b.parameter(open).default, 1.0);
+    assert_eq!(parameter_of("Clothes/Hat"), "Open");
     assert_ne!(open, "Open", "the outfit's parameter is its own");
-    let halo = "VF/Clothes/Halo";
-    let smile = "VF/Smile";
-    assert!(menu.contains(&("Smile".into(), smile.into())));
+    let (halo, smile) = (parameter_of("Clothes/Halo"), parameter_of("Smile"));
     assert_eq!(b.parameter(smile).default, 0.5);
 
     let s = b.play(&[]);
@@ -829,7 +946,7 @@ fn vrcfury_dresses_the_avatar() {
     };
     assert_eq!(moved(&b, &s), ([1.0; 3], [0.0; 3], 0.0));
 
-    let s = b.play(&[("Open", 1.0), (smile, 1.0), (&open, 0.0)]);
+    let s = b.play(&[("Open", 1.0), (smile, 1.0), (open, 0.0)]);
     assert_eq!(heads(&b, &s), [true, false, false], "the hat ends the halo");
     assert!(!b.shown(&s, "Shirt"));
     assert!((b.weights(&s, "Body")[0] - 80.0).abs() < 0.1);

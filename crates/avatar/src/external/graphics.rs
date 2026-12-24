@@ -11,6 +11,8 @@ use serde::Deserialize;
 use shader_compiler::unity::Environment;
 use unity_assets::texture::{TextureFormat, decode_texture};
 
+use super::rig::Rig;
+
 #[derive(Deserialize)]
 #[serde(tag = "do", rename_all = "lowercase")]
 pub enum Command {
@@ -55,6 +57,8 @@ pub enum Command {
     },
     /// The image file that follows.
     Open,
+    /// An avatar for a hierarchy.
+    Rig(Rig),
     /// The format of an imported asset.
     Format {
         guid: String,
@@ -232,6 +236,7 @@ impl Card {
                 let size = [picture.width, picture.height].map(u32::to_le_bytes);
                 return Ok([size.as_flattened(), &picture.rgba].concat());
             }
+            Command::Rig(rig) => return rig.build().map(String::into_bytes),
             Command::Format { .. } | Command::Levels { .. } => {
                 return Err("no asset to look at".into());
             }

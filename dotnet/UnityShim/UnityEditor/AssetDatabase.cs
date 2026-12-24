@@ -88,6 +88,12 @@ public static class AssetDatabase
     }
 
     public static void CreateAsset(Object target, string path) => AssetStore.Create(path).Add(target);
+    private static void CreateAssetFromObjects(Object[] assets, string path)
+    {
+        var file = AssetStore.Create(path);
+        foreach (var asset in assets)
+            file.Add(asset);
+    }
 
     public static void AddObjectToAsset(Object target, string path) =>
         (AssetStore.LoadPath(path) ?? throw new ArgumentException($"no asset at {path}")).Add(target);
@@ -137,6 +143,13 @@ public static class AssetDatabase
             path = $"{stem} {i}{extension}";
         return path;
     }
+
+    public static string[] GetAllAssetPaths() => AssetStore.AllPaths().ToArray();
+    public static string[] GetSubFolders(string path) => VirtualFiles.FoldersIn(path, recurse: false).ToArray();
+    public static bool IsAssetImportWorkerProcess() => false;
+    /// <summary>Of the file alone; what it depends on doesn't change while tools run.</summary>
+    public static Hash128 GetAssetDependencyHash(string path) =>
+        VirtualFiles.Exists(path) ? new(System.Security.Cryptography.MD5.HashData(VirtualFiles.Read(path))) : default;
 
     public static string[] GetDependencies(string path, bool recursive) => [path];
 }

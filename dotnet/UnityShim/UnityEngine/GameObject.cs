@@ -85,6 +85,16 @@ public class GameObject : Object
         return made;
     }
 
+    internal void Adopt(Component component)
+    {
+        component.gameObject.Forget(component);
+        component.SetReference("m_GameObject", this);
+        var entry = YamlNode.Map();
+        entry.Add("component", YamlNode.Reference(component));
+        Node.SequenceAt("m_Component").Items.Add(entry);
+        MarkDirty();
+    }
+
     internal void Forget(Component component)
     {
         Node.SequenceAt("m_Component").Items

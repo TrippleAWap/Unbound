@@ -40,6 +40,11 @@ internal static class Pruning
         foreach (var node in start.AncestorsAndSelf())
             switch (node)
             {
+                case BlockSyntax or ArrowExpressionClauseSyntax or ExpressionSyntax when IsLocalBody(node):
+                    // What still doesn't compile without it is about the code around it.
+                    if (node.HasAnnotations(Thrown))
+                        continue;
+                    return node;
                 case AttributeListSyntax or UsingDirectiveSyntax or BaseListSyntax:
                 case BaseTypeSyntax { Parent: BaseListSyntax { Types.Count: > 1 } }:
                 case VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Variables.Count: > 1, Parent: BaseFieldDeclarationSyntax } }:
@@ -60,16 +65,23 @@ internal static class Pruning
 
     private const string Thrown = "thrown";
 
+    private static bool IsLocalBody(SyntaxNode node) =>
+        node is { Parent: AnonymousFunctionExpressionSyntax function } && function.Body == node
+        || node is BlockSyntax or ArrowExpressionClauseSyntax && node.Parent is LocalFunctionStatementSyntax;
+
     private static bool IsBody(SyntaxNode node) =>
-        node is BlockSyntax { Parent: BaseMethodDeclarationSyntax or AccessorDeclarationSyntax }
+        IsLocalBody(node) || node is BlockSyntax { Parent: BaseMethodDeclarationSyntax or AccessorDeclarationSyntax }
             or ArrowExpressionClauseSyntax { Parent: MemberDeclarationSyntax or AccessorDeclarationSyntax };
 
     private static SyntaxNode Throwing(SyntaxNode body, string message)
     {
         var thrown = $"throw new global::UnityShim.MissingApiException({SymbolDisplay.FormatLiteral(message, quote: true)})";
-        SyntaxNode made = body is ArrowExpressionClauseSyntax arrow
-            ? arrow.WithExpression(SyntaxFactory.ParseExpression(thrown)).WithoutAnnotations(CutMark)
-            : SyntaxFactory.ParseStatement($"{{ {thrown}; }}");
+        SyntaxNode made = body switch
+        {
+            ArrowExpressionClauseSyntax arrow => arrow.WithExpression(SyntaxFactory.ParseExpression(thrown)).WithoutAnnotations(CutMark),
+            ExpressionSyntax => SyntaxFactory.ParseExpression(thrown),
+            _ => SyntaxFactory.ParseStatement($"{{ {thrown}; }}"),
+        };
         return made.WithAdditionalAnnotations(new SyntaxAnnotation(Thrown));
     }
 

@@ -3,9 +3,25 @@ using UnityEngine;
 
 namespace Unity.Mathematics;
 
+public struct float2(float x, float y)
+{
+    public float x = x, y = y;
+    public static implicit operator Vector2(float2 v) => new(v.x, v.y);
+    public static implicit operator float2(Vector2 v) => new(v.x, v.y);
+    public static float2 operator +(float2 a, float2 b) => new(a.x + b.x, a.y + b.y);
+    public static float2 operator -(float2 a, float2 b) => new(a.x - b.x, a.y - b.y);
+    public static float2 operator *(float2 a, float s) => new(a.x * s, a.y * s);
+    public static float2 operator /(float2 a, float s) => new(a.x / s, a.y / s);
+}
+
 public struct float3(float x, float y, float z)
 {
     public float x = x, y = y, z = z;
+    public static readonly float3 zero;
+    public static float3 operator +(float3 a, float3 b) => new(a.x + b.x, a.y + b.y, a.z + b.z);
+    public static float3 operator -(float3 a, float3 b) => new(a.x - b.x, a.y - b.y, a.z - b.z);
+    public static float3 operator *(float3 a, float s) => new(a.x * s, a.y * s, a.z * s);
+    public static float3 operator /(float3 a, float s) => new(a.x / s, a.y / s, a.z / s);
     public static implicit operator Vector3(float3 v) => new(v.x, v.y, v.z);
     public static implicit operator float3(Vector3 v) => new(v.x, v.y, v.z);
 }
@@ -42,8 +58,32 @@ public struct quaternion(float x, float y, float z, float w)
     }
 }
 
+public struct float4x4(float4 c0, float4 c1, float4 c2, float4 c3)
+{
+    public float4 c0 = c0, c1 = c1, c2 = c2, c3 = c3;
+    public static readonly float4x4 identity = Matrix4x4.identity;
+    public static implicit operator float4x4(Matrix4x4 m) => new(m.GetColumn(0), m.GetColumn(1), m.GetColumn(2), m.GetColumn(3));
+    public static implicit operator Matrix4x4(float4x4 m) => new(m.c0, m.c1, m.c2, m.c3);
+}
+
+public readonly struct half(float value)
+{
+    private readonly ushort bits = Mathf.FloatToHalf(value);
+    public static implicit operator float(half h) => Mathf.HalfToFloat(h.bits);
+    public static explicit operator half(float value) => new(value);
+}
+
 public static class math
 {
+    public static float max(float a, float b) => Mathf.Max(a, b);
+    public static int max(int a, int b) => Math.Max(a, b);
+    public static float min(float a, float b) => Mathf.Min(a, b);
+    public static int min(int a, int b) => Math.Min(a, b);
+    public static float clamp(float value, float low, float high) => Mathf.Clamp(value, low, high);
+    public static int clamp(int value, int low, int high) => Mathf.Clamp(value, low, high);
+    public static float floor(float value) => MathF.Floor(value);
+    public static float4x4 mul(float4x4 a, float4x4 b) => (Matrix4x4)a * (Matrix4x4)b;
+    public static float3 transform(float4x4 m, float3 point) => ((Matrix4x4)m).MultiplyPoint3x4(point);
     public static bool all(bool4 b) => b.x && b.y && b.z && b.w;
     public static bool any(bool4 b) => b.x || b.y || b.z || b.w;
     public static float dot(float3 a, float3 b) => Vector3.Dot(a, b);

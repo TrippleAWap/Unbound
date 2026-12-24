@@ -19,6 +19,40 @@ public struct Quaternion(float x, float y, float z, float w) : IEquatable<Quater
         return new(unit.x, unit.y, unit.z, cos);
     }
 
+    public static Quaternion LookRotation(Vector3 forward) => LookRotation(forward, Vector3.up);
+
+    /// <summary>Turns z to <paramref name="forward"/> and y as near to <paramref name="up"/> as that leaves it.</summary>
+    public static Quaternion LookRotation(Vector3 forward, Vector3 up)
+    {
+        var z = forward.normalized;
+        if (z == Vector3.zero)
+            return identity;
+        var x = Vector3.Cross(up, z).normalized;
+        return x == Vector3.zero ? FromToRotation(Vector3.forward, z) : FromAxes(x, Vector3.Cross(z, x), z);
+    }
+
+    /// <summary>The shortest turn from one direction to another.</summary>
+    public static Quaternion FromToRotation(Vector3 from, Vector3 to)
+    {
+        var (a, b) = (from.normalized, to.normalized);
+        var dot = Vector3.Dot(a, b);
+        if (dot > -0.999999f)
+        {
+            var axis = Vector3.Cross(a, b);
+            return Normalize(new(axis.x, axis.y, axis.z, 1 + dot));
+        }
+        var aside = Vector3.Cross(Vector3.right, a);
+        return AngleAxis(180, aside.sqrMagnitude > 1e-6f ? aside : Vector3.Cross(Vector3.up, a));
+    }
+
+    /// <summary>The rotation that takes the axes to three directions at right angles.</summary>
+    internal static Quaternion FromAxes(Vector3 x, Vector3 y, Vector3 z)
+    {
+        var q = System.Numerics.Quaternion.CreateFromRotationMatrix(new(
+            x.x, x.y, x.z, 0, y.x, y.y, y.z, 0, z.x, z.y, z.z, 0, 0, 0, 0, 1));
+        return new(q.X, q.Y, q.Z, q.W);
+    }
+
     public static float Dot(Quaternion a, Quaternion b) => a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
     public static Quaternion Inverse(Quaternion q) => new(-q.x, -q.y, -q.z, q.w);
 
@@ -149,6 +183,9 @@ public struct Matrix4x4(Vector4 column0, Vector4 column1, Vector4 column2, Vecto
     public readonly Matrix4x4 inverse =>
         System.Numerics.Matrix4x4.Invert(Transposed(), out var inverted) ? FromTransposed(inverted) : zero;
     public readonly float determinant => Transposed().GetDeterminant();
+
+    public readonly Vector3 GetPosition() => GetColumn(3);
+    public readonly Quaternion rotation => Quaternion.LookRotation(GetColumn(2), GetColumn(1));
 
     public readonly Vector3 lossyScale
     {

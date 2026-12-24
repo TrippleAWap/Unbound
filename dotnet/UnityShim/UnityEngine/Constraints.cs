@@ -80,6 +80,19 @@ public class ConstraintBehaviour : Behaviour, IConstraint
         MarkDirty();
     }
 
+    /// <summary>The axes a constraint moves are saved one by one; it moves all it says nothing about.</summary>
+    private protected Axis ReadAxes(string field) =>
+        new[] { Axis.X, Axis.Y, Axis.Z }.Where(a => Node.Int(field + a, 1) != 0).Aggregate(Axis.None, (all, a) => all | a);
+
+    private protected Vector3 ReadVector(string field, float otherwise = 0) =>
+        Node.Find(field) is { } saved ? YamlValues.Vector3(saved) : new(otherwise, otherwise, otherwise);
+
+    private protected void WriteAxes(string field, Axis value)
+    {
+        foreach (var axis in new[] { Axis.X, Axis.Y, Axis.Z })
+            SetField(field + axis, YamlNode.Scalar(value.HasFlag(axis)));
+    }
+
     private static YamlNode Saved(ConstraintSource source)
     {
         var saved = YamlNode.Map();
@@ -89,15 +102,140 @@ public class ConstraintBehaviour : Behaviour, IConstraint
     }
 }
 
-public class ParentConstraint : ConstraintBehaviour { }
-public class PositionConstraint : ConstraintBehaviour { }
-public class RotationConstraint : ConstraintBehaviour { }
-public class ScaleConstraint : ConstraintBehaviour { }
+public class ParentConstraint : ConstraintBehaviour
+{
+    private const string Translations = "m_TranslationOffsets", Rotations = "m_RotationOffsets";
+
+    public Vector3 translationAtRest
+    {
+        get => ReadVector("m_TranslationAtRest");
+        set => SetField("m_TranslationAtRest", YamlValues.Of(value));
+    }
+    public Vector3 rotationAtRest
+    {
+        get => ReadVector("m_RotationAtRest");
+        set => SetField("m_RotationAtRest", YamlValues.Of(value));
+    }
+    private Vector3 Offset(string list, int source) =>
+        YamlValues.Vector3(Node.SequenceAt(list).Items.ElementAtOrDefault(source));
+
+    private void SetOffset(string list, int source, Vector3 value)
+    {
+        var offsets = Node.SequenceAt(list).Items;
+        while (offsets.Count <= source)
+            offsets.Add(YamlValues.Of(Vector3.zero));
+        offsets[source] = YamlValues.Of(value);
+        MarkDirty();
+    }
+
+    public Vector3 GetTranslationOffset(int source) => Offset(Translations, source);
+    public void SetTranslationOffset(int source, Vector3 value) => SetOffset(Translations, source, value);
+    public Vector3 GetRotationOffset(int source) => Offset(Rotations, source);
+    public void SetRotationOffset(int source, Vector3 value) => SetOffset(Rotations, source, value);
+
+    public Axis translationAxis
+    {
+        get => ReadAxes("m_AffectTranslation");
+        set => WriteAxes("m_AffectTranslation", value);
+    }
+    public Axis rotationAxis
+    {
+        get => ReadAxes("m_AffectRotation");
+        set => WriteAxes("m_AffectRotation", value);
+    }
+}
+
+public class PositionConstraint : ConstraintBehaviour
+{
+    public Vector3 translationAtRest
+    {
+        get => ReadVector("m_TranslationAtRest");
+        set => SetField("m_TranslationAtRest", YamlValues.Of(value));
+    }
+    public Vector3 translationOffset
+    {
+        get => ReadVector("m_TranslationOffset");
+        set => SetField("m_TranslationOffset", YamlValues.Of(value));
+    }
+    public Axis translationAxis
+    {
+        get => ReadAxes("m_AffectTranslation");
+        set => WriteAxes("m_AffectTranslation", value);
+    }
+}
+
+public class RotationConstraint : ConstraintBehaviour
+{
+    public Vector3 rotationAtRest
+    {
+        get => ReadVector("m_RotationAtRest");
+        set => SetField("m_RotationAtRest", YamlValues.Of(value));
+    }
+    public Vector3 rotationOffset
+    {
+        get => ReadVector("m_RotationOffset");
+        set => SetField("m_RotationOffset", YamlValues.Of(value));
+    }
+    public Axis rotationAxis
+    {
+        get => ReadAxes("m_AffectRotation");
+        set => WriteAxes("m_AffectRotation", value);
+    }
+}
+
+public class ScaleConstraint : ConstraintBehaviour
+{
+    public Vector3 scaleAtRest
+    {
+        get => ReadVector("m_ScaleAtRest", 1);
+        set => SetField("m_ScaleAtRest", YamlValues.Of(value));
+    }
+    public Vector3 scaleOffset
+    {
+        get => ReadVector("m_ScaleOffset", 1);
+        set => SetField("m_ScaleOffset", YamlValues.Of(value));
+    }
+    public Axis scalingAxis
+    {
+        get => ReadAxes("m_AffectScaling");
+        set => WriteAxes("m_AffectScaling", value);
+    }
+}
 
 public class AimConstraint : ConstraintBehaviour
 {
     public enum WorldUpType { SceneUp, ObjectUp, ObjectRotationUp, Vector, None }
 
+    public Vector3 rotationAtRest
+    {
+        get => ReadVector("m_RotationAtRest");
+        set => SetField("m_RotationAtRest", YamlValues.Of(value));
+    }
+    public Vector3 rotationOffset
+    {
+        get => ReadVector("m_RotationOffset");
+        set => SetField("m_RotationOffset", YamlValues.Of(value));
+    }
+    public Axis rotationAxis
+    {
+        get => ReadAxes("m_AffectRotation");
+        set => WriteAxes("m_AffectRotation", value);
+    }
+    public Vector3 aimVector
+    {
+        get => ReadVector("m_AimVector");
+        set => SetField("m_AimVector", YamlValues.Of(value));
+    }
+    public Vector3 upVector
+    {
+        get => ReadVector("m_UpVector");
+        set => SetField("m_UpVector", YamlValues.Of(value));
+    }
+    public Vector3 worldUpVector
+    {
+        get => ReadVector("m_WorldUpVector");
+        set => SetField("m_WorldUpVector", YamlValues.Of(value));
+    }
     public WorldUpType worldUpType
     {
         get => (WorldUpType)Node.Int("m_UpType");
@@ -112,6 +250,21 @@ public class AimConstraint : ConstraintBehaviour
 
 public class LookAtConstraint : ConstraintBehaviour
 {
+    public Vector3 rotationAtRest
+    {
+        get => ReadVector("m_RotationAtRest");
+        set => SetField("m_RotationAtRest", YamlValues.Of(value));
+    }
+    public Vector3 rotationOffset
+    {
+        get => ReadVector("m_RotationOffset");
+        set => SetField("m_RotationOffset", YamlValues.Of(value));
+    }
+    public float roll
+    {
+        get => Node.Float("m_Roll");
+        set => SetField("m_Roll", YamlNode.Scalar(value));
+    }
     public bool useUpObject
     {
         get => Node.Bool("m_UseUpObject");

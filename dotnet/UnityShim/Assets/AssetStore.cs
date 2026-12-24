@@ -44,7 +44,7 @@ public static class AssetStore
     public static void MountPackage(string at, string folder)
     {
         VirtualFiles.Mount(at, folder);
-        unreadMetas.AddRange(VirtualFiles.FilesIn(at, recurse: true)
+        unreadMetas.AddRange(VirtualFiles.AssetsIn(at)
             .Where(f => f.EndsWith(".meta", StringComparison.OrdinalIgnoreCase)));
     }
 
@@ -74,7 +74,7 @@ public static class AssetStore
     public static IEnumerable<string> AllPaths()
     {
         ReadPackageMetas();
-        return VirtualFiles.FilesIn("", recurse: true)
+        return VirtualFiles.AssetsIn("")
             .Where(f => !f.EndsWith(".meta", StringComparison.OrdinalIgnoreCase));
     }
 

@@ -31,9 +31,16 @@ public sealed class SerializedObject : IDisposable
     public bool isEditingMultipleObjects => false;
     public bool hasModifiedProperties { get; internal set; }
 
+    private IReadOnlyList<object>? managed;
+    /// <summary>What fields marked with SerializeReference hold, by the numbers in the YAML.</summary>
+    internal IReadOnlyList<object> Managed => managed ??= ScriptFields.ManagedObjects(targetObject);
+
     public void Update()
     {
-        root = targetObject is IScript ? ScriptFields.Snapshot(targetObject) : targetObject.Node.Clone();
+        managed = null;
+        root = targetObject is IScript ? ScriptFields.Snapshot(targetObject) : targetObject.CompleteCopy();
+        if (targetObject is Avatar)
+            PackedLists.Unpack(root);
         hasModifiedProperties = false;
     }
     public bool UpdateIfRequiredOrScript()
@@ -54,6 +61,11 @@ public sealed class SerializedObject : IDisposable
             return false;
         targetObject.Node.Entries.Clear();
         targetObject.Node.Entries.AddRange(root.Clone().Entries);
+        if (targetObject is Avatar avatar)
+        {
+            PackedLists.Pack(avatar.Node);
+            avatar.ForgetBones();
+        }
         targetObject.MarkDirty();
         (targetObject as Material)?.ForgetProperties();
         (targetObject as IScript)?.ReadFields();
@@ -118,9 +130,10 @@ public sealed class SerializedProperty : IDisposable, IEnumerable
 
     private SerializedPropertyType TypeByLooks => node.Kind switch
     {
-        YamlKind.Scalar when long.TryParse(node.Text, out _) => SerializedPropertyType.Integer,
+        YamlKind.Scalar when long.TryParse(node.Text, out _) => IsPartOfVector || IsShapeWeight ? SerializedPropertyType.Float : SerializedPropertyType.Integer,
         YamlKind.Scalar when float.TryParse(node.Text, System.Globalization.CultureInfo.InvariantCulture, out _) => SerializedPropertyType.Float,
         YamlKind.Scalar => SerializedPropertyType.String,
+        YamlKind.Map when node.Entries is [{ Key: ScriptFields.ManagedId }] => SerializedPropertyType.ManagedReference,
         YamlKind.Map when IsReference(node) => SerializedPropertyType.ObjectReference,
         YamlKind.Map when node.Find("r") is not null && node.Find("a") is not null => SerializedPropertyType.Color,
         YamlKind.Map when node.Find("w") is not null => SerializedPropertyType.Vector4,
@@ -129,12 +142,15 @@ public sealed class SerializedProperty : IDisposable, IEnumerable
         _ => SerializedPropertyType.Generic,
     };
 
+    private bool IsPartOfVector => name is "x" or "y" or "z" or "w" or "r" or "g" or "b" or "a";
+    private bool IsShapeWeight => propertyPath.StartsWith("m_BlendShapeWeights.", StringComparison.Ordinal);
     private static bool IsReference(YamlNode node) => node.Target is not null || node.Find("fileID") is not null;
     /// <summary>Unity saves a dictionary as a list of maps with one entry each.</summary>
     private static bool IsPair(YamlNode node) => node.Kind == YamlKind.Map && !node.IsInline && node.Entries.Count == 1;
 
     public bool isArray => node.Kind == YamlKind.Sequence || IsDictionary;
-    private bool IsDictionary => name is "stringTagMap" && node.Kind == YamlKind.Map;
+    private bool IsItem => propertyPath.EndsWith(']');
+    private bool IsDictionary => name is "stringTagMap" or "m_TOS" && node.Kind == YamlKind.Map;
 
     public bool hasMultipleDifferentValues => false;
     public bool hasChildren => Children().Any();
@@ -256,6 +272,8 @@ public sealed class SerializedProperty : IDisposable, IEnumerable
     {
         if (isArray)
             return Enumerable.Range(0, arraySize).Select(GetArrayElementAtIndex);
+        if (IsItem && IsPair(node))
+            return [FindPropertyRelative("first")!, FindPropertyRelative("second")!];
         return node.Kind == YamlKind.Map && !IsReference(node) ? node.Entries.Select(e => Child(e.Key, e.Value)) : [];
     }
 
@@ -438,6 +456,11 @@ public sealed class SerializedProperty : IDisposable, IEnumerable
             Changed();
         }
     }
+    public bool prefabOverride => false;
+    /// <summary>The object itself: changes to it don't need applying.</summary>
+    public object? managedReferenceValue => owner.Managed.ElementAtOrDefault((int)node.Long(ScriptFields.ManagedId) - ScriptFields.FirstManagedId);
+    public string managedReferenceFullTypename =>
+        managedReferenceValue?.GetType() is { } type ? $"{type.Assembly.GetName().Name} {type.FullName}" : "";
     public Object? exposedReferenceValue
     {
         get => objectReferenceValue;

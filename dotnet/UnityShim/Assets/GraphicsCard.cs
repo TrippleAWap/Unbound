@@ -1,11 +1,12 @@
 using System.Buffers.Binary;
 using System.Text.Json;
 using UnityEngine;
+using UnityShim.Yaml;
 
 namespace UnityShim.Assets;
 
-/// <summary>What the program that started the worker does with pictures: draw them with a graphics
-/// card, compress them, and read files of them.</summary>
+/// <summary>What the program that started the worker does for tools: draw pictures with a graphics
+/// card, compress them, read files of them, and build avatars.</summary>
 public static class GraphicsCard
 {
     /// <summary>More would fill the card's memory; atlases are drawn from one picture at a time.</summary>
@@ -126,6 +127,54 @@ public static class GraphicsCard
         Do(new { @do = "decode", width, height, format = (int)format }, encoded);
 
     /// <summary>The format an importer gives an image file.</summary>
+    /// <summary>The Avatar of a hierarchy; none if it lacks bones a human needs.</summary>
+    internal static YamlNode? BuildAvatar(Transform root, HumanDescription? human)
+    {
+        var nodes = new List<object>();
+        Visit(root, null);
+        var command = new
+        {
+            @do = "rig", nodes,
+            human = human is not { } d ? null : new
+            {
+                bones = d.human.Select(b => new
+                {
+                    human = b.humanName, bone = b.boneName,
+                    limit = b.limit.useDefaultValues ? null
+                        : new { min = Floats(b.limit.min), max = Floats(b.limit.max), center = Floats(b.limit.center) },
+                }),
+                skeleton = d.skeleton.Select(b => Placed(b.name, null, b.position, b.rotation, b.scale)),
+                armTwist = d.upperArmTwist, forearmTwist = d.lowerArmTwist, upperLegTwist = d.upperLegTwist,
+                legTwist = d.lowerLegTwist, d.armStretch, d.legStretch, d.feetSpacing, translations = d.hasTranslationDoF,
+            },
+        };
+        try
+        {
+            return YamlReader.ReadMap(VirtualFiles.Text(Do(command))).Find("Avatar");
+        }
+        catch (MissingApiException e)
+        {
+            Debug.LogError($"Avatar of {root.name}: {e.Message}");
+            return null;
+        }
+
+        void Visit(Transform t, int? parent)
+        {
+            var index = nodes.Count;
+            nodes.Add(Placed(t.name, parent, t.localPosition, t.localRotation, t.localScale));
+            foreach (Transform child in t)
+                Visit(child, index);
+        }
+    }
+
+    private static object Placed(string name, int? parent, Vector3 position, Quaternion rotation, Vector3 scale) => new
+    {
+        name, parent, position = Floats(position), rotation = new[] { rotation.x, rotation.y, rotation.z, rotation.w },
+        scale = Floats(scale),
+    };
+
+    private static float[] Floats(Vector3 v) => [v.x, v.y, v.z];
+
     internal static TextureFormat FormatOf(string guid) =>
         (TextureFormat)BinaryPrimitives.ReadInt32LittleEndian(Do(new { @do = "format", guid }));
 

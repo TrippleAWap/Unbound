@@ -17,7 +17,7 @@ const WORKER: &str = "unbound-tools.dll";
 const FOLDER: &str = "tools-host";
 /// Names another worker, for development.
 const WORKER_VARIABLE: &str = "UNBOUND_TOOLS_HOST";
-/// Names a file to write what the tools said to, for finding out what went wrong.
+/// Names a file to add what the tools said to, for finding out what went wrong.
 const LOG_VARIABLE: &str = "UNBOUND_TOOLS_LOG";
 /// Tools can loop forever, and their first run compiles them.
 const TIME_LIMIT: Duration = Duration::from_secs(15 * 60);
@@ -109,6 +109,13 @@ struct Job<'a> {
     assets: Vec<Entry<'a>>,
     tools: &'a [PathBuf],
     cache: &'a Path,
+    applied: &'a [&'a str],
+}
+
+/// A package's `package.json`.
+#[derive(Deserialize)]
+struct Manifest {
+    name: String,
 }
 
 #[derive(Serialize)]
@@ -152,8 +159,39 @@ impl Host {
         })
     }
 
-    /// Runs every tool that wants to see an avatar before it is built on the prefab `prefab`.
-    pub fn run(&self, prefab: &str, assets: &dyn Assets) -> Result<Outcome, String> {
+    /// Names of the packages in the tool folders. The worker finds them the same way.
+    pub fn packages(&self) -> Vec<String> {
+        let name = |folder: &Path| {
+            let manifest = std::fs::read(folder.join("package.json")).ok()?;
+            let manifest: Manifest = serde_json::from_slice(&manifest).ok()?;
+            Some(manifest.name)
+        };
+        let mut found = Vec::new();
+        for folder in &self.tools {
+            if let Some(own) = name(folder) {
+                found.push(own);
+                continue;
+            }
+            let of_project = folder.join("Packages");
+            let holder = if of_project.is_dir() {
+                &of_project
+            } else {
+                folder
+            };
+            let inside = std::fs::read_dir(holder).into_iter().flatten().flatten();
+            found.extend(inside.filter_map(|e| name(&e.path())));
+        }
+        found
+    }
+
+    /// Runs every tool that wants to see an avatar before it is built on the prefab `prefab`, but
+    /// for the packages `applied` already.
+    pub fn run(
+        &self,
+        prefab: &str,
+        assets: &dyn Assets,
+        applied: &[&str],
+    ) -> Result<Outcome, String> {
         let mut child = self
             .start()
             .map_err(|e| format!("starting .NET (is it installed?): {e}"))?;
@@ -174,6 +212,7 @@ impl Host {
                 .collect(),
             tools: &self.tools,
             cache: &self.cache,
+            applied,
         };
         let talked = talk(BufReader::new(output), BufWriter::new(input), &job, assets);
         done.store(true, Ordering::Relaxed);
@@ -183,7 +222,12 @@ impl Host {
             let text = [&outcome.failures[..], &outcome.log[..]]
                 .concat()
                 .join("\n");
-            std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&file)
+                .and_then(|mut log| writeln!(log, "{text}"))
+                .map_err(|e| format!("{}: {e}", file.display()))?;
         }
         talked.map_err(|e| match (ran_out, said.is_empty()) {
             (true, _) => format!(

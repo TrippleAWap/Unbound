@@ -44,8 +44,30 @@ namespace UnityEditor
         public static void PingObject(UnityEngine.Object target) { }
     }
 
-    public class EditorWindow : UnityEngine.ScriptableObject { }
+    /// <summary>A window that never opens.</summary>
+    public class EditorWindow : UnityEngine.ScriptableObject
+    {
+        public static EditorWindow? focusedWindow => null;
+        public static EditorWindow? mouseOverWindow => null;
+        public UnityEngine.Rect position { get; set; }
+        public UnityEngine.GUIContent titleContent { get; set; } = new();
+        public UnityEngine.Vector2 minSize { get; set; }
+        public UnityEngine.Vector2 maxSize { get; set; }
+        public void Show() { }
+        public void ShowPopup() { }
+        public void ShowUtility() { }
+        public void Focus() { }
+        public void Repaint() { }
+        public void Close() { }
+    }
+
+    public enum MessageType { None, Info, Warning, Error }
     public class PropertyDrawer { }
     public class DecoratorDrawer { }
-    public class GenericMenu { }
+    public class GenericMenu
+    {
+        public delegate void MenuFunction();
+        public void AddItem(UnityEngine.GUIContent content, bool on, MenuFunction func) { }
+        public void AddSeparator(string path) { }
+    }
 }

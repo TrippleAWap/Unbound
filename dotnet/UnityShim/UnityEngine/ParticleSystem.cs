@@ -13,6 +13,8 @@ public enum ParticleSystemShapeType
 }
 
 /// <summary>Modules read and write the particle system they come from.</summary>
+public enum ParticleSystemStopAction { None, Disable, Destroy, Callback }
+
 public class ParticleSystem : Component
 {
     public MainModule main => new(this);
@@ -55,6 +57,11 @@ public class ParticleSystem : Component
         {
             get => system.Node.FindPath("InitialModule.maxNumParticles") is { } saved ? (int)saved.AsLong() : 0;
             set => system.Set("InitialModule", "maxNumParticles", YamlNode.Scalar(value));
+        }
+        public ParticleSystemStopAction stopAction
+        {
+            get => (ParticleSystemStopAction)system.Node.Int("stopAction");
+            set => system.SetField("stopAction", YamlNode.Scalar((int)value));
         }
         public bool loop => system.Node.Bool("looping");
         public bool playOnAwake => system.Node.Bool("playOnAwake");

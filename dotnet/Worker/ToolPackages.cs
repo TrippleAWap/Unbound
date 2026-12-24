@@ -112,7 +112,7 @@ internal sealed class ToolPackages
         json.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
 
     private static IEnumerable<string> FilesOf(string at, string extension) =>
-        VirtualFiles.FilesIn(at, recurse: true).Where(f => f.EndsWith(extension, StringComparison.OrdinalIgnoreCase));
+        VirtualFiles.AssetsIn(at).Where(f => f.EndsWith(extension, StringComparison.OrdinalIgnoreCase));
 
     private void FindLibraries(string at)
     {

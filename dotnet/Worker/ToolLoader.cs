@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using UnityEditor.AssetImporters;
 using UnityShim.Assets;
@@ -11,11 +12,13 @@ using Object = UnityEngine.Object;
 namespace UnboundTools;
 
 /// <summary>Compiles and loads the user's tools, against the shim in place of Unity.</summary>
-internal sealed class ToolLoader(ToolPackages packages, string cache, Action<string> note)
+internal sealed partial class ToolLoader(ToolPackages packages, string cache, Action<string> note)
 {
     /// <summary>VRCSDK3A.dll, by which prefabs refer to VRChat's avatar components.</summary>
     private const string AvatarSdkGuid = "67cc4cb7839cd3741b63733d5adf0442";
     private const long MainScriptId = 11500000;
+    /// <summary>Unity projects with VRChat's SDK have it as a package of Unity's.</summary>
+    private const string NewtonsoftJson = "Newtonsoft.Json";
 
     private sealed record Built(byte[] Image, string Key);
 
@@ -33,6 +36,7 @@ internal sealed class ToolLoader(ToolPackages packages, string cache, Action<str
     private readonly List<Assembly> tools = [];
     private readonly Lazy<ImmutableArray<MetadataReference>> baseReferences = new(() =>
         RuntimeFiles.Append(typeof(Object).Assembly.Location)
+            .Concat(packages.Libraries.ContainsKey(NewtonsoftJson) ? [] : [typeof(Newtonsoft.Json.JsonConvert).Assembly.Location])
             .Concat(packages.HasVrcSdk ? [] : [typeof(VRC.SDKBase.IEditorOnly).Assembly.Location])
             .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p))
             .ToImmutableArray());
@@ -61,6 +65,12 @@ internal sealed class ToolLoader(ToolPackages packages, string cache, Action<str
     {
         AssemblyLoadContext.Default.Resolving += (_, name) => Resolve(name.Name ?? "");
         Directory.CreateDirectory(cache);
+        var libraries = packages.Libraries.ToLookup(l => AssetStore.GuidOf(l.Value.Path), l => l.Key);
+        Scripts.LoadLibrary = guid =>
+        {
+            foreach (var name in libraries[guid])
+                _ = Resolve(name);
+        };
         if (packages.HasVrcSdk)
             _ = Resolve("VRCSDK3A");
         else
@@ -110,7 +120,7 @@ internal sealed class ToolLoader(ToolPackages packages, string cache, Action<str
         var result = new Built(File.ReadAllBytes(path), key);
         built[assembly.Name] = result;
         var loaded = Add(assembly.Name, result.Image);
-        RegisterSources(loaded, assembly.Sources);
+        RegisterSources(loaded, sources);
         if (!assembly.IsLibrary)
             tools.Add(loaded);
         return result;
@@ -155,14 +165,21 @@ internal sealed class ToolLoader(ToolPackages packages, string cache, Action<str
         return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
-    /// <summary>A script file stands for the class it is named after.</summary>
-    private static void RegisterSources(Assembly assembly, List<string> sources)
+    /// <summary>A script file stands for the class it is named after, or for the only script in it.</summary>
+    private static void RegisterSources(Assembly assembly, List<(string Path, string Text)> sources)
     {
         var scripts = ScriptTypes(assembly).ToLookup(t => t.Name);
-        foreach (var source in sources)
-            if (scripts[Path.GetFileNameWithoutExtension(source)].FirstOrDefault() is { } type)
-                Scripts.Register(AssetStore.GuidOf(source), MainScriptId, type);
+        foreach (var (path, text) in sources)
+            if ((scripts[Path.GetFileNameWithoutExtension(path)].FirstOrDefault() ?? OnlyScriptIn(text)) is { } type)
+                Scripts.Register(AssetStore.GuidOf(path), MainScriptId, type);
+
+        Type? OnlyScriptIn(string text) =>
+            ClassPattern().Matches(text).Select(m => m.Groups[1].Value).Distinct().SelectMany(name => scripts[name]).ToArray()
+                is [var only] ? only : null;
     }
+
+    [GeneratedRegex(@"\bclass\s+(\w+)")]
+    private static partial Regex ClassPattern();
 
     private static void RegisterLibrary(Assembly assembly, string guid)
     {

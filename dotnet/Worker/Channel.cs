@@ -9,7 +9,7 @@ internal sealed record AssetEntry(string Guid, string Path);
 
 /// <summary>What the program that started the worker wants done.</summary>
 /// <param name="Applied">Packages whose work it has done already.</param>
-internal sealed record Job(string Prefab, AssetEntry[] Assets, string[] Tools, string Cache, string[]? Applied);
+internal sealed record Job(string Prefab, AssetEntry[] Assets, string[] Tools, string Cache, string[] Applied);
 
 internal sealed record ChangedAsset(string Guid, string Path, int Size, string? Meta);
 

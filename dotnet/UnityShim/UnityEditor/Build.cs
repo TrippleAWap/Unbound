@@ -17,6 +17,11 @@ namespace UnityEditor.Build
         void OnPostprocessBuild(Reporting.BuildReport report);
     }
 
+    public interface IProcessSceneWithReport : IOrderedCallback
+    {
+        void OnProcessScene(UnityEngine.SceneManagement.Scene scene, Reporting.BuildReport report);
+    }
+
     public interface IPreprocessShaders : IOrderedCallback
     {
         void OnProcessShader(Shader shader, Rendering.ShaderSnippetData snippet, IList<Rendering.ShaderCompilerData> data);
@@ -37,4 +42,5 @@ namespace UnityEditor.Rendering
     }
 
     public struct ShaderCompilerData { }
+    public enum ShaderCompilerMessageSeverity { Error, Warning }
 }

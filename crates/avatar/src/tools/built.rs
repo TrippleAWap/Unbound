@@ -7,6 +7,7 @@ use import::project::Project;
 use import::unitypackage::PackageAsset;
 
 use super::apply;
+use crate::bundle::{Dirs, apply_tools};
 use crate::session::{Changes, Session, drawn_alike, is_animation};
 
 /// An avatar with its tools applied.
@@ -23,13 +24,28 @@ pub fn as_built(
     prefab: &str,
     meshes: Option<&Path>,
 ) -> Result<Option<Built>, String> {
-    let Some(applied) = apply(project, prefab, meshes)? else {
+    let Some(applied) = apply(project, prefab, meshes, &[])? else {
         return Ok(None);
     };
     Ok(Some(Built {
         session: Session::new(applied.project, package, prefab, meshes)?,
         notes: applied.notes,
     }))
+}
+
+/// Opens `prefab` as a build makes it, the user's own Unity tools included. Slow: they compile
+/// first and may write shaders of their own.
+pub fn as_built_by_tools(
+    project: &Project,
+    package: &Path,
+    prefab: &str,
+    dirs: &Dirs,
+) -> Result<Built, String> {
+    let applied = apply_tools(project, prefab, dirs)?;
+    Ok(Built {
+        session: Session::new(applied.project, package, prefab, Some(&dirs.meshes))?,
+        notes: applied.notes,
+    })
 }
 
 /// Puts `new` in the place of `built`, which a preview shows instead of `edited`.

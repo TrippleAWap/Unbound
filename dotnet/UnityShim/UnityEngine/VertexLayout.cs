@@ -45,9 +45,11 @@ internal sealed class VertexLayout
 {
     private readonly int[] offsets;
 
-    public VertexLayout(MeshContent mesh)
+    public VertexLayout(MeshContent mesh) : this(AttributesOf(mesh).ToArray()) { }
+
+    public VertexLayout(VertexAttributeDescriptor[] attributes)
     {
-        Attributes = AttributesOf(mesh).ToArray();
+        Attributes = attributes;
         offsets = new int[Attributes.Length];
         for (var i = 0; i < Attributes.Length; i++)
         {
@@ -137,6 +139,62 @@ internal sealed class VertexLayout
             }
         }
         return buffer;
+    }
+
+    /// <summary>Takes the vertices of a mesh from a buffer.</summary>
+    public void Deinterleave(ReadOnlySpan<byte> buffer, MeshContent mesh)
+    {
+        var count = Stride == 0 ? 0 : buffer.Length / Stride;
+        (mesh.Vertices, mesh.Normals, mesh.Tangents, mesh.Colors) = ([], [], [], []);
+        for (var i = 0; i < mesh.Uvs.Length; i++)
+            mesh.Uvs[i] = (0, []);
+        for (var i = 0; i < Attributes.Length; i++)
+        {
+            var (attribute, at) = (Attributes[i], offsets[i]);
+            switch (attribute.attribute)
+            {
+                case VertexAttribute.Position:
+                    mesh.Vertices = Take<Vector3>(buffer, at, count);
+                    break;
+                case VertexAttribute.Normal:
+                    mesh.Normals = Take<Vector3>(buffer, at, count);
+                    break;
+                case VertexAttribute.Tangent:
+                    mesh.Tangents = Take<Vector4>(buffer, at, count);
+                    break;
+                case VertexAttribute.Color when attribute.format == VertexAttributeFormat.UNorm8:
+                    mesh.Colors = Array.ConvertAll(Take<Color32>(buffer, at, count), c => (Color)c);
+                    break;
+                case VertexAttribute.Color:
+                    mesh.Colors = Take<Color>(buffer, at, count);
+                    break;
+                case VertexAttribute.BlendWeight:
+                    MeshFile.SetWeights(mesh, Take<BoneWeight>(buffer, at, count));
+                    break;
+                case VertexAttribute.BlendIndices:
+                    break;
+                case var uv:
+                    mesh.Uvs[uv - VertexAttribute.TexCoord0] = (attribute.dimension, TakeUvs(buffer[at..], attribute.dimension, count));
+                    break;
+            }
+        }
+    }
+
+    private T[] Take<T>(ReadOnlySpan<byte> buffer, int at, int count) where T : unmanaged
+    {
+        var values = new T[count];
+        for (var i = 0; i < count; i++)
+            values[i] = MemoryMarshal.Read<T>(buffer[(i * Stride + at)..]);
+        return values;
+    }
+
+    private Vector4[] TakeUvs(ReadOnlySpan<byte> buffer, int dimension, int count)
+    {
+        var values = new Vector4[count];
+        for (var i = 0; i < count; i++)
+            for (var part = 0; part < dimension; part++)
+                values[i][part] = MemoryMarshal.Read<float>(buffer[(i * Stride + part * sizeof(float))..]);
+        return values;
     }
 
     private void PlaceUvs(Span<byte> buffer, (int Dimension, Vector4[] Values) uvs)

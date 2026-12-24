@@ -8,7 +8,7 @@ public enum NewSceneSetup { EmptyScene, DefaultGameObjects }
 public enum NewSceneMode { Single, Additive }
 public enum OpenSceneMode { Single, Additive, AdditiveWithoutLoading }
 
-/// <summary>There is one scene, and it stays open.</summary>
+/// <summary>Only the avatar's scene has anything in it, and it stays open.</summary>
 public static class EditorSceneManager
 {
     public delegate void NewSceneCreatedCallback(Scene scene, NewSceneSetup setup, NewSceneMode mode);
@@ -25,6 +25,13 @@ public static class EditorSceneManager
     public static event UnityAction<Scene, Scene>? activeSceneChangedInEditMode { add { } remove { } }
 
     public static Scene GetActiveScene() => SceneManager.GetActiveScene();
+    public static Scene OpenScene(string path) => OpenScene(path, OpenSceneMode.Single);
+    public static Scene OpenScene(string path, OpenSceneMode mode) => Scene.Empty(path);
+    public static Scene NewScene(NewSceneSetup setup) => Scene.Empty("");
+    public static Scene NewScene(NewSceneSetup setup, NewSceneMode mode) => Scene.Empty("");
+    public static Scene NewPreviewScene() => Scene.Empty("");
+    public static bool CloseScene(Scene scene, bool removeScene) => true;
+    public static bool ClosePreviewScene(Scene scene) => true;
     public static bool IsPreviewScene(Scene scene) => false;
     public static bool IsPreviewSceneObject(UnityEngine.Object target) => false;
     public static bool MarkSceneDirty(Scene scene) => true;

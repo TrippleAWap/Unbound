@@ -18,6 +18,8 @@ internal static class ScriptFields
     /// <summary>How deep Unity follows classes that contain themselves.</summary>
     private const int MaxDepth = 10;
     private const string ManagedReferences = "references";
+    public const string ManagedId = "rid";
+    public const int FirstManagedId = 1;
 
     private sealed record Field(FieldInfo Info, string[] OldNames, bool IsManagedReference)
     {
@@ -54,6 +56,14 @@ internal static class ScriptFields
         foreach (var (name, value) in new Pass(target).WriteAll().Entries)
             node.Set(name, value);
         return node;
+    }
+
+    /// <summary>What fields marked with SerializeReference hold, in the order <see cref="Snapshot"/> numbers them.</summary>
+    public static IReadOnlyList<object> ManagedObjects(Object target)
+    {
+        var pass = new Pass(target);
+        pass.WriteAll();
+        return pass.Written;
     }
 
     /// <summary>What a saved field called <paramref name="name"/> holds, or what a list does.</summary>
@@ -160,6 +170,7 @@ internal static class ScriptFields
         private readonly Dictionary<long, object?> managed = [];
         private readonly Dictionary<object, long> managedIds = new(ReferenceEqualityComparer.Instance);
         private readonly List<object> written = [];
+        public IReadOnlyList<object> Written => written;
 
         public void ReadObject(object target, YamlNode node, int depth)
         {
@@ -168,7 +179,10 @@ internal static class ScriptFields
                 var saved = node.Find(field.Name)
                     ?? field.OldNames.Select(node.Find).FirstOrDefault(n => n is not null);
                 if (saved is null)
+                {
+                    FillIfNull(target, field, depth);
                     continue;
+                }
                 var value = field.IsManagedReference
                     ? ReadManaged(field.Type, saved, depth)
                     : ReadValue(field.Type, saved, depth);
@@ -177,16 +191,23 @@ internal static class ScriptFields
             (target as ISerializationCallbackReceiver)?.OnAfterDeserialize();
         }
 
+        /// <summary>Unity leaves no text, list or plain object null, also when an older file lacks it.</summary>
+        private void FillIfNull(object target, Field field, int depth)
+        {
+            if (!field.IsManagedReference && field.Info.GetValue(target) is null)
+                field.Info.SetValue(target, ReadValue(field.Type, YamlNode.Map(), depth));
+        }
+
         private object? ReadManaged(Type type, YamlNode node, int depth)
         {
             if (ElementOf(type) is { } element)
                 return Collect(type, element, node.Kind == YamlKind.Sequence ? node.Items : [], n => ReadManaged(element, n, depth));
-            var id = node.Find("rid")?.AsLong() ?? node.Long("id", -2);
+            var id = node.Find(ManagedId)?.AsLong() ?? node.Long("id", -2);
             if (id < 0)
                 return null;
             if (managed.TryGetValue(id, out var known))
                 return known;
-            var entry = owner.Node.FindPath($"{ManagedReferences}.RefIds")?.Items.Find(r => r.Long("rid") == id);
+            var entry = owner.Node.FindPath($"{ManagedReferences}.RefIds")?.Items.Find(r => r.Long(ManagedId) == id);
             var made = entry?.Find("type") is { } name ? FindManagedType(name) : null;
             if (made is null)
                 return null;
@@ -359,7 +380,7 @@ internal static class ScriptFields
             var data = YamlNode.Map();
             WriteObject(value, null, data, 1);
             var entry = YamlNode.Map();
-            entry.Add("rid", YamlNode.Scalar(managedIds[value]));
+            entry.Add(ManagedId, YamlNode.Scalar(managedIds[value]));
             entry.Add("type", name);
             entry.Add("data", data);
             return entry;
@@ -387,7 +408,7 @@ internal static class ScriptFields
                 return items;
             }
             var reference = YamlNode.Map(isInline: true);
-            reference.Add("rid", YamlNode.Scalar(value is null ? -2 : IdOf(value)));
+            reference.Add(ManagedId, YamlNode.Scalar(value is null ? -2 : IdOf(value)));
             return reference;
         }
 
@@ -396,7 +417,7 @@ internal static class ScriptFields
             if (managedIds.TryGetValue(value, out var id))
                 return id;
             written.Add(value);
-            return managedIds[value] = written.Count;
+            return managedIds[value] = written.Count - 1 + FirstManagedId;
         }
 
         private YamlNode WriteValue(Type type, object? value, YamlNode? before, int depth)

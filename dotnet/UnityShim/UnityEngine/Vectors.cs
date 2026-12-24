@@ -131,6 +131,8 @@ public struct Vector3(float x, float y, float z) : IEquatable<Vector3>
         return length < float.Epsilon ? zero : onto * (Dot(v, onto) / length);
     }
 
+    public static Vector3 ProjectOnPlane(Vector3 v, Vector3 normal) => v - Project(v, normal);
+
     public static float Angle(Vector3 from, Vector3 to)
     {
         var lengths = MathF.Sqrt(from.sqrMagnitude * to.sqrMagnitude);
@@ -182,6 +184,10 @@ public struct Vector4(float x, float y, float z, float w) : IEquatable<Vector4>
     public readonly float sqrMagnitude => Dot(this, this);
     public readonly float magnitude => MathF.Sqrt(sqrMagnitude);
     public static float Dot(Vector4 a, Vector4 b) => a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+    public static Vector4 Min(Vector4 a, Vector4 b) =>
+        new(MathF.Min(a.x, b.x), MathF.Min(a.y, b.y), MathF.Min(a.z, b.z), MathF.Min(a.w, b.w));
+    public static Vector4 Max(Vector4 a, Vector4 b) =>
+        new(MathF.Max(a.x, b.x), MathF.Max(a.y, b.y), MathF.Max(a.z, b.z), MathF.Max(a.w, b.w));
     public static Vector4 Lerp(Vector4 a, Vector4 b, float t) => a + (b - a) * Mathf.Clamp01(t);
 
     public static Vector4 operator +(Vector4 a, Vector4 b) => new(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w);

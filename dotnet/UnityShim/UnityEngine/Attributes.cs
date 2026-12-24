@@ -6,6 +6,7 @@ namespace UnityEngine
     public sealed class SerializeReference : Attribute { }
     public class PropertyAttribute : Attribute { public int order { get; set; } }
     public class TooltipAttribute(string tooltip) : PropertyAttribute { public readonly string tooltip = tooltip; }
+    [AttributeUsage(AttributeTargets.Field, AllowMultiple = true)]
     public class HeaderAttribute(string header) : PropertyAttribute { public readonly string header = header; }
     public class SpaceAttribute(float height) : PropertyAttribute
     {

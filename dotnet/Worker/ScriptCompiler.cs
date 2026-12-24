@@ -38,6 +38,12 @@ internal sealed class ScriptCompiler(
             if (errors.Count == 0)
                 return Emit(compilation);
             Note(errors);
+            var settled = AmbiguousCalls.Settle(compilation, errors);
+            if (settled != compilation)
+            {
+                compilation = settled;
+                continue;
+            }
             var cut = compilation;
             foreach (var group in errors.Where(e => e.Location.SourceTree is not null).GroupBy(e => e.Location.SourceTree!))
             {

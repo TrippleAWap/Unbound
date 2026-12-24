@@ -374,6 +374,19 @@ public static class AnimationUtility
         return string.Join('/', names);
     }
 
+    public static bool GetFloatValue(GameObject root, EditorCurveBinding binding, out float data)
+    {
+        var found = AnimatedField.ReadFloat(root, binding);
+        data = found ?? 0;
+        return found is not null;
+    }
+
+    public static bool GetObjectReferenceValue(GameObject root, EditorCurveBinding binding, out Object? targetObject) =>
+        AnimatedField.TryReadReference(root, binding, out targetObject);
+
+    public static void SetAnimationEvents(AnimationClip clip, AnimationEvent[] events) => clip.events = events;
+    public static AnimationEvent[] GetAnimationEvents(AnimationClip clip) => clip.events;
+
     public static Object? GetAnimatedObject(GameObject root, EditorCurveBinding binding)
     {
         var found = root.transform.Find(binding.path)?.gameObject;

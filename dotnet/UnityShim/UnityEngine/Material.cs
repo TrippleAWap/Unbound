@@ -127,6 +127,8 @@ public class Material : Object
         }
     }
 
+    public int passCount => shader.Source.SubShaders.FirstOrDefault()?.Length ?? 0;
+
     public Material? parent
     {
         get => GetReference<Material>("m_Parent");

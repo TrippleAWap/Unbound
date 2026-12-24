@@ -31,6 +31,10 @@ public static class EditorUtility
     public static bool DisplayCancelableProgressBar(string title, string info, float progress) => false;
     public static void ClearProgressBar() { }
     public static void SetDirty(Object target) => target.MarkDirty();
+    public static int GetDirtyCount(Object target) => target.DirtyCount;
+    public static bool scriptCompilationFailed => false;
+    public static GameObject CreateGameObjectWithHideFlags(string name, HideFlags flags, params Type[] components) =>
+        new(name, components) { hideFlags = flags };
     public static bool IsDirty(Object target) => target.File?.IsDirty == true;
     public static bool IsPersistent(Object target) =>
         target.File is not null && target.File != UnityEngine.SceneManagement.SceneManager.Scene;
@@ -91,6 +95,7 @@ public static class SessionState
 {
     public static bool GetBool(string key, bool otherwise) => Settings.Get(key, otherwise);
     public static void SetBool(string key, bool value) => Settings.Values[key] = value;
+    public static void EraseBool(string key) => Settings.Values.Remove(key);
     public static int GetInt(string key, int otherwise) => Settings.Get(key, otherwise);
     public static void SetInt(string key, int value) => Settings.Values[key] = value;
     public static string GetString(string key, string otherwise) => Settings.Get(key, otherwise);
@@ -118,15 +123,18 @@ public static class EditorApplication
 {
     public delegate void CallbackFunction();
 
-    /// <summary>Never raised: a run ends before Unity's next tick would come.</summary>
+    /// <summary>Raised once, before the avatar is built.</summary>
     public static CallbackFunction? update { get; set; }
     public static CallbackFunction? delayCall { get; set; }
+    public delegate void HierarchyWindowItemCallback(int instanceID, Rect selectionRect);
+    public static HierarchyWindowItemCallback? hierarchyWindowItemOnGUI { get; set; }
     public static event Action? hierarchyChanged { add { } remove { } }
     public static event Action? projectChanged { add { } remove { } }
     public static event Action? quitting { add { } remove { } }
     public static event Action<PlayModeStateChange>? playModeStateChanged { add { } remove { } }
 
     public static bool isPlaying => false;
+    public static bool isPaused { get; set; }
     public static bool isPlayingOrWillChangePlaymode => false;
     public static bool isCompiling => false;
     public static bool isUpdating => false;
@@ -167,6 +175,8 @@ public static class Undo
     public static void SetTransformParent(Transform target, Transform? parent, string name) => target.SetParent(parent);
     public static void SetCurrentGroupName(string name) { }
     public static int GetCurrentGroup() => 0;
+    public static string GetCurrentGroupName() => "";
+    public static void IncrementCurrentGroup() { }
     public static void CollapseUndoOperations(int group) { }
     public static event Action? undoRedoPerformed { add { } remove { } }
     public static void RegisterCreatedObjectUndo(Object target, string name) { }
@@ -179,6 +189,7 @@ public static class PlayerSettings
     public static ColorSpace colorSpace => ColorSpace.Linear;
     public static string companyName => Application.companyName;
     public static string productName => Application.productName;
+    public static bool GetVirtualTexturingSupportEnabled() => false;
     public static bool stripUnusedMeshComponents { get; set; }
     public static bool legacyClampBlendShapeWeights { get; set; }
     public static string GetScriptingDefineSymbolsForGroup(BuildTargetGroup group) => "";
@@ -188,13 +199,56 @@ public static class PlayerSettings
 
 public enum ApiCompatibilityLevel { NET_2_0 = 1, NET_2_0_Subset, NET_4_6, NET_Standard = 6 }
 
-public enum BuildTarget { StandaloneWindows = 5, iOS = 9, Android = 13, StandaloneWindows64 = 19 }
+public enum BuildTarget { NoTarget = -2, StandaloneOSX = 2, StandaloneWindows = 5, iOS = 9, Android = 13, StandaloneWindows64 = 19, StandaloneLinux64 = 24 }
 public enum BuildTargetGroup { Unknown, Standalone, iOS = 4, Android = 7 }
 
 public static class EditorUserBuildSettings
 {
     public static BuildTarget activeBuildTarget => BuildTarget.StandaloneWindows64;
-    public static BuildTargetGroup selectedBuildTargetGroup => BuildTargetGroup.Standalone;
+    public static BuildTargetGroup selectedBuildTargetGroup { get; set; } = BuildTargetGroup.Standalone;
+}
+
+public static class EditorSettings
+{
+    public static bool enterPlayModeOptionsEnabled { get; set; }
+    public static EnterPlayModeOptions enterPlayModeOptions { get; set; }
+}
+
+[Flags]
+public enum EnterPlayModeOptions { None, DisableDomainReload, DisableSceneReload, DisableSceneBackupUnlessDirty = 4 }
+
+/// <summary>The passes of a shader.</summary>
+public sealed class ShaderData
+{
+    private readonly IReadOnlyList<string[]> subShaders;
+    internal ShaderData(Shader shader) => subShaders = shader.Source.SubShaders;
+
+    public int SubshaderCount => subShaders.Count;
+    public int SerializedSubshaderCount => subShaders.Count;
+    public Subshader GetSubshader(int index) => new(subShaders[index]);
+    public Subshader GetSerializedSubshader(int index) => new(subShaders[index]);
+
+    public sealed class Subshader
+    {
+        private readonly string[] passes;
+        internal Subshader(string[] passes) => this.passes = passes;
+        public int PassCount => passes.Length;
+        public Pass GetPass(int index) => new(passes[index]);
+    }
+
+    public sealed class Pass
+    {
+        internal Pass(string name) => Name = name;
+        public string Name { get; }
+    }
+}
+
+public readonly struct ShaderMessage
+{
+    public Rendering.ShaderCompilerMessageSeverity severity => default;
+    public string message => "";
+    public string file => "";
+    public int line => 0;
 }
 
 public struct ShaderInfo
@@ -214,8 +268,12 @@ public static class ShaderUtil
         Shader.FromSource(source);
     public enum ShaderPropertyType { Color, Vector, Float, Range, TexEnv, Int }
 
+    public static ShaderData GetShaderData(Shader shader) => new(shader);
+    /// <summary>Shaders are compiled when the avatar is built, which tells what is wrong with them.</summary>
+    public static void CompilePass(Material material, int pass, bool forceSync = false) { }
     public static bool anythingCompiling => false;
     public static bool ShaderHasError(Shader shader) => false;
+    public static ShaderMessage[] GetShaderMessages(Shader shader) => [];
     public static ShaderInfo[] GetAllShaderInfo() =>
         AssetStore.AllPaths().Where(p => p.EndsWith(".shader", StringComparison.OrdinalIgnoreCase))
             .Select(p => new ShaderInfo { name = ShaderSource.NameIn(VirtualFiles.ReadText(p)) ?? "" }).ToArray();
@@ -260,8 +318,8 @@ public static class TypeCache
     public static IList<Type> GetTypesDerivedFrom<T>() => GetTypesDerivedFrom(typeof(T));
     public static IList<Type> GetTypesDerivedFrom(Type parent) =>
         Types.Where(t => t != parent && parent.IsAssignableFrom(t)).ToList();
-    public static IList<Type> GetTypesWithAttribute<T>() where T : Attribute =>
-        Types.Where(t => t.IsDefined(typeof(T))).ToList();
+    public static IList<Type> GetTypesWithAttribute<T>() where T : Attribute => GetTypesWithAttribute(typeof(T));
+    public static IList<Type> GetTypesWithAttribute(Type attribute) => Types.Where(t => t.IsDefined(attribute)).ToList();
     public static IList<MethodInfo> GetMethodsWithAttribute<T>() where T : Attribute =>
         Types.SelectMany(t => t.GetMethods(BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
             .Where(m => m.IsDefined(typeof(T))).ToList();
@@ -298,4 +356,5 @@ public sealed class MenuItem(string itemName, bool isValidateFunction, int prior
 public class AssetPostprocessor
 {
     public string assetPath { get; internal set; } = "";
+    public AssetImporter? assetImporter => AssetImporter.GetAtPath(assetPath);
 }

@@ -52,6 +52,8 @@ public static class VirtualFiles
     /// <summary>Adds a file that is read when it is first needed.</summary>
     public static void Provide(string path, Func<byte[]> read) => AddFile(Normalize(path), new Entry(read));
 
+    public static IEnumerable<string> AssetsIn(string path) => FilesIn(path, recurse: true).Where(f => !IsHidden(f));
+
     /// <summary>Shows a folder of the disk, read-only, at <paramref name="at"/>.</summary>
     public static void Mount(string at, string folder)
     {
@@ -59,13 +61,13 @@ public static class VirtualFiles
         foreach (var file in System.IO.Directory.EnumerateFiles(folder, "*", options))
         {
             var relative = System.IO.Path.GetRelativePath(folder, file).Replace('\\', '/');
-            if (!IsIgnored(relative))
+            if (!relative.StartsWith(".git/", StringComparison.Ordinal))
                 Provide($"{at}/{relative}", () => System.IO.File.ReadAllBytes(file));
         }
     }
 
-    /// <summary>Unity leaves out what starts with a dot or ends with a tilde.</summary>
-    private static bool IsIgnored(string path) =>
+    /// <summary>Files that start with a dot or end with a tilde are there to read, but are no assets.</summary>
+    public static bool IsHidden(string path) =>
         path.StartsWith('.') || path.Contains("/.", StringComparison.Ordinal)
         || path.EndsWith('~') || path.Contains("~/", StringComparison.Ordinal);
 

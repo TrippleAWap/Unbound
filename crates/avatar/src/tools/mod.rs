@@ -15,6 +15,7 @@ mod cutting;
 mod docs;
 mod effects;
 mod fury;
+mod hidden;
 mod menu;
 mod mesh_edit;
 mod modular;
@@ -35,7 +36,8 @@ use import::yaml::Node;
 use import::yaml_edit::{local_ref, map_of, text};
 
 use crate::{Session, assets};
-pub use built::{Built, as_built, replace_built};
+pub use built::{Built, as_built, as_built_by_tools, replace_built};
+pub use hidden::Package;
 
 use animators::{ANIMATOR, Animators, Kind, Work, rename_mask};
 use armature::{Joined, clean_up};
@@ -169,17 +171,19 @@ pub(crate) fn flatten(project: &Project, prefab: &str) -> Result<(Project, Strin
     Ok((flat, guid))
 }
 
-/// Applies the tools of `prefab`. `None` if it uses none and has nothing to strip. `meshes`:
-/// where decoded meshes are kept.
+/// Applies the tools of `prefab`, but for `others`, whose components stay. `None` if it uses none
+/// and has nothing to strip. `meshes`: where decoded meshes are kept.
 pub fn apply(
     project: &Project,
     prefab: &str,
     meshes: Option<&Path>,
+    others: &[Package],
 ) -> Result<Option<Applied>, String> {
     let guid = project.guid_of(prefab).ok_or("prefab not in package")?;
     let guid = guid.to_string();
     let mut scene = Scene::load(project, &guid)?;
     let before = scene.objects.len();
+    hidden::hide(&mut scene, others);
     strip(&mut scene);
     let stripped = scene.subtree(scene.root).len() < before;
     let tools = tools(&scene);
@@ -193,6 +197,7 @@ pub fn apply(
         note_unsupported(&tools, &mut notes);
         project = run(project, prefab, &guid, meshes, &mut notes)?;
     }
+    hidden::show(&mut project, &guid, others)?;
     Ok(Some(Applied { project, notes }))
 }
 
@@ -200,17 +205,19 @@ fn note_unsupported(tools: &[(i64, String)], notes: &mut Vec<String>) {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for (_, guid) in tools {
         let name = match modular::label(guid) {
-            Some((name, false)) => format!("Modular Avatar's {name}"),
+            Some((name, false)) => {
+                Package::ModularAvatar.needed_for(&format!("Modular Avatar's {name}"))
+            }
             Some(_) => continue,
             None => match fury::label(guid) {
-                Some(name) => format!("VRCFury's {name}"),
+                Some(name) => Package::VrcFury.needed_for(&format!("VRCFury's {name}")),
                 None => continue,
             },
         };
         *counts.entry(name).or_default() += 1;
     }
     let list = counts.into_iter();
-    notes.extend(list.map(|(n, c)| format!("{n} isn't supported and was left out ({c})")));
+    notes.extend(list.map(|(need, c)| format!("{need}; it was left out ({c})")));
 }
 
 /// Objects by `HumanBodyBones` value.

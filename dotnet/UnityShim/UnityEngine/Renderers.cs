@@ -73,6 +73,13 @@ public class Renderer : Component
         set => SetField("m_DynamicOccludee", YamlNode.Scalar(value));
     }
 
+    private protected virtual Bounds OwnBounds => GetComponent<MeshFilter>()?.sharedMesh?.bounds ?? default;
+    /// <summary>What the bounds move with.</summary>
+    private protected virtual Transform Carrier => transform;
+    public Matrix4x4 localToWorldMatrix => transform.localToWorldMatrix;
+    public Matrix4x4 worldToLocalMatrix => transform.worldToLocalMatrix;
+    public Bounds bounds => GeometryUtility.Moved(OwnBounds, Carrier.localToWorldMatrix);
+
     /// <summary>Not saved, in Unity either.</summary>
     public bool forceRenderingOff { get; set; }
 
@@ -107,12 +114,100 @@ public class Renderer : Component
     }
 }
 
+public static class GeometryUtility
+{
+    public static Bounds CalculateBounds(Vector3[] positions, Matrix4x4 transform) =>
+        Mesh.BoundsOf(positions.Select(transform.MultiplyPoint3x4));
+
+    internal static Bounds Moved(Bounds bounds, Matrix4x4 transform)
+    {
+        var e = bounds.extents;
+        var reach = Vector3.zero;
+        for (var axis = 0; axis < 3; axis++)
+        {
+            var side = transform.GetColumn(axis) * e[axis];
+            reach += new Vector3(MathF.Abs(side.x), MathF.Abs(side.y), MathF.Abs(side.z));
+        }
+        return new(transform.MultiplyPoint3x4(bounds.center), reach * 2);
+    }
+}
+
 public enum SkinQuality { Auto, Bone1, Bone2, Bone4 = 4 }
 
 public class MeshRenderer : Renderer { }
 
 public class SkinnedMeshRenderer : Renderer
 {
+    private protected override Bounds OwnBounds => localBounds;
+    private protected override Transform Carrier => rootBone is { } root ? root : transform;
+
+    public void BakeMesh(Mesh mesh) => BakeMesh(mesh, useScale: false);
+
+    /// <summary>Makes <paramref name="mesh"/> the shape this has now, with its bones and blend shapes
+    /// where they are. Without <paramref name="useScale"/>, the scale of this ends up in the vertices.</summary>
+    public void BakeMesh(Mesh mesh, bool useScale)
+    {
+        mesh.Clear();
+        if (sharedMesh is not { } source)
+            return;
+        var (vertices, normals, tangents) = (source.vertices, source.normals, source.tangents);
+        ApplyShapes(source, vertices, normals, tangents);
+        var place = transform;
+        var toLocal = useScale ? place.worldToLocalMatrix : Matrix4x4.TRS(place.position, place.rotation, Vector3.one).inverse;
+        var bindPoses = source.bindposes;
+        var joints = bones.Take(bindPoses.Length)
+            .Select((bone, i) => bone == null ? Matrix4x4.zero : toLocal * bone.localToWorldMatrix * bindPoses[i]).ToArray();
+        var weights = joints.Length == 0 ? [] : source.boneWeights;
+        var unskinned = toLocal * Carrier.localToWorldMatrix;
+        for (var i = 0; i < vertices.Length; i++)
+        {
+            var moved = weights.Length == 0 ? unskinned : Blend(joints, weights[i]);
+            vertices[i] = moved.MultiplyPoint3x4(vertices[i]);
+            if (i < normals.Length)
+                normals[i] = moved.MultiplyVector(normals[i]).normalized;
+            if (i < tangents.Length)
+            {
+                var along = moved.MultiplyVector(tangents[i]).normalized;
+                tangents[i] = new(along.x, along.y, along.z, tangents[i].w);
+            }
+        }
+        (mesh.vertices, mesh.normals, mesh.tangents, mesh.colors) = (vertices, normals, tangents, source.colors);
+        mesh.CopySurfaceFrom(source);
+        mesh.RecalculateBounds();
+    }
+
+    private void ApplyShapes(Mesh source, Vector3[] vertices, Vector3[] normals, Vector4[] tangents)
+    {
+        for (var shape = 0; shape < source.blendShapeCount; shape++)
+            if (GetBlendShapeWeight(shape) is not 0 and var weight)
+                foreach (var (index, vertex, normal, tangent) in source.ShapeAt(shape, weight))
+                {
+                    vertices[index] += vertex;
+                    if (index < normals.Length)
+                        normals[index] += normal;
+                    if (index < tangents.Length)
+                        tangents[index] += (Vector4)tangent;
+                }
+    }
+
+    private static Matrix4x4 Blend(Matrix4x4[] joints, BoneWeight weight)
+    {
+        Span<Vector4> columns = stackalloc Vector4[4];
+        Add(columns, weight.boneIndex0, weight.weight0);
+        Add(columns, weight.boneIndex1, weight.weight1);
+        Add(columns, weight.boneIndex2, weight.weight2);
+        Add(columns, weight.boneIndex3, weight.weight3);
+        return new(columns[0], columns[1], columns[2], columns[3]);
+
+        void Add(Span<Vector4> sum, int joint, float share)
+        {
+            if (share == 0 || joint >= joints.Length)
+                return;
+            for (var i = 0; i < 4; i++)
+                sum[i] += joints[joint].GetColumn(i) * share;
+        }
+    }
+
     public Mesh? sharedMesh
     {
         get => GetReference<Mesh>("m_Mesh");
@@ -186,7 +281,14 @@ public class ParticleSystemRenderer : Renderer
     }
 }
 
-public class TrailRenderer : Renderer { }
+public class TrailRenderer : Renderer
+{
+    public bool autodestruct
+    {
+        get => Node.Bool("m_Autodestruct");
+        set => SetField("m_Autodestruct", YamlNode.Scalar(value));
+    }
+}
 public class LineRenderer : Renderer { }
 public class SpriteRenderer : Renderer { }
 

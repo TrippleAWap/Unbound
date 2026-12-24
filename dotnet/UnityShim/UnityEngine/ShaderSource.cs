@@ -62,8 +62,44 @@ internal sealed partial class ShaderSource
     private static partial Regex EditorPattern();
     [GeneratedRegex("\\bSubShader\\b")]
     private static partial Regex SubShaderPattern();
+    [GeneratedRegex("""
+        //[^\n]*|/\*.*?\*/|\b(?:CG|HLSL)(?:PROGRAM|INCLUDE)\b.*?\bEND(?:CG|HLSL)\b|"(?<text>[^"\n]*)"|(?<word>\w+)|(?<brace>[{}])
+        """, RegexOptions.Singleline)]
+    private static partial Regex TokenPattern();
     [GeneratedRegex("\"(?<key>[^\"]*)\"\\s*=\\s*\"(?<value>[^\"]*)\"")]
     private static partial Regex TagPattern();
+
+    private IReadOnlyList<string[]>? subShaders;
+    /// <summary>The names of the passes of each subshader; those without one are empty.</summary>
+    public IReadOnlyList<string[]> SubShaders => subShaders ??= ReadPasses();
+
+    private List<string[]> ReadPasses()
+    {
+        const int InSubShader = 2, InPass = 3;
+        var found = new List<List<string>>();
+        var (depth, word) = (0, "");
+        foreach (Match token in TokenPattern().Matches(source))
+        {
+            var text = token.Groups["text"];
+            if (token.Groups["word"].Success)
+                word = token.Groups["word"].Value;
+            else if (token.Groups["brace"].Value == "}")
+                depth--;
+            else if (token.Groups["brace"].Success)
+            {
+                depth++;
+                if (depth == InSubShader && word == "SubShader")
+                    found.Add([]);
+                else if (depth == InPass && word is "Pass" or "GrabPass")
+                    found.LastOrDefault()?.Add("");
+            }
+            else if (text.Success && depth == InPass && word == "Name" && found is [.., [.., _] passes])
+                passes[^1] = text.Value;
+            else if (text.Success && depth == InSubShader && word == "UsePass")
+                found.LastOrDefault()?.Add(text.Value[(text.Value.LastIndexOf('/') + 1)..]);
+        }
+        return found.ConvertAll(passes => passes.ToArray());
+    }
 
     public static string? NameIn(string source) =>
         NamePattern().Match(source) is { Success: true } match ? match.Groups["name"].Value : null;

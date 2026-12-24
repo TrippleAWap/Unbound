@@ -16,6 +16,25 @@ namespace Unity.Collections
     public sealed class ReadOnlyAttribute : Attribute { }
     public sealed class WriteOnlyAttribute : Attribute { }
     public sealed class DeallocateOnJobCompletionAttribute : Attribute { }
+    public sealed class NativeDisableParallelForRestrictionAttribute : Attribute { }
+
+    public struct NativeQueue<T>(Allocator allocator) : IDisposable where T : unmanaged
+    {
+        private System.Collections.Concurrent.ConcurrentQueue<T>? items = allocator == Allocator.Invalid ? null : new();
+
+        public readonly bool IsCreated => items is not null;
+        public readonly int Count => items!.Count;
+        public readonly void Enqueue(T item) => items!.Enqueue(item);
+        public readonly bool TryDequeue(out T item) => items!.TryDequeue(out item);
+        public readonly void Clear() => items!.Clear();
+        public void Dispose() => items = null;
+        public readonly ParallelWriter AsParallelWriter() => new(this);
+
+        public readonly struct ParallelWriter(NativeQueue<T> queue)
+        {
+            public void Enqueue(T item) => queue.Enqueue(item);
+        }
+    }
 
     /// <summary>Memory the garbage collector owns but does not move, so pointers to it stay good for
     /// as long as an array is in use. Disposing only lets go of it.</summary>
@@ -69,6 +88,18 @@ namespace Unity.Collections
             ArgumentOutOfRangeException.ThrowIfGreaterThan(start + length, Length);
             return new(owner, this.start + (long)start * Unsafe.SizeOf<T>(), length);
         }
+
+        /// <summary>The same memory as items of another size.</summary>
+        public readonly NativeArray<U> Reinterpret<U>(int expectedSize) where U : struct
+        {
+            if (expectedSize != Unsafe.SizeOf<T>())
+                throw new InvalidOperationException($"items have {Unsafe.SizeOf<T>()} bytes, not {expectedSize}");
+            return new(owner, start, checked((int)((long)Length * expectedSize / Unsafe.SizeOf<U>())));
+        }
+        public readonly NativeArray<U> Reinterpret<U>() where U : struct => Reinterpret<U>(Unsafe.SizeOf<U>());
+
+        public readonly U ReinterpretLoad<U>(int index) where U : struct =>
+            MemoryMarshal.Read<U>(MemoryMarshal.AsBytes(AsReadOnlySpan()[index..]));
 
         public readonly NativeSlice<T> Slice() => new(this);
         public readonly NativeSlice<T> Slice(int start) => new(this, start);
@@ -148,9 +179,12 @@ namespace Unity.Collections.LowLevel.Unsafe
 {
     using Reference = System.Runtime.CompilerServices.Unsafe;
 
-    public sealed class NativeDisableParallelForRestrictionAttribute : Attribute { }
     public sealed class NativeDisableContainerSafetyRestrictionAttribute : Attribute { }
     public sealed class NativeDisableUnsafePtrRestrictionAttribute : Attribute { }
+    public sealed class NativeContainerAttribute : Attribute { }
+    public sealed class NativeContainerIsAtomicWriteOnlyAttribute : Attribute { }
+    public sealed class NativeContainerSupportsDeallocateOnJobCompletionAttribute : Attribute { }
+    public sealed class WriteAccessRequiredAttribute : Attribute { }
 
     public static unsafe class NativeArrayUnsafeUtility
     {
@@ -170,6 +204,10 @@ namespace Unity.Collections.LowLevel.Unsafe
     public static unsafe class UnsafeUtility
     {
         public static int SizeOf<T>() where T : struct => Reference.SizeOf<T>();
+        public static int AlignOf<T>() where T : struct => Math.Min(SizeOf<T>(), 16);
+        public static void* Malloc(long size, int alignment, Allocator allocator) =>
+            NativeMemory.AlignedAlloc((nuint)size, (nuint)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)alignment));
+        public static void Free(void* memory, Allocator allocator) => NativeMemory.AlignedFree(memory);
         public static void MemCpy(void* target, void* source, long size) => Buffer.MemoryCopy(source, target, size, size);
         public static void MemClear(void* target, long size) => NativeMemory.Clear(target, (nuint)size);
         public static int MemCmp(void* a, void* b, long size) =>

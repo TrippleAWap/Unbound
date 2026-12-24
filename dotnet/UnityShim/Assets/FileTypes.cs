@@ -23,6 +23,9 @@ public class FileStream : System.IO.MemoryStream
 
     public FileStream(string path, System.IO.FileMode mode) : this(path, mode, System.IO.FileAccess.ReadWrite) { }
 
+    public FileStream(string path, System.IO.FileMode mode, System.IO.FileAccess access, System.IO.FileShare share)
+        : this(path, mode, access) { }
+
     public FileStream(string path, System.IO.FileMode mode, System.IO.FileAccess access)
     {
         this.path = path;
@@ -84,6 +87,8 @@ public static class File
     public static void AppendAllText(string path, string? text) =>
         VirtualFiles.WriteText(path, (Exists(path) ? VirtualFiles.ReadText(path) : "") + text);
 
+    public static void AppendAllText(string path, string? text, Encoding encoding) => AppendAllText(path, text);
+
     public static void Delete(string path) => VirtualFiles.Delete(path);
     public static void Copy(string from, string to) => Copy(from, to, overwrite: false);
     public static void Copy(string from, string to, bool overwrite)
@@ -137,6 +142,9 @@ public static class Directory
         GetFiles(path, pattern, System.IO.SearchOption.TopDirectoryOnly);
     public static string[] GetFiles(string path, string pattern, System.IO.SearchOption option) =>
         Matching(path, VirtualFiles.FilesIn(path, Recurses(option)), pattern);
+    public static IEnumerable<string> EnumerateFiles(string path) => GetFiles(path);
+    public static IEnumerable<string> EnumerateFiles(string path, string pattern) => GetFiles(path, pattern);
+    public static IEnumerable<string> EnumerateFileSystemEntries(string path) => GetFiles(path).Concat(GetDirectories(path));
     public static IEnumerable<string> EnumerateFiles(string path, string pattern, System.IO.SearchOption option) =>
         GetFiles(path, pattern, option);
     public static string[] GetDirectories(string path) => GetDirectories(path, "*");
@@ -170,6 +178,7 @@ public class FileInfo(string path)
     public string? DirectoryName => System.IO.Path.GetDirectoryName(path);
     public DirectoryInfo Directory => new(DirectoryName ?? "");
     public DateTime LastWriteTime => File.GetLastWriteTime(path);
+    public DateTime LastWriteTimeUtc => File.GetLastWriteTimeUtc(path);
     public void Delete() => File.Delete(path);
     public override string ToString() => path;
 }
@@ -186,6 +195,7 @@ public class DirectoryInfo(string path)
     public FileInfo[] GetFiles(string pattern) => GetFiles(pattern, System.IO.SearchOption.TopDirectoryOnly);
     public FileInfo[] GetFiles(string pattern, System.IO.SearchOption option) =>
         Directory.GetFiles(path, pattern, option).Select(f => new FileInfo(f)).ToArray();
+    public IEnumerable<FileInfo> EnumerateFiles(string pattern) => GetFiles(pattern);
     public DirectoryInfo[] GetDirectories() =>
         Directory.GetDirectories(path).Select(f => new DirectoryInfo(f)).ToArray();
     public override string ToString() => path;

@@ -26,7 +26,7 @@ use super::effects::{
 use super::menu::Menus;
 use super::modular::{controller_parameters, join_paths};
 use super::scene::Scene;
-use super::{Avatar, Links, parameter_names};
+use super::{Avatar, Links, Package, parameter_names};
 
 const FEATURE: &str = "d9e94e501a2d4c95bff3d5601013d923";
 pub(super) const GLOBAL_COLLIDER: &str = "8028d33728ef49f5b9d44b564480aeff";
@@ -253,9 +253,8 @@ impl Reader<'_> {
                     .extend(effects.into_iter().map(|e| (only.clone(), e))),
                 None => {
                     let name = class.trim_end_matches("Action");
-                    self.notes.push(format!(
-                        "{what}: VRCFury's {name} action isn't supported and was left out"
-                    ));
+                    let need = Package::VrcFury.needed_for(&format!("VRCFury's {name} action"));
+                    self.notes.push(format!("{what}: {need}; it was left out"));
                 }
             }
         }
@@ -459,9 +458,9 @@ impl Reader<'_> {
             ("hasExitTime", "exit time"),
         ] {
             if boolean(t, field) {
-                self.notes.push(format!(
-                    "{what}: VRCFury's {lost} for toggles isn't supported; it switches without"
-                ));
+                let need = Package::VrcFury.needed_for(&format!("VRCFury's {lost} for toggles"));
+                self.notes
+                    .push(format!("{what}: {need}; it switches without"));
             }
         }
         let slider = boolean(t, "slider");
@@ -544,9 +543,8 @@ pub(super) fn plan(
     let mut unsupported: Vec<_> = unsupported.into_iter().collect();
     unsupported.sort_unstable();
     for (class, count) in unsupported {
-        w.notes.push(format!(
-            "VRCFury's {class} isn't supported and was left out ({count})"
-        ));
+        let need = Package::VrcFury.needed_for(&format!("VRCFury's {class}"));
+        w.notes.push(format!("{need}; it was left out ({count})"));
     }
     plan
 }

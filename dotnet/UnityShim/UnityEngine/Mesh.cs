@@ -215,6 +215,10 @@ public class Mesh : Object
         SetIndices(indices, 0, indices.Length, topology, submesh, calculateBounds, baseVertex);
     public void SetIndices(List<int> indices, MeshTopology topology, int submesh, bool calculateBounds = true, int baseVertex = 0) =>
         SetIndices(indices.ToArray(), topology, submesh, calculateBounds, baseVertex);
+    public void SetIndices(List<int> indices, int start, int length, MeshTopology topology, int submesh, bool calculateBounds = true, int baseVertex = 0) =>
+        SetIndices(indices.ToArray(), start, length, topology, submesh, calculateBounds, baseVertex);
+    public void SetIndices(List<ushort> indices, int start, int length, MeshTopology topology, int submesh, bool calculateBounds = true, int baseVertex = 0) =>
+        SetIndices(indices.ToArray(), start, length, topology, submesh, calculateBounds, baseVertex);
     public void SetIndices(ushort[] indices, MeshTopology topology, int submesh, bool calculateBounds = true, int baseVertex = 0) =>
         SetIndices(indices, 0, indices.Length, topology, submesh, calculateBounds, baseVertex);
     public void SetIndices(ushort[] indices, int start, int length, MeshTopology topology, int submesh, bool calculateBounds = true, int baseVertex = 0) =>
@@ -262,6 +266,7 @@ public class Mesh : Object
             (mesh.BoneNameHashes, mesh.RootBoneNameHash) = ([], 0);
         }
     }
+    public void GetBindposes(List<Matrix4x4> results) => Fill(results, Content.BindPoses);
     public int bindposeCount => Content.BindPoses.Length;
 
     public BoneWeight[] boneWeights
@@ -318,6 +323,31 @@ public class Mesh : Object
         target.Frames.Add(new(weight, deltas.ToArray(), normals is not null, tangents is not null));
     }
 
+    /// <summary>What a blend shape moves at a weight, between the two frames it lies between.</summary>
+    internal IEnumerable<(int Index, Vector3 Vertex, Vector3 Normal, Vector3 Tangent)> ShapeAt(int shape, float weight)
+    {
+        var frames = Content.Shapes[shape].Frames;
+        var next = frames.FindIndex(f => f.Weight >= weight);
+        if (next < 0)
+            next = frames.Count - 1;
+        var (from, to) = (next == 0 ? 0 : frames[next - 1].Weight, frames[next].Weight);
+        var share = to == from ? 1 : (weight - from) / (to - from);
+        var before = next == 0 ? [] : frames[next - 1].Deltas;
+        return Scaled(before, 1 - share).Concat(Scaled(frames[next].Deltas, share));
+
+        static IEnumerable<(int, Vector3, Vector3, Vector3)> Scaled(BlendDelta[] deltas, float share) =>
+            deltas.Select(d => (d.Index, d.Vertex * share, d.Normal * share, d.Tangent * share));
+    }
+
+    /// <summary>Takes over triangles and UVs.</summary>
+    internal void CopySurfaceFrom(Mesh other)
+    {
+        var (from, to) = (other.Content, Changing());
+        to.IndexFormat = from.IndexFormat;
+        to.SubMeshes = [.. from.SubMeshes];
+        from.Uvs.CopyTo(to.Uvs, 0);
+    }
+
     public void ClearBlendShapes() => Changing().Shapes.Clear();
 
     public void Clear() => Clear(true);
@@ -327,7 +357,7 @@ public class Mesh : Object
         content = new() { SubMeshes = [SubMeshPart.Empty] };
     }
 
-    private static Bounds BoundsOf(IEnumerable<Vector3> points)
+    internal static Bounds BoundsOf(IEnumerable<Vector3> points)
     {
         using var each = points.GetEnumerator();
         if (!each.MoveNext())
@@ -388,7 +418,95 @@ public class Mesh : Object
     public int GetVertexAttributeStream(VertexAttribute attribute) => Attribute(attribute)?.stream ?? -1;
     public int GetVertexAttributeOffset(VertexAttribute attribute) => new VertexLayout(Content).OffsetOf(attribute);
     public int vertexBufferCount => vertexCount == 0 ? 0 : 1;
-    public int GetVertexBufferStride(int stream) => new VertexLayout(Content).Stride;
+    public int GetVertexBufferStride(int stream) => stream == 0 ? new VertexLayout(Content).Stride : 0;
+    /// <summary>The layout vertices are to be set in; the mesh keeps none of its own.</summary>
+    private VertexLayout? wanted;
+
+    public void SetVertexBufferParams(int vertexCount, params VertexAttributeDescriptor[] attributes)
+    {
+        wanted = new(attributes);
+        wanted.Deinterleave(new byte[wanted.Stride * vertexCount], Changing());
+    }
+
+    public void SetVertexBufferData<T>(T[] data, int dataStart, int bufferStart, int count, int stream = 0, MeshUpdateFlags flags = MeshUpdateFlags.Default)
+        where T : struct
+    {
+        if (stream != 0)
+            throw new UnityShim.MissingApiException("meshes have one vertex stream here");
+        var layout = wanted ?? new(Content);
+        var buffer = layout.Interleave(Content);
+        var bytes = MemoryMarshal.AsBytes(data.AsSpan(dataStart, count));
+        bytes.CopyTo(buffer.AsSpan(bufferStart * System.Runtime.CompilerServices.Unsafe.SizeOf<T>()));
+        layout.Deinterleave(buffer, Changing());
+    }
+
+    public static MeshDataArray AcquireReadOnlyMeshData(Mesh mesh) => new([new(mesh)]);
+    public static MeshDataArray AcquireReadOnlyMeshData(Mesh[] meshes) => new(Array.ConvertAll(meshes, m => new MeshData(m)));
+    public static MeshDataArray AcquireReadOnlyMeshData(List<Mesh> meshes) => AcquireReadOnlyMeshData(meshes.ToArray());
+
+    public readonly struct MeshDataArray : IDisposable
+    {
+        private readonly MeshData[] all;
+        internal MeshDataArray(MeshData[] all) => this.all = all;
+        public int Length => all.Length;
+        public MeshData this[int index] => all[index];
+        public void Dispose() { }
+    }
+
+    /// <summary>A mesh as jobs read it.</summary>
+    public readonly struct MeshData
+    {
+        private readonly Mesh mesh;
+        private readonly VertexLayout layout;
+        private readonly Lazy<byte[]> vertices;
+
+        internal MeshData(Mesh mesh)
+        {
+            var (content, ordered) = (mesh.Content, new VertexLayout(mesh.Content));
+            (this.mesh, layout) = (mesh, ordered);
+            vertices = new(() => Pinned<byte>(ordered.Interleave(content)));
+        }
+
+        private static byte[] Pinned<T>(ReadOnlySpan<T> values) where T : struct
+        {
+            var source = MemoryMarshal.AsBytes(values);
+            var pinned = GC.AllocateUninitializedArray<byte>(source.Length, pinned: true);
+            source.CopyTo(pinned);
+            return pinned;
+        }
+
+        public int vertexCount => mesh.vertexCount;
+        public int subMeshCount => mesh.subMeshCount;
+        public int vertexBufferCount => mesh.vertexBufferCount;
+        public IndexFormat indexFormat => mesh.indexFormat;
+        public SubMeshDescriptor GetSubMesh(int index) => mesh.GetSubMesh(index);
+
+        private VertexAttributeDescriptor? Find(VertexAttribute attribute)
+        {
+            var index = Array.FindIndex(layout.Attributes, a => a.attribute == attribute);
+            return index < 0 ? null : layout.Attributes[index];
+        }
+
+        public bool HasVertexAttribute(VertexAttribute attribute) => Find(attribute) is not null;
+        public int GetVertexAttributeDimension(VertexAttribute attribute) => Find(attribute)?.dimension ?? 0;
+        public VertexAttributeFormat GetVertexAttributeFormat(VertexAttribute attribute) => Find(attribute)?.format ?? default;
+        public int GetVertexAttributeStream(VertexAttribute attribute) => Find(attribute)?.stream ?? -1;
+        public int GetVertexAttributeOffset(VertexAttribute attribute) => layout.OffsetOf(attribute);
+        public int GetVertexBufferStride(int stream) => stream == 0 ? layout.Stride : 0;
+
+        public NativeArray<T> GetVertexData<T>(int stream = 0) where T : struct =>
+            NativeArray<T>.Over(vertices.Value, 0, stream == 0 ? vertices.Value.Length : 0);
+
+        public NativeArray<T> GetIndexData<T>() where T : struct
+        {
+            var all = mesh.Content.SubMeshes.SelectMany(p => p.Indices);
+            var bytes = indexFormat == IndexFormat.UInt16
+                ? Pinned<ushort>(all.Select(i => (ushort)i).ToArray())
+                : Pinned<int>(all.ToArray());
+            return NativeArray<T>.Over(bytes, 0, bytes.Length);
+        }
+    }
+
     public GraphicsBuffer GetVertexBuffer(int index)
     {
         var layout = new VertexLayout(Content);

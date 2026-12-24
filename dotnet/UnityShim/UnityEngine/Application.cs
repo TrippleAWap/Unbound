@@ -71,6 +71,7 @@ public static class Debug
 public static class Resources
 {
     public static T[] FindObjectsOfTypeAll<T>() where T : Object => [];
+    public static Object[] FindObjectsOfTypeAll(Type type) => [];
     public static T? Load<T>(string path) where T : Object => Load(path, typeof(T)) as T;
     public static Object? Load(string path) => Load(path, typeof(Object));
 

@@ -155,12 +155,9 @@ fn drawn(b: &Built, state: &AnimState) -> Vec<usize> {
         let mut bones = used.map(|(_, i)| r.bones[*i as usize].unwrap());
         bones.all(|bone| worlds[bone].iter().flatten().all(|v| v.is_finite()))
     };
-    let tiles = m
-        .indices
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .filter(|t| t.iter().all(|v| is_placed(*v)));
+    let tiles = (0..m.submeshes.len())
+        .flat_map(|s| m.submesh_triangles(s, true).unwrap())
+        .filter(|t| t[0] != t[1] && t.iter().all(|v| is_placed(*v)));
     let mut tiles: Vec<usize> = tiles
         .map(|t| m.positions[t[0] as usize][0].floor() as usize)
         .collect();

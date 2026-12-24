@@ -341,6 +341,19 @@ public class Texture2D : Texture
     }
 
     /// <summary>The largest mip is what the new format is made from.</summary>
+    public Hash128 imageContentsHash =>
+        new(System.Security.Cryptography.MD5.HashData(HasFloats ? Halves() : Rgba()));
+
+    public void Compress(bool highQuality)
+    {
+        const int ChannelsPerPixel = 4;
+        var pixels = Rgba();
+        var isOpaque = true;
+        for (var alpha = ChannelsPerPixel - 1; alpha < pixels.Length && isOpaque; alpha += ChannelsPerPixel)
+            isOpaque = pixels[alpha] == byte.MaxValue;
+        Compress(isOpaque ? TextureFormat.DXT1 : TextureFormat.DXT5);
+    }
+
     internal void Compress(TextureFormat target)
     {
         var (texels, source) = Pixels();

@@ -42,6 +42,40 @@ public static class EditorMaterialUtility
     public static void ResetDefaultTextures(Material material, Shader shader, bool overrideSetTextures) { }
 }
 
+/// <summary>Never raised: editors use it to follow what the user does.</summary>
+public static class ObjectChangeEvents
+{
+    public delegate void ObjectChangeEventsHandler(ref ObjectChangeEventStream stream);
+    public static event ObjectChangeEventsHandler? changesPublished { add { } remove { } }
+}
+
+public enum ObjectChangeKind { None, ChangeScene, CreateGameObjectHierarchy, ChangeGameObjectStructureHierarchy, ChangeGameObjectStructure, ChangeGameObjectParent, ChangeGameObjectOrComponentProperties, DestroyGameObjectHierarchy, CreateAssetObject, DestroyAssetObject, ChangeAssetObjectProperties, UpdatePrefabInstances }
+
+public readonly struct ChangeGameObjectOrComponentPropertiesEventArgs
+{
+    public int instanceId => 0;
+}
+
+public readonly struct ObjectChangeEventStream
+{
+    public int length => 0;
+    public ObjectChangeKind GetEventType(int index) => throw new ArgumentOutOfRangeException(nameof(index));
+    public void GetChangeGameObjectOrComponentPropertiesEvent(int index, out ChangeGameObjectOrComponentPropertiesEventArgs data) =>
+        throw new ArgumentOutOfRangeException(nameof(index));
+}
+
+public static class SceneHierarchyHooks
+{
+    public static event Action<GenericMenu, GameObject>? addItemsToGameObjectContextMenu { add { } remove { } }
+}
+
+public static class AnimationMode
+{
+    public static bool InAnimationMode() => false;
+}
+
+public class SceneAsset : UnityEngine.Object { }
+
 /// <summary>There is no window that shows the avatar.</summary>
 public class SceneView : EditorWindow
 {
@@ -51,6 +85,7 @@ public class SceneView : EditorWindow
     public static event Action<SceneView>? duringSceneGui { add { } remove { } }
     public static event Action<SceneView>? beforeSceneGui { add { } remove { } }
     public static void RepaintAll() { }
+    public bool drawGizmos { get; set; }
 }
 
 public sealed class SceneVisibilityManager

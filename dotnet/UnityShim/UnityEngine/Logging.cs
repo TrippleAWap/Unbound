@@ -7,6 +7,12 @@ namespace UnityEngine
         public UnityException(string message, Exception inner) : base(message, inner) { }
     }
 
+    public class MissingComponentException : SystemException
+    {
+        public MissingComponentException() { }
+        public MissingComponentException(string message) : base(message) { }
+    }
+
     public interface ILogHandler
     {
         void LogFormat(LogType logType, Object? context, string format, params object[] args);
