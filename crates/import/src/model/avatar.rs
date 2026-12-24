@@ -428,7 +428,79 @@ pub(super) struct Rig<'a> {
 /// The Avatar object of a model. `human`: how it maps to a human; `None` for a generic rig.
 pub fn build(model: &Model, human: Option<&HumanDescription>) -> Result<Yaml, String> {
     let rig = human.map(|h| find_rig(model, h)).transpose()?;
-    build_rigged(model, rig)
+    let mut avatar = build_rigged(model, rig)?;
+    if let Some(human) = human {
+        avatar.set("m_HumanDescription", description_yaml(model, human));
+    }
+    Ok(avatar)
+}
+
+/// The description as Unity keeps it in the avatar, for tools to change and build again.
+fn description_yaml(model: &Model, human: &HumanDescription) -> Yaml {
+    let bones = human.bones.iter().map(|b| {
+        let limit = b.limit.unwrap_or(MuscleRange {
+            min: [0.0; 3],
+            max: [0.0; 3],
+            center: [0.0; 3],
+        });
+        let limit = map_of([
+            ("m_Min", vector(&limit.min)),
+            ("m_Max", vector(&limit.max)),
+            ("m_Value", vector(&limit.center)),
+            ("m_Length", float(0.0)),
+            ("m_Modified", flag(b.limit.is_some())),
+        ]);
+        map_of([
+            ("m_BoneName", text(&b.bone)),
+            ("m_HumanName", text(&b.human)),
+            ("m_Limit", limit),
+        ])
+    });
+    let parents: HashMap<&str, &str> = (model.nodes.iter())
+        .filter_map(|n| Some((n.name.as_str(), model.nodes[n.parent?].name.as_str())))
+        .collect();
+    let bone = |name: &str, t: &Transform| {
+        map_of([
+            ("m_Name", text(name)),
+            ("m_ParentName", text(parents.get(name).unwrap_or(&""))),
+            ("m_Position", vector(&t.position)),
+            ("m_Rotation", vector(&t.rotation)),
+            ("m_Scale", vector(&t.scale)),
+        ])
+    };
+    let skeleton: Vec<Yaml> = if human.skeleton.is_empty() {
+        let nodes = model.nodes.iter();
+        nodes.map(|n| bone(&n.name, &n.local)).collect()
+    } else {
+        let given = human.skeleton.iter();
+        given
+            .map(|b| {
+                let pose = Transform {
+                    position: b.position,
+                    rotation: b.rotation,
+                    scale: b.scale,
+                };
+                bone(&b.name, &pose)
+            })
+            .collect()
+    };
+    map_of([
+        ("serializedVersion", text(3)),
+        ("m_Human", Yaml::Seq(bones.collect())),
+        ("m_Skeleton", Yaml::Seq(skeleton)),
+        ("m_ArmTwist", float(human.arm_twist)),
+        ("m_ForeArmTwist", float(human.forearm_twist)),
+        ("m_UpperLegTwist", float(human.upper_leg_twist)),
+        ("m_LegTwist", float(human.leg_twist)),
+        ("m_ArmStretch", float(human.arm_stretch)),
+        ("m_LegStretch", float(human.leg_stretch)),
+        ("m_FeetSpacing", float(human.feet_spacing)),
+        ("m_GlobalScale", float(1.0)),
+        ("m_RootMotionBoneName", text("")),
+        ("m_HasTranslationDoF", flag(human.translations)),
+        ("m_HasExtraRoot", flag(false)),
+        ("m_SkeletonHasParents", flag(true)),
+    ])
 }
 
 pub(super) fn build_rigged(model: &Model, rig: Option<Rig<'_>>) -> Result<Yaml, String> {

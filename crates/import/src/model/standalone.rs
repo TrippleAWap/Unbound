@@ -654,7 +654,11 @@ mod tests {
         let mut p = build("Stick.vrm", &figure(), None, &beside).unwrap();
         let guid = p.guid_of("Assets/Stick/Stick/StickAvatar.asset").unwrap();
         let guid = guid.to_owned();
-        let written = p.documents(&guid).unwrap().unwrap()[0].body.clone();
+        let mut written = p.documents(&guid).unwrap().unwrap()[0].body.clone();
+        let Yaml::Map(fields) = &mut written else {
+            panic!("an Avatar has fields");
+        };
+        fields.retain(|(name, _)| name != "m_HumanDescription");
         let objects = p.objects(&guid).unwrap();
         let avatar = objects[0].value.clone().unwrap();
 
