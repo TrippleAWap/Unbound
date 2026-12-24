@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use avatar::bundle::{self, Compression, PackOptions, Packed};
-use avatar::tools::{Built, as_built, replace_built};
+use avatar::tools::{Built, as_built, as_built_by_tools, replace_built};
 use avatar::upload::{self, Request, Steps};
 use avatar::{Op, PropertyKind, PropertyValue, Session, Toggle, ToolHost};
 use import::controller::ExpressionParameter;
@@ -85,6 +85,8 @@ struct RenderArgs {
     parameters: Option<Map<String, Value>>,
     width: Option<u32>,
     height: Option<u32>,
+    #[serde(default)]
+    unity_tools: bool,
 }
 
 #[derive(Deserialize)]
@@ -194,8 +196,8 @@ struct Open {
     session: Session,
     /// The avatar with its tools applied, if it has any.
     built: Option<Built>,
-    /// The session revision `built` was made at.
-    built_at: Option<u64>,
+    /// The session revision `built` was made at, and whether the user's Unity tools ran on it.
+    built_at: Option<(u64, bool)>,
     folders: Folders,
     scene: Option<Scene>,
     clips: Clips,
@@ -768,19 +770,24 @@ impl Open {
     }
 
     /// Applies the avatar's tools again if it was edited since.
-    fn refresh_built(&mut self, remarks: &mut Vec<String>) -> Result<(), String> {
-        let revision = self.session.revision();
-        if self.built_at != Some(revision) {
+    fn refresh_built(
+        &mut self,
+        unity_tools: bool,
+        remarks: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let wanted = (self.session.revision(), unity_tools);
+        if self.built_at != Some(wanted) {
             let s = &self.session;
-            let built = as_built(
-                s.project(),
-                s.package(),
-                s.prefab(),
-                Some(&self.folders.meshes()),
-            )
-            .map_err(|e| format!("applying the avatar's tools: {e}"))?;
+            let (project, package, prefab) = (s.project(), s.package(), s.prefab());
+            let built = if unity_tools {
+                let dirs = dirs(&self.folders, s)?;
+                as_built_by_tools(project, package, prefab, &dirs).map(Some)
+            } else {
+                as_built(project, package, prefab, Some(&self.folders.meshes()))
+            };
+            let built = built.map_err(|e| format!("applying the avatar's tools: {e}"))?;
             replace_built(&mut self.session, &mut self.built, built);
-            self.built_at = Some(revision);
+            self.built_at = Some(wanted);
         }
         if let Some(b) = &self.built {
             remarks.extend(b.notes.iter().map(|n| format!("Left out: {n}")));
@@ -826,7 +833,7 @@ impl Open {
         a: RenderArgs,
         remarks: &mut Vec<String>,
     ) -> Result<((u32, u32), Vec<u8>), String> {
-        self.refresh_built(remarks)?;
+        self.refresh_built(a.unity_tools, remarks)?;
         let state = match &a.parameters {
             None => AnimState::rest(shown(&mut self.built, &mut self.session).avatar()),
             Some(values) => self.play(values, remarks)?,

@@ -198,6 +198,7 @@ impl Editor {
         if idle {
             pr.recount();
         }
+        pr.run_tools = self.settings.tools_in_preview;
         let did = pr.follow(device, play, &self.toggles, idle, &self.ctx);
         if did.redraw {
             self.viewport.invalidate();

@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use avatar::Session;
-use avatar::tools::{Built, as_built, replace_built};
+use avatar::tools::{Built, as_built, as_built_by_tools, replace_built};
 use import::avatar::Avatar;
 use import::project::Project;
 use renderer::animate::AnimState;
@@ -19,6 +19,9 @@ use crate::project::{Loaded, lower_priority};
 
 /// Time between animated frames.
 const FRAME: Duration = Duration::from_millis(33);
+
+/// How long the avatar must stay as it is before the user's Unity tools run on it.
+const SETTLED: Duration = Duration::from_secs(2);
 
 /// The objects a scene was made for: each renderer's component and mesh.
 type Shape = Vec<(i64, Option<String>)>;
@@ -47,6 +50,11 @@ pub struct Live {
     materials: BTreeSet<String>,
     building: Option<Building>,
     applying: Option<Applying>,
+    /// The user's Unity tools at work on it.
+    tooling: Option<Applying>,
+    /// The last session revision they started on, and the last one seen and when.
+    tooled: Option<u64>,
+    seen: Option<(u64, Instant)>,
     player: Option<Player>,
     clips: Clips,
     loading: Option<Receiver<(Player, Clips)>>,
@@ -77,6 +85,9 @@ impl Live {
             materials: av.materials.keys().cloned().collect(),
             building: None,
             applying: None,
+            tooling: None,
+            tooled: None,
+            seen: None,
             player: None,
             clips: Clips::default(),
             loading: None,
@@ -94,6 +105,8 @@ impl Live {
             Some("Updating the preview…")
         } else if self.applying.is_some() {
             Some("Applying the avatar's tools…")
+        } else if self.tooling.is_some() {
+            Some("Running your Unity tools…")
         } else if self.loading.is_some() {
             Some("Loading animations…")
         } else {
@@ -266,31 +279,22 @@ impl Loaded {
 
     /// Keeps the avatar with its tools applied in step with the edits.
     fn apply_tools(&mut self, idle: bool, ctx: &egui::Context, out: &mut Followed) {
-        if let Some((rx, revision)) = &self.live.applying {
-            let built = match rx.try_recv() {
-                Ok(r) => r.map_err(|e| format!("Applying the avatar's tools: {e}")),
-                Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => {
-                    Err("Applying the avatar's tools stopped unexpectedly".into())
-                }
-            };
-            self.built_at = *revision;
-            self.live.applying = None;
-            let built = built.unwrap_or_else(|e| {
-                out.error = Some(e);
-                None
-            });
-            if let Some(b) = &built {
-                out.warnings.extend(left_out(b));
-            }
-            if self.as_built {
-                replace_built(&mut self.session, &mut self.built, built);
-            } else {
-                self.built = built;
-            }
-        }
         let revision = self.session.revision();
-        if self.as_built && idle && self.built_at != revision {
+        if let Some((built, of)) = finished(&mut self.live.applying, out) {
+            self.show_applied(built, of, false, out);
+        }
+        // What the tools made of an older state gives way to our quick rendition of the new one.
+        if let Some((built, of)) = finished(&mut self.live.tooling, out)
+            && of == revision
+            && self.run_tools
+            && built.is_some()
+        {
+            self.show_applied(built, of, true, out);
+        }
+        if !self.as_built || !idle || self.live.applying.is_some() {
+            return;
+        }
+        if self.built_at != revision || (self.built_by_tools && !self.run_tools) {
             let project = self.session.project().clone();
             let package = self.session.package().to_path_buf();
             let prefab = self.session.prefab().to_string();
@@ -299,8 +303,66 @@ impl Loaded {
                 as_built(&project, &package, &prefab, Some(&meshes))
             });
             self.live.applying = Some((rx, revision));
+            self.live.tooled = None;
+        } else if self.run_tools && !self.folders.tools.is_empty() {
+            self.run_unity_tools(revision, ctx);
         }
     }
+
+    fn run_unity_tools(&mut self, revision: u64, ctx: &egui::Context) {
+        let live = &mut self.live;
+        if live.tooling.is_some() || live.tooled == Some(revision) {
+            return;
+        }
+        let since = match live.seen {
+            Some((seen, since)) if seen == revision => since,
+            _ => live.seen.insert((revision, Instant::now())).1,
+        };
+        if let Some(left) = SETTLED.checked_sub(since.elapsed()) {
+            ctx.request_repaint_after(left);
+            return;
+        }
+        let project = self.session.project().clone();
+        let package = self.session.package().to_path_buf();
+        let prefab = self.session.prefab().to_string();
+        let folders = self.folders.clone();
+        let rx = background(ctx, "run Unity tools", move || {
+            let dirs = crate::bundle::dirs(&folders, &project)?;
+            as_built_by_tools(&project, &package, &prefab, &dirs).map(Some)
+        });
+        live.tooling = Some((rx, revision));
+        live.tooled = Some(revision);
+    }
+
+    fn show_applied(&mut self, built: Option<Built>, of: u64, by_tools: bool, out: &mut Followed) {
+        self.built_at = of;
+        self.built_by_tools = by_tools;
+        if let Some(b) = &built {
+            out.warnings.extend(left_out(b));
+        }
+        if self.as_built {
+            replace_built(&mut self.session, &mut self.built, built);
+        } else {
+            self.built = built;
+        }
+    }
+}
+
+/// The outcome of `work` once it ended (nothing if it failed), and the revision it is of.
+fn finished(work: &mut Option<Applying>, out: &mut Followed) -> Option<(Option<Built>, u64)> {
+    let result = match work.as_ref()?.0.try_recv() {
+        Ok(r) => r.map_err(|e| format!("Applying the avatar's tools: {e}")),
+        Err(TryRecvError::Empty) => return None,
+        Err(TryRecvError::Disconnected) => {
+            Err("Applying the avatar's tools stopped unexpectedly".into())
+        }
+    };
+    let (_, revision) = work.take()?;
+    let built = result.unwrap_or_else(|e| {
+        out.error = Some(e);
+        None
+    });
+    Some((built, revision))
 }
 
 /// What the log says about the parts of the tools a build leaves out.

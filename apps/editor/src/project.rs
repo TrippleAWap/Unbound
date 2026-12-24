@@ -36,6 +36,9 @@ pub struct Loaded {
     /// has any; and the session revision it was made at.
     pub built: Option<Built>,
     pub built_at: u64,
+    /// Whether the user's Unity tools ran on [`Self::built`] too, and whether they should.
+    pub built_by_tools: bool,
+    pub run_tools: bool,
     /// The preview shows [`Self::built`] rather than the avatar being edited.
     pub as_built: bool,
     /// The parameters that can be tried: the session's, then the ones the tools add.
@@ -171,6 +174,8 @@ fn load(
         counted: Some(session.revision()),
         tried: Vec::new(),
         built_at: session.revision(),
+        built_by_tools: false,
+        run_tools: false,
         as_built: true,
         built,
         session,

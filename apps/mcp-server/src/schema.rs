@@ -247,6 +247,7 @@ fn reading_tools() -> Vec<Value> {
                 "parameters": map("Runs the avatar's animators for 3 seconds with these expression parameter values, {\"Hat\": 1}: how it looks with toggles on; parameters its tools add work too. Without it: as it stands in the prefab."),
                 "width": integer("Pixels, up to 2048. Default 768."),
                 "height": integer("Pixels, up to 2048. Default 1024."),
+                "unity_tools": boolean("Also runs the user's own Unity tools (the tool folders in Unbound's settings), as a build does. Slow; without it the picture leaves them out. Default false."),
             }),
         ),
     ]

@@ -15,6 +15,8 @@ pub struct Settings {
     pub cache_dir: Option<PathBuf>,
     /// Where the user keeps tools for Unity to run on builds.
     pub tool_folders: Vec<PathBuf>,
+    /// Run them for the 3D preview too.
+    pub tools_in_preview: bool,
     /// Light theme.
     pub light: bool,
     /// The 3D preview's graphics backend.
@@ -49,6 +51,10 @@ impl Settings {
             builtin_shaders: path("builtin_shaders"),
             cache_dir: path("cache_dir"),
             tool_folders: preview::tool_folders(&v),
+            tools_in_preview: v
+                .get("tools_in_preview")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             light: v.get("light").and_then(Value::as_bool).unwrap_or(false),
             backend: v
                 .get("backend")
@@ -73,6 +79,7 @@ impl Settings {
             "recent": self.recent.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
             "builtin_shaders": s(&self.builtin_shaders),
             "cache_dir": s(&self.cache_dir),
+            "tools_in_preview": self.tools_in_preview,
             "tool_folders": self.tool_folders.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
             "light": self.light,
             "backend": self.backend.name(),

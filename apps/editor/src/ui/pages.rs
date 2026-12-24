@@ -479,6 +479,14 @@ impl Editor {
                         }
                     });
                 });
+                let mut in_preview = self.settings.tools_in_preview;
+                setting(ui, &p, "Unity tools in the preview", "Also runs them for the 3D preview, two seconds after an edit. Tools that lock materials write new shaders, which can take minutes to compile.", |ui| {
+                    switch(ui, &p, &mut in_preview);
+                });
+                if in_preview != self.settings.tools_in_preview {
+                    self.settings.tools_in_preview = in_preview;
+                    self.settings.save();
+                }
                 setting(ui, &p, "Light theme", "", |ui| {
                     switch(ui, &p, &mut light);
                 });
