@@ -280,6 +280,21 @@ pub struct Reflection {
     pub model: (u8, u8),
 }
 
+impl Reflection {
+    /// The names of the textures that the program reads or whose sampler, size or decoding it
+    /// uses.
+    pub fn textures(&self) -> impl Iterator<Item = &str> {
+        let bound = self.bindings.iter().map(|b| b.name.as_str());
+        let bound = bound.map(|name| name.strip_prefix("sampler").unwrap_or(name));
+        let variables = self.cbuffers.iter().flat_map(|c| &c.variables);
+        let described = variables.filter(|v| v.used()).filter_map(|v| {
+            let suffixes = ["_TexelSize", "_HDR"].into_iter();
+            suffixes.filter_map(|s| v.name.strip_suffix(s)).next()
+        });
+        bound.chain(described)
+    }
+}
+
 fn parse_type(c: &[u8], o: usize, depth: u32) -> Result<VarType, String> {
     if depth > 16 {
         return Err("DXBC: type nesting too deep".into());

@@ -20,9 +20,10 @@ const LOOSE_VARIABLES: &str = "$Globals";
 /// and static variables that `entry` doesn't lead to.
 pub(crate) fn reachable(text: &str, entry: &str) -> String {
     let text = normalized(text);
-    let Some(items) = items(&text) else {
+    let Some(declarations) = declarations(&text) else {
         return text;
     };
+    let items: Vec<Item<'_>> = declarations.into_iter().map(item).collect();
     let mut named: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, item) in items.iter().enumerate() {
         for name in &item.names {
@@ -52,7 +53,8 @@ pub(crate) fn reachable(text: &str, entry: &str) -> String {
     kept.map(|(i, _)| &*i.text).collect()
 }
 
-fn normalized(text: &str) -> String {
+/// `text` without `#line`s and extra whitespace.
+pub(crate) fn normalized(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for line in text.trim_end_matches('\0').lines() {
         let line = line.trim();
@@ -81,10 +83,11 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|w| w.starts_with(|c: char| !c.is_ascii_digit()))
 }
 
-/// Splits a program into its top-level declarations; `None` when its brackets don't match.
-fn items(text: &str) -> Option<Vec<Item<'_>>> {
+/// Splits a [`normalized`] program into its top-level declarations and the directives between
+/// them; `None` when its brackets don't match.
+pub(crate) fn declarations(text: &str) -> Option<Vec<&str>> {
     let bytes = text.as_bytes();
-    let mut items = Vec::new();
+    let mut all = Vec::new();
     let mut start = 0;
     let mut depth = 0usize;
     let mut at = 0;
@@ -93,10 +96,7 @@ fn items(text: &str) -> Option<Vec<Item<'_>>> {
             b'\n' if depth == 0 && text[start..at].trim().is_empty() => {
                 // A directive that is not about lines, on a line of its own.
                 let end = text[at + 1..].find('\n')? + at + 2;
-                items.push(Item {
-                    text: text[start..end].into(),
-                    names: Vec::new(),
-                });
+                all.push(&text[start..end]);
                 start = end;
                 at = end;
                 continue;
@@ -107,19 +107,19 @@ fn items(text: &str) -> Option<Vec<Item<'_>>> {
             b'}' => {
                 depth = depth.checked_sub(1)?;
                 if depth == 0 && ends_with_its_body(&text[start..at]) {
-                    items.push(item(&text[start..=at]));
+                    all.push(&text[start..=at]);
                     start = at + 1;
                 }
             }
             b';' if depth == 0 => {
-                items.push(item(&text[start..=at]));
+                all.push(&text[start..=at]);
                 start = at + 1;
             }
             _ => {}
         }
         at += 1;
     }
-    (depth == 0 && text[start..].trim().is_empty()).then_some(items)
+    (depth == 0 && text[start..].trim().is_empty()).then_some(all)
 }
 
 /// Unlike a struct or an initializer, which a `;` follows.
@@ -129,6 +129,12 @@ fn ends_with_its_body(text: &str) -> bool {
 }
 
 fn item(text: &str) -> Item<'_> {
+    if text.trim_start().starts_with('#') {
+        return Item {
+            text: text.into(),
+            names: Vec::new(),
+        };
+    }
     let is_function = function_name(text).is_some();
     Item {
         text: if is_function {
@@ -376,7 +382,7 @@ const WITHOUT_EFFECTS: [&str; 24] = [
 ];
 
 /// Such as `float`, `half3` or `float4x4`.
-fn is_number_type(word: &str) -> bool {
+pub(crate) fn is_number_type(word: &str) -> bool {
     let scalar = word.trim_end_matches(|c: char| c.is_ascii_digit() || c == 'x');
     matches!(scalar, "float" | "half" | "fixed" | "int" | "uint" | "bool")
 }

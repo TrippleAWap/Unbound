@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use crate::constants::{constants_in, with_constants};
 use crate::d3d::{self, IncludePaths, IncludeUse};
 use crate::dxbc::{Dxbc, Reflection, SignatureElement};
 use crate::reach::reachable;
@@ -251,8 +252,36 @@ pub fn full_source(req: &VariantRequest<'_>) -> String {
     s
 }
 
-/// Compiles a variant.
+/// Compiles a variant, with the constants its source names ([`crate::constants`]).
 pub fn compile_variant(env: &Environment, req: &VariantRequest<'_>) -> Result<Program, String> {
+    let constants = constants_in(req.source);
+    if constants.is_empty() {
+        return compile_plain(env, req);
+    }
+    let (text, uses) = d3d::preprocess_tracked(
+        &full_source(req),
+        &source_name(req),
+        &defines(env, req),
+        &include_paths(env, req),
+    )?;
+    let compiled = d3d::compile(
+        &with_constants(&String::from_utf8_lossy(&text), &constants),
+        &source_name(req),
+        &[],
+        &IncludePaths::default(),
+        req.entry,
+        &profile(req.stage, req.target),
+        d3d::COMPILE_BACKWARDS_COMPATIBILITY,
+    );
+    // A program that uses one as if it could change compiles only with variables.
+    let Ok(compiled) = compiled else {
+        return compile_plain(env, req);
+    };
+    let includes = uses.into_iter().map(|u| u.path).collect();
+    Program::from_unstripped(compiled.dxbc, req.stage, includes, compiled.warnings)
+}
+
+fn compile_plain(env: &Environment, req: &VariantRequest<'_>) -> Result<Program, String> {
     let compiled = d3d::compile(
         &full_source(req),
         &source_name(req),
@@ -307,9 +336,14 @@ pub fn variant_key(env: &Environment, req: &VariantRequest<'_>) -> Result<[u8; 1
 
 /// [`variant_key`] of preprocessed `text`.
 fn key_of(text: &[u8], req: &VariantRequest<'_>) -> [u8; 16] {
+    let constants = constants_in(req.source);
+    let mut text = String::from_utf8_lossy(text);
+    if !constants.is_empty() {
+        text = with_constants(&text, &constants).into();
+    }
     md4(&[
         CACHE_VERSION,
-        reachable(&String::from_utf8_lossy(text), req.entry).as_bytes(),
+        reachable(&text, req.entry).as_bytes(),
         req.entry.as_bytes(),
         profile(req.stage, req.target).as_bytes(),
         &d3d::COMPILE_BACKWARDS_COMPATIBILITY.to_le_bytes(),
