@@ -17,6 +17,8 @@ pub struct Settings {
     pub tool_folders: Vec<PathBuf>,
     /// Run them for the 3D preview too.
     pub tools_in_preview: bool,
+    /// Optimize the avatar in bundles ([`avatar::bundle::BuildOptions::optimize`]).
+    pub optimize: bool,
     /// Light theme.
     pub light: bool,
     /// The 3D preview's graphics backend.
@@ -51,6 +53,10 @@ impl Settings {
             builtin_shaders: path("builtin_shaders"),
             cache_dir: path("cache_dir"),
             tool_folders: preview::tool_folders(&v),
+            optimize: v
+                .get("optimize")
+                .and_then(Value::as_bool)
+                .unwrap_or_default(),
             tools_in_preview: v
                 .get("tools_in_preview")
                 .and_then(Value::as_bool)
@@ -80,6 +86,7 @@ impl Settings {
             "builtin_shaders": s(&self.builtin_shaders),
             "cache_dir": s(&self.cache_dir),
             "tools_in_preview": self.tools_in_preview,
+            "optimize": self.optimize,
             "tool_folders": self.tool_folders.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
             "light": self.light,
             "backend": self.backend.name(),

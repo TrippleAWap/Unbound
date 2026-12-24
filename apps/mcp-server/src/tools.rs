@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use avatar::bundle::{self, Compression, PackOptions, Packed};
+use avatar::bundle::{self, BuildOptions, Compression, Packed};
 use avatar::tools::{Built, as_built, as_built_by_tools, replace_built};
 use avatar::upload::{self, Request, Steps};
 use avatar::{Op, PropertyKind, PropertyValue, Session, Toggle, ToolHost};
@@ -90,7 +90,17 @@ struct RenderArgs {
 }
 
 #[derive(Deserialize)]
+struct BuildArgs {
+    #[serde(flatten)]
+    file: FileArgs,
+    #[serde(default)]
+    optimize: bool,
+}
+
+#[derive(Deserialize)]
 struct UploadArgs {
+    #[serde(default)]
+    optimize: bool,
     #[serde(default)]
     confirm: bool,
     #[serde(default)]
@@ -614,6 +624,7 @@ fn parameters(
 struct Uploading<'a> {
     session: &'a mut Session,
     folders: &'a Folders,
+    optimize: bool,
 }
 
 impl Steps for Uploading<'_> {
@@ -623,10 +634,10 @@ impl Steps for Uploading<'_> {
 
     fn build(&mut self, id: &str) -> Result<Packed, String> {
         let s = &self.session;
-        let options = PackOptions {
+        let options = BuildOptions {
             blueprint_id: Some(id.to_string()),
             compression: Compression::Lzma,
-            ..PackOptions::default()
+            optimize: self.optimize,
         };
         let dirs = dirs(self.folders, s)?;
         bundle::build(s.project(), s.prefab(), &dirs, &options)
@@ -698,6 +709,7 @@ impl Open {
         let mut steps = Uploading {
             session: &mut self.session,
             folders: &self.folders,
+            optimize: a.optimize,
         };
         let done = upload::upload_live(&request, &mut steps)?;
         self.session.set_blueprint(&done.id)?;
@@ -714,14 +726,20 @@ impl Open {
         Ok(vec![text(out)])
     }
 
-    fn build(&self, a: &FileArgs) -> Reply {
-        writable(a, "vrca")?;
+    fn build(&self, a: &BuildArgs) -> Reply {
+        let path = &a.file.path;
+        writable(&a.file, "vrca")?;
         let s = &self.session;
         let dirs = dirs(&self.folders, s)?;
-        let packed = bundle::save(s.project(), s.prefab(), &dirs, s.blueprint(), &a.path)?;
+        let options = BuildOptions {
+            blueprint_id: s.blueprint().map(str::to_string),
+            optimize: a.optimize,
+            ..BuildOptions::default()
+        };
+        let packed = bundle::save(s.project(), s.prefab(), &dirs, &options, path)?;
         let mut out = format!(
             "Wrote {} ({:.1} MB, {} objects)",
-            a.path.display(),
+            path.display(),
             packed.bytes.len() as f64 / 1e6,
             packed.objects
         );

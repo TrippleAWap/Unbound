@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use avatar::ToolHost;
-use avatar::bundle::{Dirs, save};
+use avatar::bundle::{BuildOptions, Dirs, save};
 use import::project::Project;
 use renderer::preview::Folders;
 
@@ -39,8 +39,7 @@ pub struct Job {
     pub project: Arc<Project>,
     pub prefab: String,
     pub folders: Folders,
-    /// The avatar ID it carries, when not the prefab's own.
-    pub blueprint: Option<String>,
+    pub options: BuildOptions,
     pub out: PathBuf,
 }
 
@@ -82,8 +81,7 @@ fn build(job: &Job, status: &dyn Fn(&str)) -> Result<Built, String> {
     let t0 = Instant::now();
     status("Building textures, shaders and objects");
     let dirs = dirs(&job.folders, &job.project)?;
-    let id = job.blueprint.as_deref();
-    let packed = save(&job.project, &job.prefab, &dirs, id, &job.out)?;
+    let packed = save(&job.project, &job.prefab, &dirs, &job.options, &job.out)?;
     Ok(Built {
         path: job.out.clone(),
         bytes: packed.bytes.len(),

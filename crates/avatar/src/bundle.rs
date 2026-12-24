@@ -2,13 +2,25 @@
 
 use std::path::Path;
 
+use builder::pack::PackOptions;
 use builder::pack::pack;
-pub use builder::pack::{Compression, PackOptions, Packed};
+pub use builder::pack::{Compression, Packed};
 use import::pack_source::{PackageSource, ShaderDirs};
 use import::project::Project;
 
 use crate::tools::{self, Applied, Package};
 use crate::{ToolHost, external};
+
+/// How a bundle is made.
+#[derive(Clone, Debug, Default)]
+pub struct BuildOptions {
+    /// The avatar ID it carries, when not the prefab's own.
+    pub blueprint_id: Option<String>,
+    pub compression: Compression,
+    /// Makes the avatar smaller and cheaper to draw where nobody can see it
+    /// ([`tools::optimize`]).
+    pub optimize: bool,
+}
 
 /// Where a build finds shader sources and keeps its caches.
 #[derive(Clone)]
@@ -117,11 +129,19 @@ pub fn build(
     project: &Project,
     prefab: &str,
     dirs: &Dirs,
-    options: &PackOptions,
+    options: &BuildOptions,
 ) -> Result<Packed, String> {
-    let Applied { mut project, notes } = apply_tools(project, prefab, dirs)?;
+    let applied = apply_tools(project, prefab, dirs)?;
+    let (mut project, mut notes) = (applied.project, applied.notes);
     let mut shaders = dirs.shaders.clone();
-    if dirs.tools.is_some() {
+    if options.optimize {
+        let optimized = tools::optimize(&project, prefab, Some(&dirs.meshes))
+            .map_err(|e| format!("optimizing the avatar: {e}"))?;
+        project = optimized.project;
+        project.write_shader_sources(&shaders.project_root)?;
+        notes.extend(optimized.notes);
+    }
+    if dirs.tools.is_some() || options.optimize {
         shaders = ShaderDirs::new(
             &project,
             shaders.project_root,
@@ -135,24 +155,26 @@ pub fn build(
         .with_texture_cache(&dirs.textures)
         .with_object_cache(&dirs.objects);
     let (guid, root) = source.prefab_root(prefab)?;
-    let mut packed = pack(&trees, &mut source, (&guid, root), options)?;
+    let options = PackOptions {
+        blueprint_id: options.blueprint_id.clone(),
+        compression: options.compression,
+        drop_unread_textures: options.optimize,
+        ..PackOptions::default()
+    };
+    let mut packed = pack(&trees, &mut source, (&guid, root), &options)?;
     packed.warnings.splice(0..0, notes);
     Ok(packed)
 }
 
-/// [`build`], saved to `out`. `id`: the avatar ID it carries, when not the prefab's own.
+/// [`build`], saved to `out`.
 pub fn save(
     project: &Project,
     prefab: &str,
     dirs: &Dirs,
-    id: Option<&str>,
+    options: &BuildOptions,
     out: &Path,
 ) -> Result<Packed, String> {
-    let options = PackOptions {
-        blueprint_id: id.map(str::to_string),
-        ..PackOptions::default()
-    };
-    let packed = build(project, prefab, dirs, &options)?;
+    let packed = build(project, prefab, dirs, options)?;
     builder::files::write(out, &packed.bytes).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok(packed)
 }

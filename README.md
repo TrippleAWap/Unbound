@@ -15,6 +15,9 @@ their real shaders, lets you edit them by hand or through an AI assistant (MCP),
 - **Runs your Unity tools** (Avatar Optimizer, NDMF plugins, Poiyomi and lilToon lock-in, or the
   real Modular Avatar and VRCFury) if you add their folders in the settings.
 - **Builds** `.vrca` bundles, and can upload them.
+- **Optimizes** builds if you turn it on in the settings: meshes that always show together become
+  one, and blend shapes, shader features and textures that are never used are left out. It is made
+  not to change how the avatar looks. Your project stays as it is.
 
 ## What to know first
 

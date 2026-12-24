@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Instant;
 
+use avatar::bundle::BuildOptions;
 use avatar::{MAX_PARAMETER_BITS, param_bits, perf};
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, Vec2, vec2};
 use import::menu::MenuTree;
@@ -274,7 +275,11 @@ impl Editor {
             project: pr.session.project().clone(),
             prefab: pr.session.prefab().to_string(),
             folders: pr.folders.clone(),
-            blueprint: pr.session.blueprint().map(str::to_string),
+            options: BuildOptions {
+                blueprint_id: pr.session.blueprint().map(str::to_string),
+                optimize: self.settings.optimize,
+                ..BuildOptions::default()
+            },
             out,
         };
         self.info(format!("Building {}", job.out.display()));

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::Instant;
 
-use avatar::bundle::{Compression, PackOptions, Packed};
+use avatar::bundle::{BuildOptions, Compression, Packed};
 use avatar::upload::{Request, Steps, Uploaded, upload_live};
 use import::project::Project;
 use renderer::preview::Folders;
@@ -34,6 +34,8 @@ pub struct Job {
     pub prefab: String,
     pub folders: Folders,
     pub request: Request,
+    /// See [`BuildOptions::optimize`].
+    pub optimize: bool,
 }
 
 struct Running<'a> {
@@ -56,10 +58,10 @@ impl Steps for Running<'_> {
     }
 
     fn build(&mut self, id: &str) -> Result<Packed, String> {
-        let options = PackOptions {
+        let options = BuildOptions {
             blueprint_id: Some(id.into()),
             compression: Compression::Lzma,
-            ..PackOptions::default()
+            optimize: self.job.optimize,
         };
         let dirs = crate::bundle::dirs(&self.job.folders, &self.job.project)?;
         avatar::bundle::build(&self.job.project, &self.job.prefab, &dirs, &options)

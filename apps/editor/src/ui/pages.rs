@@ -487,6 +487,14 @@ impl Editor {
                     self.settings.tools_in_preview = in_preview;
                     self.settings.save();
                 }
+                let mut optimize = self.settings.optimize;
+                setting(ui, &p, "Optimize builds", "Makes the uploaded avatar smaller and faster where nobody can see it: joins meshes that always show together, and leaves out blend shapes, shader features and textures it never uses. Your project stays as it is.", |ui| {
+                    switch(ui, &p, &mut optimize);
+                });
+                if optimize != self.settings.optimize {
+                    self.settings.optimize = optimize;
+                    self.settings.save();
+                }
                 setting(ui, &p, "Light theme", "", |ui| {
                     switch(ui, &p, &mut light);
                 });

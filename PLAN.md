@@ -251,6 +251,12 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   `tools/unity-ref`): hierarchy, components, animators, menus and parameters are the same for Modular
   Avatar alone and with Avatar Optimizer; VRCFury's differ in its debug components, a missing
   `PipelineManager` and names that carry a random number or the Unity version.
+- Status (2026-12-24, later): our own optimizer (`avatar::tools::optimize`, `BuildOptions::optimize`,
+  off by default) runs after the tools: merges skinned meshes that are always shown together, drops
+  unseen meshes and unused blend shapes, compiles material values that nothing animates into copies
+  of the shaders (`shader_compiler::constants`), and leaves out textures no compiled program reads
+  (`builder::unread`). `examples/optimize.rs` draws an avatar before and after in every state.
+  Not yet: animations, see-through meshes, and a check in VRChat or Unity.
 - NDMF host → Modular Avatar → Avatar Optimizer → lilToon/Poiyomi lock-in → VRCFury.
 - **Exit:** a named list of N booth avatars (§6, still open) builds without manual fixes and passes
   the Phase 5 in-VRChat checks.

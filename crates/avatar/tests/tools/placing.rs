@@ -1,6 +1,6 @@
 //! Components that move, scale and replace things, and those of colliders and contacts.
 
-use avatar::bundle::PackOptions;
+use builder::pack::PackOptions;
 use builder::pack::pack;
 use import::humanoid::Humanoid;
 use import::model::settings::{HumanBone, HumanDescription};

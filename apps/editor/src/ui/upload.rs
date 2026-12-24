@@ -238,6 +238,7 @@ impl Editor {
             prefab: pr.session.prefab().to_string(),
             folders: pr.folders.clone(),
             request,
+            optimize: self.settings.optimize,
         };
         self.last_upload = None;
         self.info(format!("Uploading {}", pr.name));
