@@ -279,13 +279,15 @@ impl Sample {
     }
 
     /// Weighted sum of samples (weights should sum to 1). A property missing from some inputs
-    /// takes `defaults`' value there, as Unity does inside blend trees.
+    /// takes `defaults`' value there, as Unity does inside blend trees. Inputs without weight
+    /// don't count, even where they aren't numbers (avatars hide parts with NaN scales).
     pub fn blend(inputs: &[(&Sample, f32)], defaults: &Sample) -> Sample {
+        let weighing: Vec<_> = inputs.iter().filter(|i| i.1 != 0.0).collect();
         let mut out = Sample::default();
         let keys: std::collections::HashSet<&Prop> =
             inputs.iter().flat_map(|(s, _)| s.floats.keys()).collect();
         for k in keys {
-            let v = inputs
+            let v = weighing
                 .iter()
                 .map(|(s, w)| {
                     w * s
@@ -304,7 +306,7 @@ impl Sample {
             .collect();
         for k in rkeys {
             let mut acc = [0.0f32; 4];
-            for (s, w) in inputs {
+            for (s, w) in &weighing {
                 let q = s
                     .rotations
                     .get(&k)
@@ -315,7 +317,7 @@ impl Sample {
             }
             out.rotations.insert(k, qnorm(acc));
         }
-        for (s, w) in inputs {
+        for (s, w) in &weighing {
             for (k, (g, _)) in &s.objects {
                 let e = out.objects.entry(*k).or_insert((None, f32::MIN));
                 if *w > e.1 {
@@ -355,6 +357,8 @@ impl Sample {
                 .unwrap_or(0.0);
             let nv = if let Some(r) = reference {
                 base + w * (v - r.floats.get(k).copied().unwrap_or(*v))
+            } else if w >= 1.0 {
+                *v
             } else {
                 base + w * (v - base)
             };
@@ -1391,6 +1395,25 @@ mod tests {
     fn splits_components() {
         assert_eq!(super::split_component("_Color.a"), ("_Color", Some(3)));
         assert_eq!(super::split_component("_Cutoff"), ("_Cutoff", None));
+    }
+
+    #[test]
+    fn parts_hidden_by_nan_come_back() {
+        let sample = |v: f32| {
+            let mut s = super::Sample::default();
+            s.floats.insert(super::Prop::RootT(0), v);
+            s
+        };
+        let (hidden, shown) = (sample(f32::NAN), sample(1.0));
+        let value = |s: &super::Sample| s.floats[&super::Prop::RootT(0)];
+        let mut layered = hidden.clone();
+        layered.layer(&shown, 1.0, None, &hidden, &|_| true, &|_| true);
+        assert_eq!(value(&layered), 1.0);
+        let blended = super::Sample::blend(&[(&hidden, 0.0), (&shown, 1.0)], &hidden);
+        assert_eq!(value(&blended), 1.0);
+        let nothing = super::Sample::default();
+        let blended = super::Sample::blend(&[(&hidden, 0.0), (&nothing, 1.0)], &shown);
+        assert_eq!(value(&blended), 1.0, "what no input sets is at its default");
     }
 
     #[test]
