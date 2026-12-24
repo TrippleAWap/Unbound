@@ -3,6 +3,7 @@
 pub mod assetbundle;
 pub mod audio;
 pub mod builtin_shaders;
+pub mod files;
 pub mod json_value;
 pub mod mesh;
 pub mod pack;

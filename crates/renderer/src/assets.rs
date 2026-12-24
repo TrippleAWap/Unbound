@@ -425,7 +425,7 @@ pub fn load_texture_compressed(
         // A failed cache write only costs a recompress next time.
         let _ = std::fs::create_dir_all(dir);
         let tmp = p.with_extension("tmp");
-        if std::fs::write(&tmp, encode_cached(&encoded)).is_ok() {
+        if builder::files::write(&tmp, &encode_cached(&encoded)).is_ok() {
             let _ = std::fs::rename(&tmp, p);
         }
     }

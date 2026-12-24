@@ -153,6 +153,6 @@ pub fn save(
         ..PackOptions::default()
     };
     let packed = build(project, prefab, dirs, &options)?;
-    std::fs::write(out, &packed.bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+    builder::files::write(out, &packed.bytes).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok(packed)
 }

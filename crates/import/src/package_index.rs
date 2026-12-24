@@ -69,7 +69,7 @@ impl IndexFile {
         let temporary = (self.path).with_extension(format!("{}.tmp", std::process::id()));
         if let Some(dir) = self.path.parent()
             && std::fs::create_dir_all(dir).is_ok()
-            && std::fs::write(&temporary, packed).is_ok()
+            && builder::files::write(&temporary, &packed).is_ok()
         {
             if std::fs::rename(&temporary, &self.path).is_err() {
                 let _ = std::fs::remove_file(&temporary);
