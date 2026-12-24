@@ -1,11 +1,13 @@
 //! The part of a preprocessed program that decides what it compiles to: keywords change functions
 //! and constants that many variants never use, and those variants needn't be compiled again.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 /// A top-level declaration, which the compiler ignores unless something names it.
 struct Item<'a> {
-    text: &'a str,
+    text: Cow<'a, str>,
     /// Empty: always counts.
     names: Vec<&'a str>,
 }
@@ -14,8 +16,8 @@ struct Item<'a> {
 /// covers all of them as soon as one is used.
 const LOOSE_VARIABLES: &str = "$Globals";
 
-/// `text` without `#line`s, extra whitespace and the functions, structs and static variables that
-/// `entry` doesn't lead to.
+/// `text` without `#line`s, extra whitespace, branches that never run and the locals, functions, structs
+/// and static variables that `entry` doesn't lead to.
 pub(crate) fn reachable(text: &str, entry: &str) -> String {
     let text = normalized(text);
     let Some(items) = items(&text) else {
@@ -44,10 +46,10 @@ pub(crate) fn reachable(text: &str, entry: &str) -> String {
         if items[i].names.last() == Some(&LOOSE_VARIABLES) {
             wanted.push(LOOSE_VARIABLES);
         }
-        wanted.extend(words(items[i].text).filter(|w| seen.insert(*w)));
+        wanted.extend(words(&items[i].text).filter(|w| seen.insert(*w)));
     }
     let kept = items.iter().zip(&kept).filter(|(_, kept)| **kept);
-    kept.map(|(i, _)| i.text).collect()
+    kept.map(|(i, _)| &*i.text).collect()
 }
 
 fn normalized(text: &str) -> String {
@@ -92,7 +94,7 @@ fn items(text: &str) -> Option<Vec<Item<'_>>> {
                 // A directive that is not about lines, on a line of its own.
                 let end = text[at + 1..].find('\n')? + at + 2;
                 items.push(Item {
-                    text: &text[start..end],
+                    text: text[start..end].into(),
                     names: Vec::new(),
                 });
                 start = end;
@@ -127,10 +129,256 @@ fn ends_with_its_body(text: &str) -> bool {
 }
 
 fn item(text: &str) -> Item<'_> {
+    let is_function = function_name(text).is_some();
     Item {
-        text,
+        text: if is_function {
+            without_unused_locals(without_dead_branches(text)).into()
+        } else {
+            text.into()
+        },
         names: names_of(text).unwrap_or_default(),
     }
+}
+
+/// Empties the blocks of `if`s that numbers alone decide, as in shaders whose material was locked.
+fn without_dead_branches(function: &str) -> String {
+    let mut out = String::with_capacity(function.len());
+    let mut rest = function;
+    while let Some(at) = find_word(rest, "if") {
+        let decided = condition_and_block(&rest[at..])
+            .and_then(|(condition, block)| Some((constant(condition)? != 0.0, block)));
+        let Some((is_taken, block)) = decided else {
+            out.push_str(&rest[..at + 2]);
+            rest = &rest[at + 2..];
+            continue;
+        };
+        out.push_str(&rest[..at]);
+        rest = &rest[at + block.end..];
+        if is_taken {
+            out.push_str("if (1) ");
+            let taken = &function[function.len() - rest.len() - block.len()..][..block.len()];
+            out.push_str(&without_dead_branches(taken));
+            rest = after_else(rest);
+        } else {
+            out.push_str("if (0) {}");
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `rest` without the `else` blocks it starts with.
+fn after_else(mut rest: &str) -> &str {
+    while let Some(other) = rest.trim_start().strip_prefix("else ") {
+        let other = other.trim_start();
+        if other.starts_with('{') {
+            return bracketed(other).map_or(rest, |block| &other[block.len()..]);
+        }
+        let Some((_, block)) = condition_and_block(other) else {
+            return rest;
+        };
+        rest = &other[block.end..];
+    }
+    rest
+}
+
+/// The condition of the `if` that `text` starts with and where its block is.
+fn condition_and_block(text: &str) -> Option<(&str, Range<usize>)> {
+    let after_if = text.strip_prefix("if")?.trim_start();
+    let condition = bracketed(after_if).filter(|c| c.starts_with('('))?;
+    let after = after_if[condition.len()..].trim_start();
+    let block = bracketed(after).filter(|b| b.starts_with('{'))?;
+    let start = text.len() - after.len();
+    Some((condition, start..start + block.len()))
+}
+
+/// `text` up to the bracket that closes the one it starts with.
+fn bracketed(text: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    for (i, b) in text.bytes().enumerate() {
+        match b {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+        if depth == 0 {
+            return (i > 0).then(|| &text[..=i]);
+        }
+    }
+    None
+}
+
+fn find_word(text: &str, word: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let is_free = |at: usize| {
+        !(at > 0 && is_word(bytes[at - 1]))
+            && !bytes.get(at + word.len()).is_some_and(|b| is_word(*b))
+    };
+    let mut found = text.match_indices(word).map(|(at, _)| at);
+    found.find(|&at| is_free(at))
+}
+
+/// The value of an expression of numbers, comparisons and logic. HLSL evaluates all of `a && b`,
+/// so what isn't a number must be free of calls and assignments to be passed over.
+fn constant(text: &str) -> Option<f32> {
+    let text = text.trim();
+    if text.starts_with('(') && bracketed(text) == Some(text) {
+        return constant(&text[1..text.len() - 1]);
+    }
+    for (operator, decisive) in [("||", 1.0), ("&&", 0.0)] {
+        let parts = split_outer(text, operator);
+        if parts.len() == 1 {
+            continue;
+        }
+        let mut is_known = true;
+        let mut is_decided = false;
+        for part in parts {
+            match constant(part) {
+                Some(value) => is_decided |= (value != 0.0) == (decisive != 0.0),
+                None if part.contains(['(', '=']) || part.contains("++") || part.contains("--") => {
+                    return None;
+                }
+                None => is_known = false,
+            }
+        }
+        return match (is_decided, is_known) {
+            (true, _) => Some(decisive),
+            (false, true) => Some(1.0 - decisive),
+            (false, false) => None,
+        };
+    }
+    for operator in ["==", "!=", "<=", ">=", "<", ">"] {
+        let [left, right] = split_outer(text, operator)[..] else {
+            continue;
+        };
+        let (left, right) = (constant(left)?, constant(right)?);
+        let holds = match operator {
+            "==" => left == right,
+            "!=" => left != right,
+            "<=" => left <= right,
+            ">=" => left >= right,
+            "<" => left < right,
+            _ => left > right,
+        };
+        return Some(f32::from(u8::from(holds)));
+    }
+    if let Some(negated) = text.strip_prefix('!') {
+        return constant(negated).map(|v| f32::from(u8::from(v == 0.0)));
+    }
+    match text {
+        "true" => Some(1.0),
+        "false" => Some(0.0),
+        _ if text.starts_with(|c: char| c.is_ascii_digit() || c == '-') => {
+            text.trim_end_matches('f').replace("- ", "-").parse().ok()
+        }
+        _ => None,
+    }
+}
+
+/// Splits at each `operator` that is outside of brackets.
+fn split_outer<'a>(text: &'a str, operator: &str) -> Vec<&'a str> {
+    let mut parts = Vec::new();
+    let (mut start, mut at, mut depth) = (0, 0, 0usize);
+    while at < text.len() {
+        match text.as_bytes()[at] {
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth = depth.saturating_sub(1),
+            _ if depth == 0 && text.as_bytes()[at..].starts_with(operator.as_bytes()) => {
+                parts.push(&text[start..at]);
+                at += operator.len();
+                start = at;
+                continue;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
+fn without_unused_locals(mut text: String) -> String {
+    loop {
+        let mut uses: HashMap<&str, usize> = HashMap::new();
+        for word in words(&text) {
+            *uses.entry(word).or_default() += 1;
+        }
+        let is_unused = |s: &&str| local_without_effects(s).is_some_and(|name| uses[name] == 1);
+        let statements = statements(&text);
+        if !statements.iter().any(is_unused) {
+            return text;
+        }
+        // Without one, what only it used may be unused as well.
+        text = statements.into_iter().filter(|s| !is_unused(s)).collect();
+    }
+}
+
+/// Splits code after each `;`, `{` and `}` that is outside of parentheses.
+fn statements(text: &str) -> Vec<&str> {
+    let mut depth = 0usize;
+    text.split_inclusive(|c: char| {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth == 0 && matches!(c, ';' | '{' | '}')
+    })
+    .collect()
+}
+
+/// The variable a statement declares when it does nothing else.
+fn local_without_effects(statement: &str) -> Option<&str> {
+    let (declared, value) = statement.trim().strip_suffix(';')?.split_once('=')?;
+    let mut declared = declared.split_ascii_whitespace();
+    let (kind, name) = (declared.next()?, declared.next()?);
+    let is_plain = declared.next().is_none() && is_number_type(kind) && name.bytes().all(is_word);
+    let assigns = value.contains(['=', '{']) || value.contains("++") || value.contains("--");
+    if !is_plain || assigns || outer(value, b",").is_some() {
+        return None;
+    }
+    let mut calls = value.match_indices('(').filter_map(|(at, _)| {
+        let before = value[..at].trim_end();
+        before
+            .ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            .then(|| last_word(before))
+    });
+    calls
+        .all(|called| called.is_some_and(|f| is_number_type(f) || WITHOUT_EFFECTS.contains(&f)))
+        .then_some(name)
+}
+
+const WITHOUT_EFFECTS: [&str; 24] = [
+    "abs",
+    "ceil",
+    "clamp",
+    "cos",
+    "cross",
+    "distance",
+    "dot",
+    "exp",
+    "exp2",
+    "floor",
+    "frac",
+    "length",
+    "lerp",
+    "log2",
+    "max",
+    "min",
+    "mul",
+    "normalize",
+    "pow",
+    "saturate",
+    "sin",
+    "smoothstep",
+    "sqrt",
+    "step",
+];
+
+/// Such as `float`, `half3` or `float4x4`.
+fn is_number_type(word: &str) -> bool {
+    let scalar = word.trim_end_matches(|c: char| c.is_ascii_digit() || c == 'x');
+    matches!(scalar, "float" | "half" | "fixed" | "int" | "uint" | "bool")
 }
 
 /// `None` for what isn't understood.
@@ -269,6 +517,64 @@ mod tests {
         assert_eq!(reachable(PROGRAM, "frag"), reachable(&same, "frag"));
         let other = PROGRAM.replace("kept[0].x", "kept[0].y");
         assert_ne!(reachable(PROGRAM, "frag"), reachable(&other, "frag"));
+    }
+
+    #[test]
+    fn unused_locals_make_no_difference() {
+        let with = |locals: &str| {
+            let body = format!("frag(v2f i) : SV_Target {{ {locals}");
+            reachable(&PROGRAM.replace("frag(v2f i) : SV_Target {", &body), "frag")
+        };
+        let plain = with("");
+        assert_eq!(
+            with("float3 a = 0; float3 b = float3(a.x, abs(a.y), _Loose);"),
+            plain
+        );
+        for used in [
+            "float a = helper(1);",
+            "float a = 0; a = 1;",
+            "float a = i.pos.x++;",
+            "float a = 0, b = 1;",
+            "for (int a = 0; true;) discard;",
+            "if (true) float a = 0;",
+        ] {
+            assert_ne!(with(used), plain, "{used}");
+        }
+    }
+
+    #[test]
+    fn branches_that_never_run_make_no_difference() {
+        let with = |statement: &str| {
+            let body = format!("frag(v2f i) : SV_Target {{ {statement}");
+            reachable(&PROGRAM.replace("frag(v2f i) : SV_Target {", &body), "frag")
+        };
+        let never = with("if ( 9.0 == 1 ) { discard; }");
+        assert!(!never.contains("discard"));
+        for same in [
+            "if ( 0.0 ) { other(1); }",
+            "if ( ( 2 != 2 || ! 1.0 ) && i.pos.x > 1 ) { if (1) { discard; } }",
+        ] {
+            assert_eq!(with(same), never, "{same}");
+        }
+        for dead in [
+            "if ( 1 ) { helper(2); } else { other(1); }",
+            "if ( 2 >= 1 ) { helper(2); } else if ( i.pos.x ) { other(1); } else { other(2); }",
+        ] {
+            let kept = with(dead);
+            assert!(
+                kept.contains("helper(2)") && !kept.contains("other"),
+                "{kept}"
+            );
+        }
+        for live in [
+            "if ( i.pos.x == 1 ) { other(1); }",
+            "if ( 0 && other(1) ) { }",
+            "if ( 0 ) { } else { other(1); }",
+            "if ( 1 && i.pos.x ) { other(1); }",
+            "if ( 0 ) other(1);",
+        ] {
+            assert!(with(live).contains("other(1)"), "{live}");
+        }
     }
 
     #[test]
