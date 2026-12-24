@@ -24,6 +24,14 @@ pub const EXTENSIONS: [&str; 5] = ["fbx", "glb", "gltf", "pmx", "vrm"];
 
 const PREFAB_ID: i64 = 100_100_000;
 
+/// `VRCAvatarDescriptor.AnimLayerType` values.
+const BASE: i32 = 0;
+const ADDITIVE: i32 = 2;
+const GESTURE: i32 = 3;
+const ACTION: i32 = 4;
+const FX: i32 = 5;
+const SPECIAL_LAYERS: [i32; 3] = [6, 7, 8];
+
 fn extension(path: &Path) -> String {
     let extension = path.extension().unwrap_or_default().to_string_lossy();
     extension.to_ascii_lowercase()
@@ -111,6 +119,20 @@ fn build(file: &str, data: &[u8], meta: Option<&str>, files: &Files) -> Result<P
     project.assets.insert(guid_for(&["prefab", file]), prefab);
     project.warnings = imported.warnings;
     Ok(project)
+}
+
+/// Playable layers that all play VRChat's own controllers.
+fn default_layers(types: &[i32]) -> Yaml {
+    let layer = |ty: &i32| {
+        map_of([
+            ("isEnabled", flag(false)),
+            ("type", text(ty)),
+            ("animatorController", local_ref(0)),
+            ("mask", local_ref(0)),
+            ("isDefault", flag(true)),
+        ])
+    };
+    Yaml::Seq(types.iter().map(layer).collect())
 }
 
 /// The same for the same file every time, so that saved edits find what they changed.
@@ -303,6 +325,16 @@ impl<'a> Prefab<'a> {
         Ok(id)
     }
 
+    /// The playable layers VRChat gives such an avatar.
+    fn base_layers(&self) -> &'static [i32] {
+        const HUMANOID: [i32; 5] = [BASE, ADDITIVE, GESTURE, ACTION, FX];
+        const GENERIC: [i32; 3] = [BASE, ACTION, FX];
+        match self.settings.rig {
+            Rig::Humanoid => &HUMANOID,
+            _ => &GENERIC,
+        }
+    }
+
     fn human_bone(&self, name: &str) -> Option<usize> {
         let bones = self.settings.human.bones.iter();
         let bone = bones.filter(|b| b.human == name).map(|b| &b.bone).next()?;
@@ -334,7 +366,11 @@ impl<'a> Prefab<'a> {
             0,
             "VRCAvatarDescriptor",
             SDK3A,
-            [("ViewPosition", point(self.view()))],
+            [
+                ("ViewPosition", point(self.view())),
+                ("baseAnimationLayers", default_layers(self.base_layers())),
+                ("specialAnimationLayers", default_layers(&SPECIAL_LAYERS)),
+            ],
         )?;
         self.add(0, "PipelineManager", SDK_BASE, [])?;
         let mut fields = Vec::new();
@@ -595,6 +631,12 @@ mod tests {
         assert!((number(view.get("y")) - 1.7).abs() < 1e-4);
         assert!((number(view.get("z")) - 0.08).abs() < 1e-4);
         assert_eq!(number(body.get("lipSync")), 3.0);
+        let layers = |list: &str| -> Vec<f64> {
+            let layers = body.get(list).unwrap().items();
+            layers.iter().map(|l| number(l.get("type"))).collect()
+        };
+        assert_eq!(layers("baseAnimationLayers"), [0.0, 2.0, 3.0, 4.0, 5.0]);
+        assert_eq!(layers("specialAnimationLayers"), [6.0, 7.0, 8.0]);
         let mouth = body.get("VisemeBlendShapes").unwrap().items();
         assert_eq!(mouth[10].as_str(), Some("mouth"));
         let eyes = body.get("customEyeLookSettings").unwrap();
