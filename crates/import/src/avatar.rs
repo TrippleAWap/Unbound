@@ -345,27 +345,26 @@ pub fn reload(
             .and_then(|b| crate::mesh_cache::decode(&b));
         (path, mesh)
     });
-    let missing: Vec<String> = mesh_guids
+    let missing: Vec<(&String, &Option<std::path::PathBuf>)> = mesh_guids
         .iter()
         .zip(&cached)
         .filter(|(_, (_, m))| m.is_none())
-        .map(|(g, _)| g.clone())
+        .map(|(g, (path, _))| (g, path))
         .collect();
-    // Parsing mesh YAML needs only `&Project`: it runs on a few threads; converting (which
-    // numbers referenced GUIDs) stays in order.
-    let parsed = parallel::map_on(MESH_PARSERS, &missing, |g| project.documents(g));
-    let mut parsed = parsed.into_iter();
-    for (g, (path, hit)) in mesh_guids.into_iter().zip(cached) {
+    let converted: Vec<Result<Mesh, String>> =
+        parallel::map_on(MESH_PARSERS, &missing, |(g, path)| {
+            // Copies share the assets. A mesh refers to nothing whose number the project must keep.
+            let mesh = load_mesh(&mut project.clone(), g)?;
+            if let Some(p) = path {
+                write_cached_mesh(&mesh, p);
+            }
+            Ok(mesh)
+        });
+    let mut converted = converted.into_iter();
+    for (g, (_, hit)) in mesh_guids.into_iter().zip(cached) {
         let mesh = match hit {
             Some(m) => Ok(m),
-            None => parsed.next().expect("parsed every miss").and_then(|docs| {
-                let objects = project.convert_all(&docs.unwrap_or_default());
-                let mesh = mesh_from_objects(&objects);
-                if let (Some(p), Ok(m)) = (&path, &mesh) {
-                    write_cached_mesh(m, p);
-                }
-                mesh
-            }),
+            None => converted.next().expect("converted every miss"),
         };
         match mesh {
             Ok(m) => {
@@ -472,7 +471,7 @@ fn write_cached_mesh(mesh: &Mesh, path: &std::path::Path) {
         && std::fs::create_dir_all(dir).is_ok()
     {
         let tmp = path.with_extension("tmp");
-        if std::fs::write(&tmp, crate::mesh_cache::encode(mesh)).is_ok() {
+        if builder::files::write(&tmp, &crate::mesh_cache::encode(mesh)).is_ok() {
             let _ = std::fs::rename(&tmp, path);
         }
     }
