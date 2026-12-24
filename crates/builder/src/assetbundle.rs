@@ -1,5 +1,7 @@
 //! Assembles objects into a Unity AssetBundle (one SerializedFile inside a UnityFS archive).
 
+use std::collections::HashSet;
+
 use unity_assets::serialized::{FileIdentifier, ScriptType, SerializedType};
 use unity_assets::typehash::{Md4, script_id, script_properties_hash, type_tree_hash};
 use unity_assets::value::{Object, Value};
@@ -222,6 +224,14 @@ impl<'t> AssetBundleBuilder<'t> {
             value: Value::Bool(false),
             data: Some(data),
         });
+    }
+
+    /// Takes out the objects with these path IDs, which nothing may refer to. Returns how many
+    /// there were.
+    pub fn remove(&mut self, path_ids: &HashSet<i64>) -> usize {
+        let before = self.objects.len();
+        self.objects.retain(|o| !path_ids.contains(&o.path_id));
+        before - self.objects.len()
     }
 
     /// Adds a MonoBehaviour for `script`; `m_Script` is filled in at build time.

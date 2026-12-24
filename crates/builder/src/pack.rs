@@ -13,7 +13,7 @@
 //! is left out is removed from its GameObject. Each such case is reported in
 //! [`Packed::warnings`].
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use unity_assets::value::{Object, Value};
 pub use unity_assets::write::Compression;
@@ -21,6 +21,7 @@ use unity_assets::write::write_value;
 
 use crate::assetbundle::{AssetBundleBuilder, builtin, class};
 use crate::typetrees::TypeTrees;
+use crate::unread;
 
 /// GUID of `Library/unity default resources` in project files.
 pub const DEFAULT_RESOURCES_GUID: &str = "0000000000000000e000000000000000";
@@ -141,6 +142,8 @@ pub struct ShaderBuild {
     /// Value for [`crate::json_value::value_from_json`] with the Shader tree; its top-level
     /// `m_Dependencies` is replaced.
     pub json: serde_json::Value,
+    /// The textures its programs read.
+    pub textures: BTreeSet<String>,
     /// Passes left out and why.
     pub warnings: Vec<String>,
 }
@@ -194,6 +197,8 @@ pub struct PackOptions {
     pub test_marker: bool,
     /// LZ4 is quick to write; LZMA is what the SDK uploads, about a third smaller.
     pub compression: Compression,
+    /// Leaves out textures that materials have but their shaders' programs don't read.
+    pub drop_unread_textures: bool,
 }
 
 /// A packed bundle.
@@ -223,7 +228,7 @@ pub fn pptrs_mut(v: &mut Value, f: &mut dyn FnMut(&mut Object)) {
     }
 }
 
-fn get_pptr(o: &Object) -> (i64, i64) {
+pub(crate) fn get_pptr(o: &Object) -> (i64, i64) {
     let int = |n: &str| match o.fields.iter().find(|(k, _)| k == n).map(|(_, v)| v) {
         Some(&Value::Int(i)) => i,
         Some(&Value::UInt(u)) => u as i64,
@@ -232,7 +237,7 @@ fn get_pptr(o: &Object) -> (i64, i64) {
     (int("m_FileID"), int("m_PathID"))
 }
 
-fn set_pptr(o: &mut Object, file_id: i64, path_id: i64) {
+pub(crate) fn set_pptr(o: &mut Object, file_id: i64, path_id: i64) {
     for (k, v) in &mut o.fields {
         match k.as_str() {
             "m_FileID" => *v = Value::Int(file_id),
@@ -514,10 +519,12 @@ pub fn pack(
         })
         .unzip();
     let mut built = Vec::new();
+    let mut textures: HashMap<i64, BTreeSet<String>> = HashMap::new();
     for (id, shader) in shader_ids.into_iter().zip(source.build_shaders(&requests)) {
         match shader {
             Ok(s) => {
                 s.warnings.into_iter().for_each(&mut warn);
+                textures.insert(id, s.textures);
                 built.push((id, s.json));
             }
             Err(e) => {
@@ -525,6 +532,25 @@ pub fn pack(
                 dropped.insert(id);
             }
         }
+    }
+    if opts.drop_unread_textures {
+        for (id, chain) in &fallbacks {
+            for fallback in chain.iter().filter_map(|f| ids.get(f)) {
+                let more = textures.get(fallback).cloned().unwrap_or_default();
+                textures.entry(*id).or_default().extend(more);
+            }
+        }
+        textures.retain(|id, _| !dropped.contains(id));
+        let materials =
+            (packed.iter_mut()).filter(|(_, kind, _)| matches!(kind, Kind::Class(class::MATERIAL)));
+        let cleared = materials
+            .flat_map(|(_, _, material)| unread::clear_unread(material, &textures))
+            .collect();
+        let values = packed.iter_mut().map(|(_, _, value)| value);
+        let left_out = unread::unreferenced(cleared, values);
+        written -= b.remove(&left_out);
+        resources.retain(|(id, ..)| !left_out.contains(id));
+        packed.retain(|(id, ..)| !left_out.contains(id));
     }
     for (id, mut json) in built {
         let mut dependencies = Vec::new();
@@ -681,6 +707,7 @@ mod tests {
         json["compressedBlob"] = serde_json::json!(compressed);
         ShaderBuild {
             json,
+            textures: BTreeSet::from(["_MainTex".to_string()]),
             warnings: Vec::new(),
         }
     }

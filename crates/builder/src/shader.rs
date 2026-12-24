@@ -8,7 +8,7 @@
 //! keyword variants ([`crate::shader_keywords`]). A `UsePass` is replaced by the pass it names.
 //! Fixed-function passes get a program written for them ([`shaderlab::fixed`]).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,6 +60,8 @@ pub struct BuiltShader {
     /// in Unity's order. The top-level `m_Dependencies` in [`Self::json`] is left empty: the
     /// caller fills it with PPtrs once it knows that file's file ID ([`Self::link_dependencies`]).
     pub builtin_dependencies: Vec<i64>,
+    /// The textures its programs read.
+    pub textures: BTreeSet<String>,
     /// Passes left out and why.
     pub warnings: Vec<String>,
 }
@@ -1164,6 +1166,7 @@ pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, Str
     let mut table = KeywordTable::default();
     let mut subshaders = Vec::new();
     let mut kinds: Vec<&'static str> = Vec::new();
+    let mut textures = BTreeSet::new();
     for sub in &shader.subshaders {
         if sub.surface.is_some() {
             return Err("this kind of surface shader is not supported yet".into());
@@ -1245,6 +1248,9 @@ pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, Str
                 kinds.push(st.key);
             }
         }
+        for program in programs.iter().flatten().flatten().flatten() {
+            textures.extend(program.reflection.textures().map(str::to_string));
+        }
         let mut passes = Vec::new();
         for slot in slots {
             match slot {
@@ -1307,6 +1313,7 @@ pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, Str
     Ok(BuiltShader {
         json,
         blob: blob_bytes,
+        textures,
         builtin_dependencies: legacy.map(|f| f.dependencies).unwrap_or_default(),
         warnings,
     })

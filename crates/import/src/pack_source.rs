@@ -795,6 +795,7 @@ fn build_shader_file(
     let built = builder::shader::build_shader(&text, &opts)?;
     Ok(ShaderBuild {
         json: built.json,
+        textures: built.textures,
         warnings: built.warnings,
     })
 }
