@@ -86,6 +86,8 @@ const BIND_BLEND_SHAPE: u32 = 20;
 const BIND_MATERIAL_SLOT: u32 = 21;
 /// `customType` of a renderer material property.
 const BIND_MATERIAL_PROPERTY: u32 = 22;
+/// The part of a property binding that is of its name.
+pub const PROPERTY_NAME_BITS: u32 = 0x0FFF_FFFF;
 /// `customType` of a script component's `m_Enabled`.
 const BIND_SCRIPT_ENABLED: u32 = 24;
 
@@ -210,24 +212,48 @@ fn float_binding(b: &crate::clip::Binding) -> (Binding, Option<usize>) {
     // [uncertain] the humanoid translation DoFs (`… T.x`) would land here too; none seen yet.
     if b.class_id == 114 && b.attribute == "m_Enabled" {
         out.custom_type = BIND_SCRIPT_ENABLED;
-    } else if let Some(shape) = b.attribute.strip_prefix("blendShape.") {
-        out.attribute = crc32(shape.as_bytes());
-        out.custom_type = BIND_BLEND_SHAPE;
-    } else if let Some(prop) = b.attribute.strip_prefix("material.") {
-        // The property name's hash with its top four bits replaced by the component: 4–7 for
-        // `.r/.x` … `.a/.w`, 8 for a float.
-        // [uncertain] other property kinds (texture `_ST`, ints) are not known.
-        let (name, code) = match prop.rsplit_once('.') {
+    } else if let Some(value) = RendererValue::set_by(&b.attribute) {
+        (out.attribute, out.custom_type) = match value {
+            RendererValue::Shape(hash) => (hash, BIND_BLEND_SHAPE),
+            RendererValue::Property(hash) => (hash, BIND_MATERIAL_PROPERTY),
+        };
+    }
+    (out, None)
+}
+
+/// What a curve sets of a renderer's mesh or materials, as Unity's players find it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RendererValue {
+    /// A blend shape by the hash of its name.
+    Shape(u32),
+    /// The property name's hash with its top four bits replaced by the component: 4–7 for
+    /// `.r/.x` … `.a/.w`, 8 for a float.
+    // [uncertain] other property kinds (texture `_ST`, ints) are not known.
+    Property(u32),
+}
+
+impl RendererValue {
+    /// What a curve with this attribute sets, if that is a shape or a property.
+    pub fn set_by(attribute: &str) -> Option<RendererValue> {
+        if let Some(shape) = attribute.strip_prefix("blendShape.") {
+            return Some(RendererValue::Shape(crc32(shape.as_bytes())));
+        }
+        let property = attribute.strip_prefix("material.")?;
+        let (name, code) = match property.rsplit_once('.') {
             Some((n, "r" | "x")) => (n, 4),
             Some((n, "g" | "y")) => (n, 5),
             Some((n, "b" | "z")) => (n, 6),
             Some((n, "a" | "w")) => (n, 7),
-            _ => (prop, 8),
+            _ => (property, 8),
         };
-        out.attribute = (crc32(name.as_bytes()) & 0x0FFF_FFFF) | (code << 28);
-        out.custom_type = BIND_MATERIAL_PROPERTY;
+        let hash = property_name_hash(name) | (code << 28);
+        Some(RendererValue::Property(hash))
     }
-    (out, None)
+}
+
+/// What [`RendererValue::Property`] has of a property's name, whichever component it is.
+pub fn property_name_hash(name: &str) -> u32 {
+    crc32(name.as_bytes()) & PROPERTY_NAME_BITS
 }
 
 /// Unity's segment cubic (`AnimationCurve::CalculateCacheData`) for keys `a`–`b`, component
