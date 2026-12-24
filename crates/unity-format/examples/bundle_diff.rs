@@ -1,4 +1,4 @@
-//! Dev tool: semantic diff of two bundles (vrc-avatar-mcp addition). Objects are matched by
+//! Dev tool: semantic diff of two bundles (unbound addition). Objects are matched by
 //! what they are, not by path ID: components by their GameObject's path below the root plus
 //! type and index, assets by class and `m_Name`. PPtrs compare by the key of their target.
 //!

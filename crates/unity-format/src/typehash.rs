@@ -1,4 +1,4 @@
-//! Unity's per-type hashes in SerializedFile type entries (vrc-avatar-mcp addition).
+//! Unity's per-type hashes in SerializedFile type entries (unbound addition).
 //!
 //! Worked out against a Unity 2022.3.22f1 bundle; every type entry in it matches:
 //! - Built-in class `old_type_hash`: [`type_tree_hash`], MD4 over each node in pre-order of

@@ -1,32 +1,69 @@
-# vrc-avatar-mcp
+# Unbound
 
-Lightweight, Unity-free VRChat avatar tooling in Rust: import any avatar, render it with
-its real shaders (wgpu), edit by hand or via MCP, and build a PC `.vrca` bundle.
+VRChat avatar editing without Unity. Unbound opens avatar packages and models, shows them with
+their real shaders, lets you edit them by hand or through an AI assistant (MCP), and builds the
+`.vrca` bundle VRChat loads. Written in Rust, for Windows and PC avatars.
 
-**Status:** opens `.unitypackage` avatars and VRM, glTF, FBX and PMX models, edits them in the editor or over MCP, and writes `.vrca`
-bundles, applying Modular Avatar and VRCFury components on the way. Uploading to VRChat is built and tested against a fake API, but has not been tried on a
-live account. See [PLAN.md](PLAN.md).
+## What it does
+
+- **Opens** `.unitypackage` avatars, and makes avatars from VRM, glTF, FBX and PMX models.
+- **Previews** them with the shaders they ship with (Poiyomi, lilToon and so on), compiled as in
+  a build, with toggles, animations and the expressions menu working.
+- **Edits** objects, components, materials, parameters, menus and toggles, with undo. Edits are
+  saved beside the package; the package itself never changes.
+- **Applies** Modular Avatar and VRCFury components without Unity, in the preview and in builds.
+- **Runs your Unity tools** (Avatar Optimizer, NDMF plugins, Poiyomi and lilToon lock-in, or the
+  real Modular Avatar and VRCFury) if you add their folders in the settings.
+- **Builds** `.vrca` bundles, and can upload them.
+
+## What to know first
+
+- **Uploading has not been tried on a live VRChat account**, and no built avatar has been loaded in
+  VRChat yet. The upload is tested against a stand-in for VRChat's API only.
+- Only PC avatars. Quest and Unity 6 are not supported.
+- Unity's *built-in shaders* download for 2022.3.22f1 is needed; Unbound doesn't ship Unity files.
+  Choose its folder in the settings.
+- The first time an avatar is opened or built its shaders are compiled, which can take minutes, and
+  much longer for avatars with many heavy materials. The results are cached.
+- Unity tools run as code on your PC with your rights. Add only folders you trust. They need the
+  [.NET 10 runtime](https://dotnet.microsoft.com/download).
+
+## Use it
+
+Get the zip from the releases page, unpack it and start `unbound.exe`. To let Claude Code edit avatars:
+
+```powershell
+claude mcp add unbound -- C:\path\to\unbound-mcp.exe
+```
+
+## Build it
+
+Needs Rust (the version in `rust-toolchain.toml`) and, for the Unity tools, the .NET 10 SDK.
+
+```powershell
+cargo run --release -p editor
+cargo build --release -p mcp-server
+dotnet publish dotnet/Worker -c Release -o target/release/tools-host
+```
+
+`CLAUDE.md` has the commands for tests and for faster development builds, and `PLAN.md` the design.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `apps/editor` | Native editor (egui + wgpu), panels docked in workspaces |
-| `apps/mcp-server` | MCP server (stdio) |
-| `crates/avatar` | Editing session: undoable edits, the saved recipe, build and upload |
-| `crates/import` | glTF/VRM/FBX/PMX/.unitypackage import |
+| `apps/editor` | The desktop app (egui + wgpu) |
+| `apps/mcp-server` | The MCP server (stdio) |
+| `crates/avatar` | Editing: undoable edits, the saved recipe, build and upload |
+| `crates/import` | Reads packages and models |
 | `crates/shaderlab` | ShaderLab parser |
-| `crates/shader-compiler` | HLSL → DXBC / SPIR-V |
-| `crates/renderer` | wgpu Built-in render pipeline emulation |
-| `crates/unity-format` | Unity bundle/SerializedFile read + write |
-| `crates/builder` | Avatar → `.vrca` |
-| `crates/vrchat-api` | Upload (reverse-engineered SDK flow, PLAN Phase 7) |
-| `crates/dotnet-host` | Starts the .NET worker that runs other Unity editor tools on builds |
-| `dotnet/` | That worker: C# Unity API shim and tool loader (see its README) |
-| `tools/unity-ref` | Dev-only Unity fixture generator (never used by the product) |
+| `crates/shader-compiler` | HLSL to DXBC and SPIR-V |
+| `crates/renderer` | Unity's Built-in render pipeline on Direct3D 11, Direct3D 12 and Vulkan |
+| `crates/unity-format` | Unity bundles and serialized files, read and written |
+| `crates/builder` | Avatar to `.vrca` |
+| `crates/vrchat-api` | Upload |
+| `crates/dotnet-host` | Starts the .NET worker that runs Unity tools |
+| `dotnet/` | That worker (see its README) |
+| `tools/unity-ref` | Makes test fixtures with Unity; never part of the product |
 
-## Build
-
-```powershell
-cargo check --workspace
-```
+Unbound is not affiliated with VRChat or Unity.

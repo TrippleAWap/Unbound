@@ -1,4 +1,4 @@
-# vrc-avatar-mcp — Plan
+# Unbound: Plan
 
 A native Rust tool that imports avatars from any common source, renders them with
 their real shaders through wgpu, lets you edit them by hand or through an MCP
