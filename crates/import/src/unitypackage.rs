@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::gzip_index::{self, Segment};
+use crate::gzip_write::GzipWriter;
 use crate::package_index::{Index, IndexFile};
 
 /// File contents, shared: cloning an asset (or a whole project) copies no bytes.
@@ -174,8 +175,7 @@ impl<R: Read> Read for Counted<R> {
 /// Writes assets as a `.unitypackage` Unity (and [`read`]) can import.
 pub fn write(assets: &BTreeMap<String, PackageAsset>, out: impl Write) -> Result<(), String> {
     let io = |e: std::io::Error| format!("writing the package: {e}");
-    // Mostly textures, which barely compress: favor speed.
-    let mut gz = flate2::write::GzEncoder::new(out, flate2::Compression::fast());
+    let mut gz = GzipWriter::new(out).map_err(io)?;
     for (guid, a) in assets {
         if let Some(d) = &a.data {
             let converted = crate::mesh_cache::decode(d).map(|m| crate::mesh_yaml::file(&m));

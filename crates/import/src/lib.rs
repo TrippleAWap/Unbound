@@ -17,6 +17,7 @@ pub mod controller_build;
 mod controller_size;
 pub mod flatten;
 mod gzip_index;
+mod gzip_write;
 pub mod hdr;
 pub mod humanoid;
 mod keyframes;
