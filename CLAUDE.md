@@ -29,7 +29,7 @@ cargo clippy --workspace -- -D warnings
 cargo test --workspace
 cargo test -p <crate> <test_name>           # single test
 cargo test --workspace --features gpu-tests -- --test-threads=1   # GPU tests (once they exist)
-cargo build --profile fast -p mcp-server   # optimized and incremental: about 20 s after an edit, release takes minutes (output in target/fast)
+cargo build --profile fast -p mcp-server   # optimized and incremental: 10-20 s after an edit, release takes minutes (output in target/fast)
 ```
 
 Preview a `.unitypackage` avatar (Windows; first run compiles shaders with FXC, minutes for locked Poiyomi; cached in `target/shader-cache`, whose `variants/` per-variant cache the bundle builder shares; variants compile on all but two hardware threads at below-normal priority, `UNBOUND_SHADER_JOBS=n` overrides):
