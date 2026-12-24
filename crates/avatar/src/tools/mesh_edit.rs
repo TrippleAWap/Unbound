@@ -32,6 +32,14 @@ pub(super) fn primitives(mesh: &Mesh, submesh: usize) -> impl Iterator<Item = Ve
     corners.map(|c| c.iter().map(|i| i + s.base_vertex).collect())
 }
 
+/// The smallest that has a number for every vertex.
+pub(super) fn index_format(vertices: usize) -> IndexFormat {
+    match vertices {
+        0..=0xffff => IndexFormat::UInt16,
+        _ => IndexFormat::UInt32,
+    }
+}
+
 fn index_width(mesh: &Mesh) -> u32 {
     match mesh.index_format {
         Some(IndexFormat::UInt32) => 4,
@@ -122,10 +130,7 @@ pub(super) fn split(mesh: &Mesh, fates: &[Vec<Fate>]) -> Split {
         groups.push(group(fate));
     }
     let mut out = with_vertices(mesh, &origins);
-    out.index_format = Some(match origins.len() {
-        0..=0xffff => mesh.index_format.unwrap_or(IndexFormat::UInt16),
-        _ => IndexFormat::UInt32,
-    });
+    out.index_format = Some(index_format(origins.len()));
     let width = index_width(&out);
     out.indices.clear();
     for (s, primitives) in out.submeshes.iter_mut().zip(submeshes) {

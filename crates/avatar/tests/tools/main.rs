@@ -3,6 +3,7 @@
 
 mod cutting;
 mod motion;
+mod optimizing;
 mod placing;
 
 use std::collections::BTreeMap;

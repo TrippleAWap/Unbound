@@ -1700,8 +1700,8 @@ fn collector_quad(rays: &[[f32; 3]; 4]) -> [Vec<u8>; 3] {
 /// The collector quad's indices. [uncertain] Unity's immediate-mode quad split.
 pub(crate) const COLLECTOR_INDICES: [u32; 6] = [0, 1, 2, 0, 2, 3];
 
-/// A material's render queue: its custom queue, else the subshader's `Queue` tag.
-fn material_queue(sub: &shaderlab::SubShader, m: Option<&MaterialAsset>) -> i32 {
+/// A material's place in the order of drawing: its custom queue, else the subshader's `Queue` tag.
+pub fn material_queue(sub: &shaderlab::SubShader, m: Option<&MaterialAsset>) -> i32 {
     match m {
         Some(m) if m.material.custom_render_queue >= 0 => m.material.custom_render_queue,
         _ => queue_from_tags(&sub.tags),

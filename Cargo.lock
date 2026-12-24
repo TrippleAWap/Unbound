@@ -153,6 +153,7 @@ dependencies = [
  "builder",
  "dotnet-host",
  "import",
+ "png",
  "renderer",
  "serde",
  "serde_json",

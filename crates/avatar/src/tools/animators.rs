@@ -1,6 +1,7 @@
 //! The avatar's animator controllers: merging others into them and adding layers.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use import::controller::{Controller, LAYER_TYPES};
 use import::project::Project;
@@ -552,6 +553,33 @@ impl Animators {
 
     /// The clip and mask assets the avatar's controllers use, with their extensions.
     fn motions(&mut self, project: &Project) -> Vec<(String, String)> {
+        self.used()
+            .into_iter()
+            .filter_map(|g| motion_name(project, &g).map(|(_, ext)| (g, ext)))
+            .collect()
+    }
+
+    /// The files the avatar's controllers use that have clips or blend trees among other things.
+    /// Nothing here sees or changes those.
+    pub fn unread_motions(&mut self, project: &Project) -> Vec<String> {
+        const MODELS: [&str; 6] = [".fbx", ".glb", ".gltf", ".dae", ".obj", ".blend"];
+        const OBJECTS: [&str; 2] = ["--- !u!74 ", "--- !u!206 "];
+        let used = self.used();
+        let assets = used
+            .iter()
+            .filter_map(|g| Some((g, project.assets.get(g)?)));
+        let unread = assets.filter(|(g, a)| {
+            let path = a.path.to_ascii_lowercase();
+            let holds_motions = |text: &str| OBJECTS.iter().any(|object| text.contains(object));
+            motion_name(project, g).is_none()
+                && (MODELS.iter().any(|ext| path.ends_with(ext))
+                    || clip_text::of(project, g).is_some_and(holds_motions))
+        });
+        unread.map(|(_, a)| a.path.clone()).collect()
+    }
+
+    /// Every asset the avatar's controllers refer to.
+    fn used(&mut self) -> HashSet<String> {
         let mut used = HashSet::new();
         for d in self.loaded.values_mut().flat_map(|l| l.docs.iter_mut()) {
             docs::references_mut(&mut d.body, &mut |r| {
@@ -560,9 +588,39 @@ impl Animators {
                 }
             });
         }
-        used.into_iter()
-            .filter_map(|g| motion_name(project, &g).map(|(_, ext)| (g, ext)))
-            .collect()
+        used
+    }
+
+    /// Shows `look` every curve of the avatar's clips but the transforms'.
+    pub fn visit_curves(
+        &mut self,
+        project: &Project,
+        look: &mut dyn FnMut(Animation<'_>),
+    ) -> Result<(), String> {
+        for l in self.loaded.values_mut() {
+            visit_parsed(&l.guid, &mut l.docs, look);
+        }
+        for (guid, ext) in self.motions(project) {
+            if ext != "anim" {
+                continue;
+            }
+            let Some(clip) = clip_text::of(project, &guid) else {
+                visit_parsed(&guid, &mut Docs::load(project, &guid)?, look);
+                continue;
+            };
+            for c in clip_text::curves(clip).filter(|c| !c.moves_transform()) {
+                if let Some(attribute) = &c.attribute {
+                    look(Animation {
+                        clip: &guid,
+                        path: &c.path,
+                        class_id: c.class_id,
+                        attribute,
+                        keys: hash(c.keys(clip)),
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The paths of objects that the avatar's clips show and hide.
@@ -604,6 +662,40 @@ impl Animators {
         }
         Ok(())
     }
+}
+
+/// A curve of one of the avatar's clips.
+pub(super) struct Animation<'a> {
+    /// A name for the clip.
+    pub clip: &'a str,
+    pub path: &'a str,
+    pub class_id: i32,
+    pub attribute: &'a str,
+    /// Tells keyframes of the same clip apart.
+    pub keys: u64,
+}
+
+fn visit_parsed(file: &str, docs: &mut Docs, look: &mut dyn FnMut(Animation<'_>)) {
+    for d in docs.iter_mut().filter(|d| d.class_id == CLIP) {
+        let clip = format!("{file}/{}", d.file_id);
+        curves_mut(&mut d.body, &mut |c, moves_transform| {
+            if !moves_transform {
+                look(Animation {
+                    clip: &clip,
+                    path: string(c, "path"),
+                    class_id: integer(c, "classID") as i32,
+                    attribute: string(c, "attribute"),
+                    keys: hash(&format!("{:?}", c.get("curve"))),
+                });
+            }
+        });
+    }
+}
+
+fn hash(s: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
 }
 
 /// The name and extension of an asset that is a clip or a mask.

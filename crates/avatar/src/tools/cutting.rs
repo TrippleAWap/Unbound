@@ -31,7 +31,7 @@ use crate::assets;
 
 /// The class of bindings that stand for a part of a mesh, until [`Sections::cut`] replaces them.
 const SECTION: i32 = -1;
-const SKINNED_MESH: i32 = 137;
+pub(super) const SKINNED_MESH: i32 = 137;
 const MESH_FILTER: i32 = 33;
 
 const IDENTITY: [f32; 16] = [
@@ -371,14 +371,14 @@ fn skinned_mesh(scene: &Scene, n: usize) -> Option<(i64, String)> {
     Some((renderer.file_id, asset(&renderer.body, "m_Mesh")?))
 }
 
-fn put_mesh(project: &mut Project, folder: &str, mesh: &Mesh) -> String {
+pub(super) fn put_mesh(project: &mut Project, folder: &str, mesh: &Mesh) -> String {
     let (path, guid) = assets::free_path(project, folder, &mesh.name, "asset");
     let made = assets::native(&path, &guid, MESH_FILE_ID, mesh_cache::encode(mesh));
     project.assets.insert(guid.clone(), made);
     guid
 }
 
-fn set_mesh(scene: &mut Scene, component: i64, guid: &str) {
+pub(super) fn set_mesh(scene: &mut Scene, component: i64, guid: &str) {
     if let Some(b) = scene.docs.body_mut(component) {
         b.set("m_Mesh", asset_ref(MESH_FILE_ID, guid, 2));
     }

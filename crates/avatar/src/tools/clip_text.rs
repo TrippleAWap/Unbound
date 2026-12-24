@@ -32,6 +32,23 @@ impl Curve<'_> {
         self.class_id == TRANSFORM
     }
 
+    /// The keyframes in `text`, the clip this curve was read from: all between the start of its
+    /// list entry and its attribute.
+    pub fn keys<'t>(&self, text: &'t str) -> &'t str {
+        let Some(end) = text[..self.attribute_at.start].rfind('\n').map(|i| i + 1) else {
+            return "";
+        };
+        let depth = indent(line_at(text, end));
+        let mut start = end;
+        while let Some(before) = line_before(text, start) {
+            start = before;
+            if indent(line_at(text, start)) < depth {
+                break;
+            }
+        }
+        &text[start..end]
+    }
+
     /// Whether it moves a value of the animator: a muscle or a parameter.
     pub fn is_animators(&self) -> bool {
         self.class_id == ANIMATOR && self.path.is_empty()

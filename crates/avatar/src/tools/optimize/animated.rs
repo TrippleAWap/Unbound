@@ -1,0 +1,76 @@
+//! What the avatar's animations do to its objects and renderers. Names are kept as the hashes
+//! that Unity finds things by: a clip can have other names than the avatar, with the same hash.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use import::clip_build::{RendererValue, crc32};
+use import::project::Project;
+
+use super::super::animators::Animators;
+use super::super::cutting::SKINNED_MESH;
+
+const GAME_OBJECT: i32 = 1;
+const ACTIVE: &str = "m_IsActive";
+const MATERIALS: &str = "m_Materials.";
+
+/// Every clip that animates something, and the hash of the keyframes it does that with. Two things
+/// with equal timelines always change together.
+pub(super) type Timeline = BTreeSet<(String, u64)>;
+
+pub(super) type NameHash = u32;
+
+#[derive(Default)]
+pub(super) struct OfRenderer {
+    pub values: BTreeMap<RendererValue, Timeline>,
+    /// Everything else, such as whether it is on.
+    pub settings: BTreeMap<String, Timeline>,
+    pub swaps_materials: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Animated {
+    active: HashMap<NameHash, Timeline>,
+    renderers: HashMap<NameHash, OfRenderer>,
+}
+
+impl Animated {
+    pub fn read(animators: &mut Animators, project: &Project) -> Result<Animated, String> {
+        let mut all = Animated::default();
+        animators.visit_curves(project, &mut |a| {
+            let path = name_hash(a.path);
+            let timeline = if a.class_id == GAME_OBJECT && a.attribute == ACTIVE {
+                all.active.entry(path).or_default()
+            } else if a.class_id == SKINNED_MESH {
+                let r = all.renderers.entry(path).or_default();
+                r.swaps_materials |= a.attribute.starts_with(MATERIALS);
+                match RendererValue::set_by(a.attribute) {
+                    Some(value) => r.values.entry(value).or_default(),
+                    None => r.settings.entry(a.attribute.to_string()).or_default(),
+                }
+            } else {
+                return;
+            };
+            timeline.insert((a.clip.to_string(), a.keys));
+        })?;
+        Ok(all)
+    }
+
+    /// When an object's own switch is thrown, if it ever is.
+    pub fn switches(&self, path: &str) -> Option<&Timeline> {
+        self.active.get(&name_hash(path))
+    }
+
+    pub fn renderer(&self, path: &str) -> Option<&OfRenderer> {
+        self.renderers.get(&name_hash(path))
+    }
+
+    pub fn shape(&self, path: &str, shape: &str) -> Option<&Timeline> {
+        self.renderer(path)?
+            .values
+            .get(&RendererValue::Shape(name_hash(shape)))
+    }
+}
+
+pub(super) fn name_hash(name: &str) -> NameHash {
+    crc32(name.as_bytes())
+}

@@ -21,6 +21,7 @@ mod mesh_edit;
 mod modular;
 mod motions;
 mod moves;
+mod optimize;
 mod placing;
 mod scene;
 
@@ -38,6 +39,7 @@ use import::yaml_edit::{local_ref, map_of, text};
 use crate::{Session, assets};
 pub use built::{Built, as_built, as_built_by_tools, replace_built};
 pub use hidden::Package;
+pub use optimize::{Cost, Optimized, optimize};
 
 use animators::{ANIMATOR, Animators, Kind, Work, rename_mask};
 use armature::{Joined, clean_up};
