@@ -181,7 +181,7 @@ impl Clips {
             })
             .collect();
         let next = AtomicUsize::new(0);
-        let threads = SceneOptions::default().compile_threads.min(new.len());
+        let threads = builder::work::threads().min(new.len());
         let loaded: Vec<(String, Arc<Clip>)> = std::thread::scope(|s| {
             let work = || {
                 // Copies share the assets.

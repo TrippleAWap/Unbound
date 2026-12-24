@@ -9,15 +9,18 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use builder::shader::PassVariant;
+use builder::work;
 use import::avatar::{Avatar, MaterialAsset};
 use import::project::Project;
 use unity_assets::mesh::{IndexFormat, Mesh, Topology};
 
 use crate::animate::AnimState;
-use crate::assets::{ShaderFiles, TextureData, load_texture};
+use crate::assets::{
+    ShaderFiles, TextureData, load_texture, load_texture_compressed, load_unity_texture,
+};
 use crate::backend::Device;
 use crate::gpu::{Anisotropic, SamplerKey};
 use crate::math::{self, Mat4};
@@ -109,8 +112,6 @@ pub(crate) const CHANNEL_STRIDE: u64 = 16;
 pub struct SceneOptions {
     /// Keywords enabled for ForwardBase passes.
     pub forward_base_keywords: Vec<String>,
-    /// Parallel FXC compiles on a cold cache.
-    pub compile_threads: usize,
     /// Compile `ForwardAdd` passes (point and spot variants) for [`Lighting::lights`].
     pub forward_add: bool,
     /// Compile `ShadowCaster` passes and ForwardBase `SHADOWS_SCREEN` variants for
@@ -171,7 +172,6 @@ impl Default for SceneOptions {
     fn default() -> Self {
         SceneOptions {
             forward_base_keywords: vec!["DIRECTIONAL".into(), "LIGHTPROBE_SH".into()],
-            compile_threads: 3,
             forward_add: true,
             shadows: true,
             anisotropic: Anisotropic::default(),
@@ -514,29 +514,11 @@ impl Scene {
                 gk,
             ));
         }
-        let results: Mutex<HashMap<CompileKey, Result<PassVariant, String>>> =
-            Mutex::new(HashMap::new());
-        let next = Mutex::new(0usize);
-        std::thread::scope(|s| {
-            for _ in 0..opts.compile_threads.max(1) {
-                s.spawn(|| {
-                    loop {
-                        let j = {
-                            let mut n = next.lock().unwrap();
-                            let j = *n;
-                            *n += 1;
-                            j
-                        };
-                        let Some((key, src, pass, mk, gk)) = jobs.get(j) else {
-                            break;
-                        };
-                        let r = compiler.pass_variant(src, *pass, mk, gk);
-                        results.lock().unwrap().insert(key.clone(), r);
-                    }
-                });
-            }
+        let compiled = work::map(&jobs, |(_, src, pass, mk, gk)| {
+            compiler.pass_variant(src, *pass, mk, gk)
         });
-        let results = results.into_inner().unwrap();
+        let results: HashMap<CompileKey, Result<PassVariant, String>> =
+            jobs.into_iter().map(|j| j.0).zip(compiled).collect();
 
         // Textures: decoded in parallel (most of an avatar's load time), uploaded in order.
         let mut guids: Vec<(&str, &str)> = Vec::new();
@@ -547,51 +529,22 @@ impl Scene {
                 }
             }
         }
-        let decoded: Mutex<Vec<Option<Result<TextureData, String>>>> =
-            Mutex::new((0..guids.len()).map(|_| None).collect());
-        let next = Mutex::new(0usize);
-        std::thread::scope(|s| {
-            for _ in 0..opts.compile_threads.max(1) {
-                s.spawn(|| {
-                    loop {
-                        let j = {
-                            let mut n = next.lock().unwrap();
-                            *n += 1;
-                            *n - 1
-                        };
-                        let Some((guid, _)) = guids.get(j) else {
-                            break;
-                        };
-                        let load = |p: &Project, g: &str| {
-                            if opts.compress_textures && opts.unity_textures.is_none() {
-                                crate::assets::load_texture_compressed(
-                                    p,
-                                    g,
-                                    opts.texture_cache.as_deref(),
-                                )
-                            } else {
-                                load_texture(p, g)
-                            }
-                        };
-                        let loaded = load(project, guid).and_then(|t| {
-                            let Some(dir) = &opts.unity_textures else {
-                                return Ok(t);
-                            };
-                            Ok(
-                                crate::assets::load_unity_texture(dir, guid, t.settings.clone())?
-                                    .unwrap_or(t),
-                            )
-                        });
-                        decoded.lock().unwrap()[j] = Some(loaded);
-                    }
-                });
+        let decoded = work::map(&guids, |(guid, _)| match &opts.unity_textures {
+            Some(dir) => {
+                let ours = load_texture(project, guid)?;
+                let unitys = load_unity_texture(dir, guid, ours.settings.clone())?;
+                Ok(unitys.unwrap_or(ours))
             }
+            None if opts.compress_textures => {
+                load_texture_compressed(project, guid, opts.texture_cache.as_deref())
+            }
+            None => load_texture(project, guid),
         });
         let mut memory = GpuMemory::default();
         // Each texture's sampler state, cube flag and size.
         let mut textures: HashMap<String, Option<TexEntry>> = HashMap::new();
-        for ((guid, material), loaded) in guids.iter().zip(decoded.into_inner().unwrap()) {
-            let t = match loaded.expect("every texture decoded") {
+        for ((guid, material), loaded) in guids.iter().zip(decoded) {
+            let t = match loaded {
                 Ok(t) => {
                     let bytes = texture_bytes(&t);
                     memory.textures += bytes;

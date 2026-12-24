@@ -548,6 +548,7 @@ name = "editor"
 version = "0.0.1"
 dependencies = [
  "avatar",
+ "builder",
  "bytemuck",
  "egui",
  "egui-winit",

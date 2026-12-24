@@ -7,49 +7,54 @@
 //! also uses BC7's partitioned modes, so its blocks differ from ours (not visibly at this
 //! quality; byte-identical texture data is not a goal).
 
+use std::ops::Range;
+
 /// BC7 4-bit index weights (out of 64).
 const WEIGHTS: [u32; 16] = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64];
 
-type Px = [f32; 4];
-
-/// Threads [`compress`] uses on large images (the importer's cap, so the PC stays responsive).
-const THREADS: u32 = 3;
-
-/// Compresses an RGBA8 image (rows as given; edge texels repeat to fill partial blocks) into
-/// BC7 blocks, 16 bytes per 4×4 block. Large images are split by block rows over a few threads.
-pub fn compress(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
-    let (bw, bh) = (width.div_ceil(4), height.div_ceil(4));
-    let rows = |r: std::ops::Range<u32>| {
-        let mut out = Vec::with_capacity((bw * r.len() as u32) as usize * 16);
-        for by in r {
-            for bx in 0..bw {
-                let px: [Px; 16] = std::array::from_fn(|i| {
-                    let x = (bx * 4 + (i as u32 % 4)).min(width - 1);
-                    let y = (by * 4 + (i as u32 / 4)).min(height - 1);
-                    let at = ((y * width + x) * 4) as usize;
-                    std::array::from_fn(|k| f32::from(rgba[at + k]))
-                });
-                out.extend_from_slice(&block(&px));
-            }
+/// How many weights are below each of 0 to 64.
+const WEIGHTS_BELOW: [u8; 65] = {
+    let mut below = [0; 65];
+    let mut of = 0;
+    while of < below.len() {
+        let mut i = 0;
+        while i < WEIGHTS.len() && WEIGHTS[i] < of as u32 {
+            i += 1;
         }
-        out
-    };
-    if bw * bh < 4096 {
-        return rows(0..bh);
+        below[of] = i as u8;
+        of += 1;
     }
-    let per = bh.div_ceil(THREADS);
-    std::thread::scope(|s| {
-        let parts: Vec<_> = (0..THREADS)
-            .map(|t| {
-                let r = (t * per).min(bh)..((t + 1) * per).min(bh);
-                s.spawn(move || rows(r))
-            })
-            .collect();
-        parts
-            .into_iter()
-            .flat_map(|p| p.join().expect("no panics in block encoding"))
-            .collect()
-    })
+    below
+};
+
+type Px = [f32; 4];
+/// A color in whole steps, which 8-bit channels are.
+type Color = [i32; 4];
+
+/// Compresses `rows` of 4×4 blocks of an RGBA8 image (rows as given; edge texels repeat to fill
+/// partial blocks) into BC7, 16 bytes a block.
+pub fn compress_rows(rgba: &[u8], width: u32, height: u32, rows: Range<u32>) -> Vec<u8> {
+    let across = width.div_ceil(4);
+    let mut out = Vec::with_capacity(across as usize * rows.len() * 16);
+    // Flat areas and masks repeat blocks.
+    let mut last: Option<([Color; 16], [u8; 16])> = None;
+    for by in rows {
+        for bx in 0..across {
+            let px: [Color; 16] = std::array::from_fn(|i| {
+                let x = (bx * 4 + (i as u32 % 4)).min(width - 1);
+                let y = (by * 4 + (i as u32 / 4)).min(height - 1);
+                let at = ((y * width + x) * 4) as usize;
+                std::array::from_fn(|k| i32::from(rgba[at + k]))
+            });
+            let packed = match last {
+                Some((same, packed)) if same == px => packed,
+                _ => block(&px),
+            };
+            last = Some((px, packed));
+            out.extend_from_slice(&packed);
+        }
+    }
+    out
 }
 
 /// An endpoint quantized to 7 bits per channel plus a p-bit: `(c7 << 1) | p`.
@@ -63,62 +68,85 @@ fn quantize(c: Px, p: u8) -> ([u8; 4], [u8; 4]) {
     (q, full)
 }
 
-fn palette(e0: [u8; 4], e1: [u8; 4]) -> [Px; 16] {
-    std::array::from_fn(|i| {
-        let w = WEIGHTS[i];
-        std::array::from_fn(|k| {
-            ((64 - w) * u32::from(e0[k]) + w * u32::from(e1[k]) + 32).wrapping_shr(6) as f32
-        })
-    })
+fn palette(e0: [u8; 4], e1: [u8; 4]) -> [Color; 16] {
+    let (e0, e1) = (e0.map(i32::from), e1.map(i32::from));
+    WEIGHTS.map(|w| std::array::from_fn(|k| ((64 - w as i32) * e0[k] + w as i32 * e1[k] + 32) >> 6))
 }
 
-fn dist(a: &Px, b: &Px) -> f32 {
-    (0..4).map(|k| (a[k] - b[k]).powi(2)).sum()
+fn minus(a: &Color, b: &Color) -> Color {
+    std::array::from_fn(|k| a[k] - b[k])
 }
 
-/// Nearest palette entry per texel and the total error. The palette lies on the segment
-/// from entry 0 to entry 15, so each texel's projection onto it picks the candidates: the
-/// entries around it are searched instead of all sixteen.
-fn assign(px: &[Px; 16], pal: &[Px; 16]) -> ([u8; 16], f32) {
-    let d: Px = std::array::from_fn(|k| pal[15][k] - pal[0][k]);
-    let len2 = d.iter().map(|v| v * v).sum::<f32>();
+fn dot(a: &Color, b: &Color) -> i32 {
+    (0..4).map(|k| a[k] * b[k]).sum()
+}
+
+/// Nearest palette entry per texel and the total error, unless that reaches `limit`. The palette
+/// lies on the segment from entry 0 to entry 15, so each texel's projection onto it picks the
+/// candidates: the entries around it are searched instead of all sixteen.
+fn assign(px: &[Color; 16], pal: &[Color; 16], limit: i32) -> Option<([u8; 16], i32)> {
+    let along = minus(&pal[15], &pal[0]);
+    let length_squared = dot(&along, &along) as f32;
     let mut idx = [0u8; 16];
-    let mut err = 0.0;
-    for (i, p) in px.iter().enumerate() {
-        let t = if len2 > 0.0 {
-            ((0..4).map(|k| (p[k] - pal[0][k]) * d[k]).sum::<f32>() / len2).clamp(0.0, 1.0)
+    let mut err = 0;
+    for (p, idx) in px.iter().zip(&mut idx) {
+        let t = if length_squared > 0.0 {
+            (dot(&minus(p, &pal[0]), &along) as f32 / length_squared).clamp(0.0, 1.0)
         } else {
             0.0
         };
-        let w = t * 64.0;
-        let guess = WEIGHTS.partition_point(|&x| (x as f32) < w).min(15);
-        let (best, e) = (guess.saturating_sub(2)..=(guess + 1).min(15))
-            .map(|j| (j, dist(p, &pal[j])))
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .expect("candidates");
-        idx[i] = best as u8;
-        err += e;
+        let guess = usize::from(WEIGHTS_BELOW[(t * 64.0).ceil() as usize]).min(15);
+        let mut nearest = i32::MAX;
+        let first = guess.saturating_sub(2);
+        for (j, color) in (first..).zip(&pal[first..=(guess + 1).min(15)]) {
+            let off = minus(p, color);
+            let e = dot(&off, &off);
+            if e < nearest {
+                nearest = e;
+                *idx = j as u8;
+            }
+        }
+        err += nearest;
+        if err >= limit {
+            return None;
+        }
     }
-    (idx, err)
+    Some((idx, err))
 }
 
-/// The best quantization of endpoints `a`, `b` over the four p-bit combinations.
-fn fit(px: &[Px; 16], a: Px, b: Px) -> (f32, [u8; 4], [u8; 4], [u8; 2], [u8; 16]) {
-    let mut best = (f32::MAX, [0; 4], [0; 4], [0; 2], [0; 16]);
+/// A block's endpoints and indices.
+#[derive(Clone, Copy)]
+struct Fit {
+    err: i32,
+    ends: [[u8; 4]; 2],
+    p_bits: [u8; 2],
+    idx: [u8; 16],
+}
+
+/// The best quantization of endpoints `a`, `b` over the four p-bit combinations, if its error is
+/// below `limit`.
+fn fit(px: &[Color; 16], a: Px, b: Px, limit: i32) -> Option<Fit> {
+    let mut best: Option<Fit> = None;
     for p0 in 0..2 {
         for p1 in 0..2 {
             let (q0, f0) = quantize(a, p0);
             let (q1, f1) = quantize(b, p1);
-            let (idx, err) = assign(px, &palette(f0, f1));
-            if err < best.0 {
-                best = (err, q0, q1, [p0, p1], idx);
+            let limit = best.map_or(limit, |b| b.err);
+            if let Some((idx, err)) = assign(px, &palette(f0, f1), limit) {
+                best = Some(Fit {
+                    err,
+                    ends: [q0, q1],
+                    p_bits: [p0, p1],
+                    idx,
+                });
             }
         }
     }
     best
 }
 
-fn block(px: &[Px; 16]) -> [u8; 16] {
+fn block(texels: &[Color; 16]) -> [u8; 16] {
+    let px = &texels.map(|c| c.map(|v| v as f32));
     let mean: Px = std::array::from_fn(|k| px.iter().map(|p| p[k]).sum::<f32>() / 16.0);
     let mut cov = [[0.0f32; 4]; 4];
     for p in px {
@@ -146,13 +174,13 @@ fn block(px: &[Px; 16]) -> [u8; 16] {
         hi = hi.max(t);
     }
     let at = |t: f32| -> Px { std::array::from_fn(|k| mean[k] + axis[k] * t) };
-    let mut best = fit(px, at(lo), at(hi));
+    let mut best = fit(texels, at(lo), at(hi), i32::MAX).expect("no error is that large");
 
     // One least-squares refinement of the endpoints for the chosen indices.
     let (mut aa, mut ab, mut bb) = (0.0f32, 0.0f32, 0.0f32);
     let (mut ax, mut bx) = ([0.0f32; 4], [0.0f32; 4]);
     for (i, p) in px.iter().enumerate() {
-        let wb = WEIGHTS[usize::from(best.4[i])] as f32 / 64.0;
+        let wb = WEIGHTS[usize::from(best.idx[i])] as f32 / 64.0;
         let wa = 1.0 - wb;
         aa += wa * wa;
         ab += wa * wb;
@@ -166,10 +194,7 @@ fn block(px: &[Px; 16]) -> [u8; 16] {
     if det.abs() > 1e-6 {
         let a: Px = std::array::from_fn(|k| (ax[k] * bb - bx[k] * ab) / det);
         let b: Px = std::array::from_fn(|k| (bx[k] * aa - ax[k] * ab) / det);
-        let refined = fit(px, a, b);
-        if refined.0 < best.0 {
-            best = refined;
-        }
+        best = fit(texels, a, b, best.err).unwrap_or(best);
     }
 
     // Greedy ±1 steps of each 7-bit endpoint channel while the error drops.
@@ -178,17 +203,21 @@ fn block(px: &[Px; 16]) -> [u8; 16] {
         for e in 0..2 {
             for k in 0..4 {
                 for d in [-1i16, 1] {
-                    let (mut q0, mut q1) = (best.1, best.2);
-                    let q = if e == 0 { &mut q0 } else { &mut q1 };
-                    let v = i16::from(q[k]) + d;
+                    let mut ends = best.ends;
+                    let v = i16::from(ends[e][k]) + d;
                     if !(0..=127).contains(&v) {
                         continue;
                     }
-                    q[k] = v as u8;
-                    let full = |q: [u8; 4], p: u8| q.map(|c| (c << 1) | p);
-                    let (idx, err) = assign(px, &palette(full(q0, best.3[0]), full(q1, best.3[1])));
-                    if err < best.0 {
-                        best = (err, q0, q1, best.3, idx);
+                    ends[e][k] = v as u8;
+                    let full = |e: usize| ends[e].map(|c| (c << 1) | best.p_bits[e]);
+                    let pal = palette(full(0), full(1));
+                    if let Some((idx, err)) = assign(texels, &pal, best.err) {
+                        best = Fit {
+                            err,
+                            ends,
+                            idx,
+                            ..best
+                        };
                         improved = true;
                     }
                 }
@@ -199,7 +228,12 @@ fn block(px: &[Px; 16]) -> [u8; 16] {
         }
     }
 
-    let (_, mut q0, mut q1, mut p, mut idx) = best;
+    let Fit {
+        ends: [mut q0, mut q1],
+        p_bits: mut p,
+        mut idx,
+        ..
+    } = best;
     // The anchor (texel 0) index is stored without its top bit, so it must be < 8.
     if idx[0] >= 8 {
         std::mem::swap(&mut q0, &mut q1);
@@ -238,6 +272,10 @@ impl Bits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn compress(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+        compress_rows(rgba, width, height, 0..height.div_ceil(4))
+    }
 
     /// Decodes mode 6 blocks (the only mode we write), per the BC7 format.
     fn decode(data: &[u8], w: u32, h: u32) -> Vec<u8> {
@@ -318,12 +356,14 @@ mod tests {
 
     #[test]
     fn threads_match_one_thread() {
-        // 512×512 is split over threads; its rows must come out as one thread makes them.
-        let img = ramp(512, 512, |x, y| [x as u8, y as u8, (x ^ y) as u8, 255]);
-        let whole = compress(&img, 512, 512);
-        let top = compress(&img[..512 * 256 * 4], 512, 256);
-        assert_eq!(&whole[..top.len()], &top[..]);
-        assert_eq!(decode(&whole, 512, 512).len(), img.len());
+        let img = ramp(512, 500, |x, y| [x as u8, y as u8, (x ^ y) as u8, 255]);
+        let image = crate::texture::Image {
+            width: 512,
+            height: 500,
+            rgba: img.clone(),
+        };
+        let threads = crate::texture::encode(&image, crate::texture::format::BC7).unwrap();
+        assert!(threads == compress(&img, 512, 500));
     }
 
     #[test]

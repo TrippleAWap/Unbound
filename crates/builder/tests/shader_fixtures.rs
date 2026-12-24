@@ -81,6 +81,7 @@ fn read_shader(opts: &ShaderOptions, file: &str) -> String {
 fn options(material_keywords: &[&str]) -> ShaderOptions {
     ShaderOptions {
         library: Default::default(),
+        stop: Default::default(),
         env: Environment {
             cg_includes: root().join("fixtures/large/builtin_shaders-2022.3.22f1/CGIncludes"),
             project_root: None,

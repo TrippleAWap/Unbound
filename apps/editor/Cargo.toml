@@ -19,6 +19,7 @@ bytemuck = "1"
 png = "0.18"
 serde_json = "1"
 avatar = { path = "../../crates/avatar" }
+builder = { path = "../../crates/builder" }
 import = { path = "../../crates/import" }
 renderer = { path = "../../crates/renderer" }
 

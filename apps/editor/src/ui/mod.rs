@@ -329,8 +329,7 @@ impl Editor {
                 return;
             }
         };
-        // The new avatar's preview compiles first; this one's prebuild stops after its current
-        // shader.
+        // The new avatar's preview compiles first; this one's prebuild stops soon.
         self.prebuild = None;
         let ctx = self.ctx.clone();
         let rx = project::spawn(
@@ -873,7 +872,7 @@ impl Editor {
                             ui.label(
                                 RichText::new(format!(
                                     "Preparing upload {} / {}",
-                                    pb.current + 1,
+                                    pb.started.max(1),
                                     pb.total
                                 ))
                                 .size(11.0)

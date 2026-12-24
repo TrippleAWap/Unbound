@@ -6,16 +6,29 @@
 //! least squares, then nearest-palette indices. Its blocks are close to Unity's but not
 //! identical, so reference comparisons keep textures uncompressed.
 
+use std::ops::Range;
+
 /// One 4×4 block of RGBA texels, row by row.
 type Block = [[u8; 4]; 16];
 
 /// Compresses an RGBA8 image (`width`×`height`, both multiples of 4 for mip 0; smaller mips
 /// are padded by repeating edge texels) into BC1 (`alpha` false) or BC3 blocks.
 pub fn compress(rgba: &[u8], width: u32, height: u32, alpha: bool) -> Vec<u8> {
-    let (bw, bh) = (width.div_ceil(4), height.div_ceil(4));
+    compress_rows(rgba, width, height, alpha, 0..height.div_ceil(4))
+}
+
+/// [`compress`] for some of the rows of blocks.
+pub fn compress_rows(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    alpha: bool,
+    rows: Range<u32>,
+) -> Vec<u8> {
+    let bw = width.div_ceil(4);
     let block_bytes = if alpha { 16 } else { 8 };
-    let mut out = Vec::with_capacity((bw * bh) as usize * block_bytes);
-    for by in 0..bh {
+    let mut out = Vec::with_capacity(bw as usize * rows.len() * block_bytes);
+    for by in rows {
         for bx in 0..bw {
             let mut block: Block = [[0; 4]; 16];
             for (i, px) in block.iter_mut().enumerate() {

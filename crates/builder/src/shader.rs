@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value as Json, json};
 use shader_compiler::entries::{BlobBuilder, CompiledVariant, VariantParams};
@@ -27,6 +28,7 @@ use crate::shader_keywords::{
     stage_variants, variant_target,
 };
 use crate::shader_library::ShaderLibrary;
+use crate::work;
 
 /// Options for [`build_shader`].
 #[derive(Debug, Clone)]
@@ -43,50 +45,8 @@ pub struct ShaderOptions {
     pub cache_dir: Option<PathBuf>,
     /// Where `UsePass` and `Fallback` find other shaders.
     pub library: Arc<ShaderLibrary>,
-}
-
-/// Threads compiling variants: `UNBOUND_SHADER_JOBS`, else all but two hardware threads (FXC
-/// is single-threaded per call; workers run at below-normal priority).
-pub fn compile_jobs() -> usize {
-    std::env::var("UNBOUND_SHADER_JOBS")
-        .ok()
-        .and_then(|j| j.parse().ok())
-        .unwrap_or_else(|| {
-            std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(2))
-        })
-        .max(1)
-}
-
-/// `f` over `items` on up to [`compile_jobs`] threads, in order.
-fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let jobs = compile_jobs().min(items.len());
-    if jobs <= 1 {
-        return items.iter().map(f).collect();
-    }
-    let next = AtomicUsize::new(0);
-    let mut done: Vec<(usize, R)> = std::thread::scope(|s| {
-        let workers: Vec<_> = (0..jobs)
-            .map(|_| {
-                s.spawn(|| {
-                    shader_compiler::d3d::lower_thread_priority();
-                    let mut out = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(item) = items.get(i) else { break };
-                        out.push((i, f(item)));
-                    }
-                    out
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|w| w.join().expect("compile worker panicked"))
-            .collect()
-    });
-    done.sort_by_key(|(i, _)| *i);
-    done.into_iter().map(|(_, r)| r).collect()
+    /// Set to give up on the build, after the variants in progress.
+    pub stop: Arc<AtomicBool>,
 }
 
 /// A built shader: TypeTree JSON for class 48 plus the uncompressed d3d11 blob.
@@ -897,6 +857,9 @@ fn plan_pass<'a>(
     })
 }
 
+/// The error of builds given up on ([`ShaderOptions::stop`]).
+const STOPPED: &str = "stopped";
+
 /// The programs of a pass per stage, or why it doesn't compile.
 type CompiledPass = Result<Vec<Vec<Program>>, String>;
 
@@ -905,7 +868,11 @@ type CompiledPass = Result<Vec<Vec<Program>>, String>;
 /// a tenth of that), so no stage waits for another's stragglers. Returns the programs per pass,
 /// per stage, in variant order, or why a pass doesn't compile. Variants with the same
 /// [`variant_key`] are compiled once.
-fn compile_passes(plans: &[PassPlan<'_>], table: &KeywordTable) -> Vec<CompiledPass> {
+fn compile_passes(
+    plans: &[PassPlan<'_>],
+    table: &KeywordTable,
+    stop: &AtomicBool,
+) -> Vec<CompiledPass> {
     let mut jobs: Vec<(usize, usize, usize)> = Vec::new();
     for (p, plan) in plans.iter().enumerate() {
         for (s, st) in plan.stages.iter().enumerate() {
@@ -917,7 +884,7 @@ fn compile_passes(plans: &[PassPlan<'_>], table: &KeywordTable) -> Vec<CompiledP
         (&plans[p].unit, st, &st.variants.variants[v])
     };
     let files = FileHashes::default();
-    let keys = par_map(&jobs, |j| {
+    let keys = work::map(&jobs, |j| {
         let (unit, st, v) = request(j);
         unit.key(st.stage, &st.entry, &st.variants, v, table, &files)
     });
@@ -934,12 +901,18 @@ fn compile_passes(plans: &[PassPlan<'_>], table: &KeywordTable) -> Vec<CompiledP
             i,
         )
     });
-    let compiled = par_map(&unique, |&i| {
+    let compiled = work::map(&unique, |&i| {
         let (unit, st, v) = request(&jobs[i]);
         let key = keys[i].as_ref().expect("only jobs with a key are unique");
+        if stop.load(Ordering::Relaxed) {
+            return (*key, Err(STOPPED.into()));
+        }
         let made = unit.compile_keyed(st.stage, &st.entry, &st.variants, v, table, key);
         (*key, made)
     });
+    if stop.load(Ordering::Relaxed) {
+        return plans.iter().map(|_| Err(STOPPED.into())).collect();
+    }
     let by_key: HashMap<[u8; 16], Result<Program, String>> = compiled.into_iter().collect();
     let mut out: Vec<CompiledPass> = plans
         .iter()
@@ -1248,7 +1221,7 @@ pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, Str
                 }
             }
         }
-        let programs = compile_passes(&plans, &table);
+        let programs = compile_passes(&plans, &table, &opts.stop);
         for (plan, made) in plans.iter().zip(&programs) {
             let Err(e) = made else { continue };
             // lilToon has such a pass, which doesn't compile in Unity either.

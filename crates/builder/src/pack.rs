@@ -145,6 +145,15 @@ pub struct ShaderBuild {
     pub warnings: Vec<String>,
 }
 
+/// A shader for [`Source::build_shaders`].
+#[derive(Debug, Clone)]
+pub struct ShaderRequest {
+    pub guid: String,
+    pub path_id: i64,
+    /// The enabled keywords of each material using it.
+    pub material_keywords: Vec<Vec<String>>,
+}
+
 /// Where the packer reads objects from.
 pub trait Source {
     /// Object `path_id` of the asset `guid`; `Ok(None)` when there is no such object.
@@ -157,16 +166,15 @@ pub trait Source {
         let _ = (guid, path_id);
         Vec::new()
     }
-    /// Builds a shader [`Self::load`] returned as [`Loaded::Shader`], with the enabled keywords
-    /// of each material using it.
-    fn build_shader(
-        &mut self,
-        guid: &str,
-        path_id: i64,
-        material_keywords: &[Vec<String>],
-    ) -> Result<ShaderBuild, String> {
-        let _ = (guid, path_id, material_keywords);
-        Err("this source cannot build shaders".into())
+    /// Builds shaders [`Self::load`] returned as [`Loaded::Shader`], in order.
+    fn build_shaders(&mut self, shaders: &[ShaderRequest]) -> Vec<Result<ShaderBuild, String>> {
+        let cannot = |_| Err("this source cannot build shaders".into());
+        shaders.iter().map(cannot).collect()
+    }
+    /// Objects [`Self::load`] will be asked for next, which a source may get ready on several
+    /// threads.
+    fn prepare(&mut self, next: &[(&str, i64)]) {
+        let _ = next;
     }
     /// The bytes [`pack`] wrote for object `path_id` of `guid`, which has no references; a
     /// source may keep them (keyed by [`PACKED_VERSION`] and the class's tree) and return them
@@ -343,7 +351,17 @@ pub fn pack(
     // Path IDs that turned out to be a MonoScript already written under another ID.
     let mut alias: HashMap<i64, i64> = HashMap::new();
     let mut written = 0;
-    while let Some((guid, path_id, id)) = queue.pop_front() {
+    let mut prepared = 0;
+    loop {
+        if prepared == 0 {
+            let next: Vec<_> = queue.iter().map(|(g, p, _)| (g.as_str(), *p)).collect();
+            source.prepare(&next);
+            prepared = queue.len();
+        }
+        let Some((guid, path_id, id)) = queue.pop_front() else {
+            break;
+        };
+        prepared -= 1;
         let (kind, mut value) = match source.load(&guid, path_id)? {
             Some(Loaded::Object { class_id, value }) if PASSTHROUGH.contains(&class_id) => {
                 (Kind::Class(class_id), value)
@@ -483,10 +501,21 @@ pub fn pack(
         fallbacks.insert(id, chain);
         i += 1;
     }
+    let (shader_ids, requests): (Vec<i64>, Vec<ShaderRequest>) = shaders
+        .into_iter()
+        .map(|(id, guid, path_id)| {
+            let material_keywords = keyword_sets(sets.remove(&id).unwrap_or_default());
+            let request = ShaderRequest {
+                guid,
+                path_id,
+                material_keywords,
+            };
+            (id, request)
+        })
+        .unzip();
     let mut built = Vec::new();
-    for (id, guid, path_id) in shaders {
-        let keywords = keyword_sets(sets.remove(&id).unwrap_or_default());
-        match source.build_shader(&guid, path_id, &keywords) {
+    for (id, shader) in shader_ids.into_iter().zip(source.build_shaders(&requests)) {
+        match shader {
             Ok(s) => {
                 s.warnings.into_iter().for_each(&mut warn);
                 built.push((id, s.json));
@@ -755,24 +784,22 @@ mod tests {
             }
         }
 
-        fn build_shader(
-            &mut self,
-            guid: &str,
-            path_id: i64,
-            material_keywords: &[Vec<String>],
-        ) -> Result<ShaderBuild, String> {
-            if (guid, path_id) == (BUILTIN_EXTRA_GUID, 30) {
-                // The fallback gets the sets of the materials falling back to it.
-                assert_eq!(material_keywords, self.built_with);
-                return Ok(fixture_shader());
-            }
-            assert_eq!((guid, path_id), ("shader", 4800000));
-            self.built_with = material_keywords.to_vec();
-            if self.shader_builds {
-                Ok(fixture_shader())
-            } else {
-                Err("FXC failed".into())
-            }
+        fn build_shaders(&mut self, shaders: &[ShaderRequest]) -> Vec<Result<ShaderBuild, String>> {
+            let build = |s: &ShaderRequest| {
+                if (s.guid.as_str(), s.path_id) == (BUILTIN_EXTRA_GUID, 30) {
+                    // The fallback gets the sets of the materials falling back to it.
+                    assert_eq!(s.material_keywords, self.built_with);
+                    return Ok(fixture_shader());
+                }
+                assert_eq!((s.guid.as_str(), s.path_id), ("shader", 4800000));
+                self.built_with = s.material_keywords.clone();
+                if self.shader_builds {
+                    Ok(fixture_shader())
+                } else {
+                    Err("FXC failed".into())
+                }
+            };
+            shaders.iter().map(build).collect()
         }
 
         fn packed(&mut self, guid: &str, path_id: i64, class_id: i32, data: &[u8]) {

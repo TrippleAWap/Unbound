@@ -4,14 +4,19 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
+use builder::work;
 use import::pack_source::{ShaderDirs, ShaderJob, TextureJob, build_shader_job, build_texture_job};
 
+/// Items built at a time: most have stretches that use one core. Their heavy parts share the
+/// threads of [`work::threads`].
+const SIDE_BY_SIDE: usize = 4;
+
 pub enum Msg {
-    /// Started item `index` (0-based; textures first, then shaders).
+    /// Started another item; so many were by now.
     Started(usize),
     /// An item that won't build (the bundle will leave it out).
     Failed(String),
@@ -32,18 +37,18 @@ enum Item<'a> {
     Shader(&'a ShaderJob),
 }
 
-/// A running prebuild. Dropping it stops it after the item in progress.
+/// A running prebuild. Dropping it stops it after the textures and shader variants in progress.
 pub struct Prebuild {
     rx: Receiver<Msg>,
     cancel: Arc<AtomicBool>,
     pub total: usize,
-    /// Index of the item being built.
-    pub current: usize,
+    /// Items started so far.
+    pub started: usize,
 }
 
 pub fn spawn(jobs: Jobs, ctx: egui::Context) -> Prebuild {
     let (tx, rx) = channel();
-    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel = jobs.shader_dirs.stop.clone();
     let stop = cancel.clone();
     let total = jobs.textures.len() + jobs.shaders.len();
     std::thread::Builder::new()
@@ -51,16 +56,15 @@ pub fn spawn(jobs: Jobs, ctx: egui::Context) -> Prebuild {
         .spawn(move || {
             crate::project::lower_priority();
             let t0 = Instant::now();
-            let items = jobs
-                .textures
-                .iter()
-                .map(Item::Texture)
-                .chain(jobs.shaders.iter().map(Item::Shader));
-            for (i, item) in items.enumerate() {
+            let textures = jobs.textures.iter().map(Item::Texture);
+            let shaders = jobs.shaders.iter().map(Item::Shader);
+            let items: Vec<Item<'_>> = textures.chain(shaders).collect();
+            let started = AtomicUsize::new(0);
+            work::map_on(SIDE_BY_SIDE, &items, |item| {
                 if stop.load(Ordering::Relaxed) {
                     return;
                 }
-                let _ = tx.send(Msg::Started(i));
+                let _ = tx.send(Msg::Started(started.fetch_add(1, Ordering::Relaxed) + 1));
                 ctx.request_repaint();
                 let r = match item {
                     Item::Texture(j) => build_texture_job(j, &jobs.texture_cache),
@@ -69,6 +73,9 @@ pub fn spawn(jobs: Jobs, ctx: egui::Context) -> Prebuild {
                 if let Err(e) = r {
                     let _ = tx.send(Msg::Failed(e));
                 }
+            });
+            if stop.load(Ordering::Relaxed) {
+                return;
             }
             let _ = tx.send(Msg::Done(t0.elapsed()));
             ctx.request_repaint();
@@ -78,7 +85,7 @@ pub fn spawn(jobs: Jobs, ctx: egui::Context) -> Prebuild {
         rx,
         cancel,
         total,
-        current: 0,
+        started: 0,
     }
 }
 
@@ -89,8 +96,8 @@ impl Prebuild {
         loop {
             match self.rx.try_recv() {
                 Ok(m) => {
-                    if let Msg::Started(i) = m {
-                        self.current = i;
+                    if let Msg::Started(n) = m {
+                        self.started = self.started.max(n);
                     }
                     out.push(m);
                 }

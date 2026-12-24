@@ -129,6 +129,15 @@ pub fn build(project: &mut Project, guid: &str) -> Result<Value, String> {
     let docs = project
         .documents(guid)?
         .ok_or_else(|| format!("{guid}: not a YAML asset"))?;
+    build_documents(project, guid, &docs)
+}
+
+/// [`build`] of the controller's parsed documents.
+pub fn build_documents(
+    project: &mut Project,
+    guid: &str,
+    docs: &[Document],
+) -> Result<Value, String> {
     let ctl = docs
         .iter()
         .find(|d| d.class_id == 91)

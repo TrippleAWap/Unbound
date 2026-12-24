@@ -32,7 +32,7 @@ cargo test --workspace --features gpu-tests -- --test-threads=1   # GPU tests (o
 cargo build --profile fast -p mcp-server   # optimized and incremental: 10-20 s after an edit, release takes minutes (output in target/fast)
 ```
 
-Preview a `.unitypackage` avatar (Windows; first run compiles shaders with FXC, minutes for locked Poiyomi; cached in `target/shader-cache`, whose `variants/` per-variant cache the bundle builder shares; variants compile on all but two hardware threads at below-normal priority, `UNBOUND_SHADER_JOBS=n` overrides):
+Preview a `.unitypackage` avatar (Windows; first run compiles shaders with FXC, minutes for locked Poiyomi; cached in `target/shader-cache`, whose `variants/` per-variant cache the bundle builder shares; variants, like all heavy work (`builder::work`), run on all but two hardware threads at below-normal priority, `UNBOUND_SHADER_JOBS=n` overrides):
 
 ```powershell
 cargo run --release -p renderer --example render_avatar -- <pkg> <prefab path> fixtures/large/builtin_shaders-2022.3.22f1 <out dir>

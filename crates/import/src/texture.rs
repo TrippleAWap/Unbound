@@ -1,7 +1,12 @@
 //! Source textures (PNG, JPEG, TGA, BMP, TIFF, PSD) and the `TextureImporter` settings in their `.meta` files that change
 //! how they sample: color space, normal-map encoding, wrap, filter, mipmaps, max size.
 
+use std::ops::Range;
+
+use builder::work;
+
 use crate::yaml::{self, Node};
+use crate::{bc, bc7};
 
 /// `TextureImporter` settings that matter for rendering.
 #[derive(Debug, Clone, PartialEq)]
@@ -676,9 +681,15 @@ pub fn pc_format(settings: &ImportSettings, base: &Image) -> i32 {
 /// The texels of `m` in `format`, one of [`format`].
 pub fn encode(m: &Image, format: i32) -> Result<Vec<u8>, String> {
     Ok(match format {
-        format::BC7 => crate::bc7::compress(&m.rgba, m.width, m.height),
-        format::DXT5 => crate::bc::compress(&m.rgba, m.width, m.height, true),
-        format::DXT1 => crate::bc::compress(&m.rgba, m.width, m.height, false),
+        format::BC7 => on_threads(m, |rows| {
+            bc7::compress_rows(&m.rgba, m.width, m.height, rows)
+        }),
+        format::DXT5 | format::DXT1 => {
+            let alpha = format == format::DXT5;
+            on_threads(m, |rows| {
+                bc::compress_rows(&m.rgba, m.width, m.height, alpha, rows)
+            })
+        }
         format::RGB24 => m
             .rgba
             .as_chunks::<4>()
@@ -691,13 +702,23 @@ pub fn encode(m: &Image, format: i32) -> Result<Vec<u8>, String> {
     })
 }
 
+/// Rows of 4×4 blocks a thread compresses at a time.
+const BLOCK_ROWS: usize = 16;
+
+fn on_threads(m: &Image, compress: impl Fn(Range<u32>) -> Vec<u8> + Sync) -> Vec<u8> {
+    let end = m.height.div_ceil(4);
+    let starts: Vec<u32> = (0..end).step_by(BLOCK_ROWS).collect();
+    let rows = |&at: &u32| compress(at..end.min(at + BLOCK_ROWS as u32));
+    work::map(&starts, rows).concat()
+}
+
 /// Imports a texture file for PC: [`import_layers`], [`pc_format`], then encodes each level.
 /// Files with colors beyond 0-1 go through [`crate::hdr`] instead.
 pub fn import_2d_pc(file: &[u8], settings: &ImportSettings) -> Result<Imported2D, String> {
     if crate::hdr::is_hdr(file) {
-        return crate::hdr::import_pc(file, settings);
+        return work::in_turn(|| crate::hdr::import_pc(file, settings));
     }
-    let layers = import_layers(file, settings)?;
+    let layers = work::in_turn(|| import_layers(file, settings))?;
     let base = &layers.first().ok_or("no image layers")?[0];
     // One format for all faces: the one of a face using alpha, if any does.
     let fmt = (layers.iter().map(|l| pc_format(settings, &l[0])))
@@ -753,7 +774,7 @@ pub fn import_2d_pc_cached(
         std::thread::current().id()
     ));
     if std::fs::create_dir_all(dir).is_ok()
-        && std::fs::write(&tmp, encode_pc_record(&t)).is_ok()
+        && builder::files::write(&tmp, &encode_pc_record(&t)).is_ok()
         && std::fs::rename(&tmp, &path).is_err()
     {
         let _ = std::fs::remove_file(&tmp);

@@ -87,6 +87,7 @@ fn compile_shader(
     let text = std::fs::read_to_string(file).expect("read shader");
     let opts = ShaderOptions {
         library: Default::default(),
+        stop: Default::default(),
         env: shader_compiler::unity::Environment {
             cg_includes,
             project_root: None,

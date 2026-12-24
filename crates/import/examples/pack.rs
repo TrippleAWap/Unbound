@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use builder::pack::{Loaded, PackOptions, ShaderBuild, Source, pack};
+use builder::pack::{Loaded, PackOptions, ShaderBuild, ShaderRequest, Source, pack};
 use import::pack_source::PackageSource;
 use import::project::Project;
 
@@ -141,15 +141,16 @@ impl<S: Source> Source for Timed<S> {
         self.inner.shader_fallbacks(guid, path_id)
     }
 
-    fn build_shader(
-        &mut self,
-        guid: &str,
-        path_id: i64,
-        material_keywords: &[Vec<String>],
-    ) -> Result<ShaderBuild, String> {
+    fn prepare(&mut self, next: &[(&str, i64)]) {
         let t = Instant::now();
-        let r = self.inner.build_shader(guid, path_id, material_keywords);
-        self.add("build shader".into(), t.elapsed());
+        self.inner.prepare(next);
+        self.add("prepare".into(), t.elapsed());
+    }
+
+    fn build_shaders(&mut self, shaders: &[ShaderRequest]) -> Vec<Result<ShaderBuild, String>> {
+        let t = Instant::now();
+        let r = self.inner.build_shaders(shaders);
+        self.add("build shaders".into(), t.elapsed());
         r
     }
 }

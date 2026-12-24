@@ -471,7 +471,7 @@ impl<'t> AssetBundleBuilder<'t> {
         let file = w.build().map_err(err)?;
         let mut b = BundleWriter::new(&trees.unity_version);
         b.compression = self.compression;
-        b.workers = crate::shader::compile_jobs();
+        b.workers = crate::work::threads();
         #[cfg(windows)]
         {
             b.on_worker = shader_compiler::d3d::lower_thread_priority;

@@ -4,17 +4,22 @@
 //! and [`build_shader_job`] build the same shaders ahead of packing, so a later pack finds
 //! every variant in the compile cache.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
-use builder::pack::{BUILTIN_EXTRA_GUID, Loaded, PACKED_VERSION, ShaderBuild, Source};
+use builder::pack::{
+    BUILTIN_EXTRA_GUID, Loaded, PACKED_VERSION, ShaderBuild, ShaderRequest, Source,
+};
 use builder::shader_library::{ShaderLibrary, shader_name};
+use builder::work;
 use unity_assets::typehash::{Md4, script_file_id, type_tree_hash};
 use unity_assets::value::{Object, Value};
 
 use crate::clip::{Clip, Keyframes};
 use crate::project::Project;
+use crate::texture::{self, ImportSettings, Imported2D};
 use crate::yaml::{Document, Node};
 
 /// An asset's YAML documents and the index of each by file ID (`None` for binary assets).
@@ -29,6 +34,8 @@ pub struct PackageSource<'p> {
     shaders: Option<ShaderDirs>,
     texture_cache: Option<PathBuf>,
     object_cache: Option<PathBuf>,
+    /// Textures imported ahead of their turn, by GUID.
+    textures: HashMap<String, Result<Imported2D, String>>,
     /// Content hashes of large YAML assets, for [`Self::object_record`].
     data_hashes: HashMap<String, [u8; 16]>,
 }
@@ -44,6 +51,8 @@ pub struct ShaderDirs {
     pub cache_dir: Option<PathBuf>,
     /// The package's shaders and Unity's built-in ones (beside `cg_includes`), by name.
     pub library: Arc<ShaderLibrary>,
+    /// Set to give up on the builds from here ([`builder::shader::ShaderOptions::stop`]).
+    pub stop: Arc<AtomicBool>,
 }
 
 impl ShaderDirs {
@@ -70,6 +79,7 @@ impl ShaderDirs {
             cg_includes,
             cache_dir,
             library: Arc::new(library),
+            stop: Arc::default(),
         }
     }
 }
@@ -171,6 +181,7 @@ impl<'p> PackageSource<'p> {
             project,
             docs: HashMap::new(),
             keyframes: HashMap::new(),
+            textures: HashMap::new(),
             shaders: None,
             texture_cache: None,
             object_cache: None,
@@ -239,25 +250,38 @@ impl<'p> PackageSource<'p> {
 
     fn parse(&mut self, guid: &str) -> Result<(), String> {
         if !self.docs.contains_key(guid) {
-            let docs = if let Some((doc, keyframes)) = Clip::split(self.project, guid) {
-                self.keyframes.insert(guid.to_owned(), keyframes);
-                Some(vec![doc])
-            } else {
-                self.project.documents(guid)?
-            };
-            let parsed = docs.map(|docs| {
-                let index = docs
-                    .iter()
-                    .enumerate()
-                    .map(|(i, d)| (d.file_id, i))
-                    .collect();
-                (docs, index)
-            });
-            self.docs.insert(guid.to_owned(), parsed);
+            let (parsed, keyframes) = parsed(self.project, guid)?;
+            self.keep_parsed(guid, parsed, keyframes);
         }
         Ok(())
     }
+
+    fn keep_parsed(&mut self, guid: &str, parsed: Parsed, keyframes: Option<Keyframes>) {
+        if let Some(keyframes) = keyframes {
+            self.keyframes.insert(guid.to_owned(), keyframes);
+        }
+        self.docs.insert(guid.to_owned(), parsed);
+    }
 }
+
+fn parsed(project: &Project, guid: &str) -> Result<(Parsed, Option<Keyframes>), String> {
+    let (docs, keyframes) = match Clip::split(project, guid) {
+        Some((doc, keyframes)) => (Some(vec![doc]), Some(keyframes)),
+        None => (project.documents(guid)?, None),
+    };
+    let parsed = docs.map(|docs| {
+        let ids = docs.iter().enumerate();
+        let index = ids.map(|(i, d)| (d.file_id, i)).collect();
+        (docs, index)
+    });
+    Ok((parsed, keyframes))
+}
+
+/// Textures imported at a time: a large one takes hundreds of MB.
+const TEXTURE_IMPORTS: usize = 4;
+/// Shaders built at a time. Their variants share the PC's threads; with several shaders, the last
+/// slow variants of one don't leave the other threads idle.
+const SHADER_BUILDS: usize = 4;
 
 /// YAML assets at least this large have their objects cached as the pack wrote them
 /// ([`Source::packed`]; meshes with blend shapes, chiefly: parsing, converting and writing one
@@ -345,7 +369,7 @@ impl PackageSource<'_> {
         let tmp = record.with_extension(format!("{}.tmp", std::process::id()));
         if let Some(dir) = record.parent()
             && std::fs::create_dir_all(dir).is_ok()
-            && std::fs::write(&tmp, out).is_ok()
+            && builder::files::write(&tmp, &out).is_ok()
             && std::fs::rename(&tmp, record).is_err()
         {
             let _ = std::fs::remove_file(&tmp);
@@ -364,20 +388,27 @@ impl PackageSource<'_> {
             })
     }
 
-    /// A texture file imported for PC as a Texture2D or Cubemap.
-    fn texture(&self, guid: &str, path: &str) -> Result<Loaded, String> {
+    fn texture_settings(&self, guid: &str) -> Result<ImportSettings, String> {
         let a = &self.project.assets[guid];
-        let meta = a
-            .meta
-            .as_deref()
-            .ok_or_else(|| format!("{path}: no .meta"))?;
-        let settings = crate::texture::ImportSettings::from_meta(meta)?;
-        let data = a
-            .data
-            .as_deref()
-            .ok_or_else(|| format!("{path}: no data"))?;
-        let t = crate::texture::import_2d_pc_cached(data, &settings, self.texture_cache.as_deref())
-            .map_err(|e| format!("{path}: {e}"))?;
+        let meta = a.meta.as_deref();
+        ImportSettings::from_meta(meta.ok_or_else(|| format!("{}: no .meta", a.path))?)
+    }
+
+    fn import_texture(&self, guid: &str) -> Result<Imported2D, String> {
+        let a = &self.project.assets[guid];
+        let path = &a.path;
+        let settings = self.texture_settings(guid)?;
+        let data = a.data.as_deref();
+        let data = data.ok_or_else(|| format!("{path}: no data"))?;
+        texture::import_2d_pc_cached(data, &settings, self.texture_cache.as_deref())
+            .map_err(|e| format!("{path}: {e}"))
+    }
+
+    /// A texture file imported for PC as a Texture2D or Cubemap.
+    fn texture(&mut self, guid: &str, path: &str) -> Result<Loaded, String> {
+        let ready = self.textures.remove(guid);
+        let t = ready.unwrap_or_else(|| self.import_texture(guid))?;
+        let settings = self.texture_settings(guid)?;
         let value = builder::texture::texture_2d(
             self.project.trees(),
             &builder::texture::Texture2DDesc {
@@ -489,6 +520,40 @@ fn binary_kind(path: &str) -> &'static str {
 }
 
 impl Source for PackageSource<'_> {
+    fn prepare(&mut self, next: &[(&str, i64)]) {
+        let mut textures: Vec<&str> = Vec::new();
+        let mut documents: Vec<&str> = Vec::new();
+        let mut seen = HashSet::new();
+        for (guid, path_id) in next {
+            let Some(asset) = self.project.assets.get(*guid) else {
+                continue;
+            };
+            let is_texture = texture::is_texture(&asset.path.to_ascii_lowercase());
+            let is_imported = matches!(*path_id, TEXTURE_FILE_ID | CUBEMAP_FILE_ID);
+            let len = asset.data.as_ref().map_or(0, |d| d.len());
+            let list = match (is_texture, is_imported) {
+                (true, true) => &mut textures,
+                (true, false) => continue,
+                // A larger one may be cached, and takes a lot of memory if it isn't.
+                _ if len >= OBJECT_CACHE_MIN || self.docs.contains_key(*guid) => continue,
+                _ => &mut documents,
+            };
+            if seen.insert(*guid) {
+                list.push(guid);
+            }
+        }
+        let imported = work::map_on(TEXTURE_IMPORTS, &textures, |g| self.import_texture(g));
+        let textures = textures.into_iter().map(str::to_owned);
+        self.textures.extend(textures.zip(imported));
+        let parsed = work::map(&documents, |g| parsed(self.project, g));
+        for (guid, parsed) in documents.into_iter().zip(parsed) {
+            // One that can't be parsed says so when it is loaded.
+            if let Ok((parsed, keyframes)) = parsed {
+                self.keep_parsed(guid, parsed, keyframes);
+            }
+        }
+    }
+
     fn load(&mut self, guid: &str, path_id: i64) -> Result<Option<Loaded>, String> {
         let Some(asset) = self.project.assets.get(guid) else {
             if guid == BUILTIN_EXTRA_GUID {
@@ -632,8 +697,9 @@ impl Source for PackageSource<'_> {
             ));
         }
         if doc.class_id == 91 {
+            let (docs, _) = self.docs[guid].as_ref().expect("a controller isn't a clip");
             return Ok(Some(
-                match crate::controller_build::build(self.project, guid) {
+                match crate::controller_build::build_documents(self.project, guid, docs) {
                     Ok(value) => Loaded::Object {
                         class_id: 91,
                         value,
@@ -688,24 +754,21 @@ impl Source for PackageSource<'_> {
         chain
     }
 
-    fn build_shader(
-        &mut self,
-        guid: &str,
-        path_id: i64,
-        material_keywords: &[Vec<String>],
-    ) -> Result<ShaderBuild, String> {
-        let dirs = self.shaders.as_ref().ok_or("shader building is off")?;
-        let file = self
-            .shader_file(guid, path_id)
-            .ok_or_else(|| format!("shader {guid}:{path_id} is not in the package"))?;
-        let path = file.strip_prefix(&dirs.project_root).unwrap_or(&file);
-        build_shader_job(
-            dirs,
-            &ShaderJob {
-                path: path.to_string_lossy().replace('\\', "/"),
-                material_keywords: material_keywords.to_vec(),
-            },
-        )
+    fn build_shaders(&mut self, shaders: &[ShaderRequest]) -> Vec<Result<ShaderBuild, String>> {
+        work::map_on(SHADER_BUILDS, shaders, |s| {
+            let dirs = self.shaders.as_ref().ok_or("shader building is off")?;
+            let file = self
+                .shader_file(&s.guid, s.path_id)
+                .ok_or_else(|| format!("shader {}:{} is not in the package", s.guid, s.path_id))?;
+            let path = file.strip_prefix(&dirs.project_root).unwrap_or(&file);
+            build_shader_job(
+                dirs,
+                &ShaderJob {
+                    path: path.to_string_lossy().replace('\\', "/"),
+                    material_keywords: s.material_keywords.clone(),
+                },
+            )
+        })
     }
 }
 
@@ -727,6 +790,7 @@ fn build_shader_file(
         material_keywords: material_keywords.to_vec(),
         cache_dir: dirs.cache_dir.clone(),
         library: dirs.library.clone(),
+        stop: dirs.stop.clone(),
     };
     let built = builder::shader::build_shader(&text, &opts)?;
     Ok(ShaderBuild {
