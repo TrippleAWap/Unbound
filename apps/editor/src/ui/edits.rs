@@ -334,6 +334,7 @@ impl Editor {
             }
         } else if cancel || modal.should_close() {
             self.leave = None;
+            self.restarts = false;
         }
     }
 }

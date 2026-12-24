@@ -9,7 +9,9 @@ mod menu_icons;
 mod pages;
 mod physics;
 mod scene;
+mod settings;
 mod toggles;
+mod updates;
 mod upload;
 mod view;
 pub mod widgets;
@@ -145,6 +147,9 @@ pub struct Editor {
     start_select: Option<String>,
     start_menu: Option<String>,
     start_save: Option<PathBuf>,
+    updater: crate::update::Updater,
+    /// Starts again once it has closed.
+    restarts: bool,
     /// VRChat sign-in state (Settings page).
     account: crate::account::Account,
 }
@@ -197,8 +202,14 @@ impl Editor {
             start_select: None,
             start_menu: None,
             start_save: None,
+            updater: crate::update::Updater::default(),
+            restarts: false,
             account: crate::account::Account::default(),
         };
+        crate::update::remove_replaced();
+        if !e.settings.no_update_check {
+            e.updater.check(ctx);
+        }
         e.info(format!("Interface: Direct3D 12 on {}", e.gpu.adapter));
         // `unbound [package] [--page <name>] [--select <object>] [--menu <a/b/c>]
         // [--save-vrca <file>]`: opens a package straight away; the flags pick the page or
@@ -411,6 +422,9 @@ impl Editor {
         self.settings.workspaces = crate::dock::save(&self.dock.spaces);
         self.settings.pins = self.dock.pins.save();
         self.settings.save();
+        if self.restarts {
+            self.start_again();
+        }
     }
 
     /// Opens a page or a workspace by its name (`home`, `settings`, `scene`…).
@@ -418,6 +432,10 @@ impl Editor {
         self.page = match name {
             "home" => Page::Home,
             "settings" => Page::Settings,
+            "update" => {
+                self.updater.is_dialog_open = true;
+                Page::Home
+            }
             "physbones" => return self.go("physics"),
             _ => {
                 self.dock.go(name);
@@ -572,6 +590,7 @@ impl Editor {
         self.poll_upload();
         self.poll_export();
         self.account.poll();
+        self.updater.poll();
         let ctx = ui.ctx().clone();
         self.begin_edits(&ctx);
         self.title_bar(ui, maximized);
@@ -587,6 +606,7 @@ impl Editor {
         self.keep_layout(&ctx);
         self.toggle_window(&ctx);
         self.upload_dialog(&ctx);
+        self.update_dialog(&ctx);
         self.leave_dialog(&ctx);
         self.commit_menu(&ctx);
         self.apply_edits();
@@ -707,6 +727,7 @@ impl Editor {
                         {
                             self.reveal(Panel::Upload);
                         }
+                        self.update_button(ui);
                         self.history_buttons(ui);
                     });
                 });

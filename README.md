@@ -18,6 +18,8 @@ their real shaders, lets you edit them by hand or through an AI assistant (MCP),
 - **Optimizes** builds if you turn it on in the settings: meshes that always show together become
   one, and blend shapes, shader features and textures that are never used are left out. It is made
   not to change how the avatar looks. Your project stays as it is.
+- **Updates itself** when you say so: it asks GitHub for the newest release at start (you can turn
+  that off), and shows what changed before it installs anything.
 
 ## What to know first
 

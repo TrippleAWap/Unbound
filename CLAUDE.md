@@ -47,6 +47,8 @@ cargo build --release -p mcp-server
 claude mcp add unbound -- <repo>\target\release\unbound-mcp.exe
 ```
 
+Releases: `CHANGELOG.md` has a section per version, which is also the release's text on GitHub (the editor shows it before updating; it draws only headings, `-` lists and `**bold**`). The editor's updater (`apps/editor/src/update.rs`) takes the asset that ends in `-windows-x64.zip` and expects one folder in it, with `THIRD-PARTY.txt`.
+
 Check against Unity (dev only): `tools/unity-ref/run-ref.ps1 -Method RefAvatar.Capture -Graphics ...` captures reference shots and `humanoid.json` (see `tools/unity-ref/README.md`); then the `reference` example scores our renders with SSIM (writes `cmp-*.png`: Unity | ours | diff) and `humanoid_check` reports humanoid pose error per bone.
 
 ## Architecture

@@ -38,6 +38,8 @@ mod theme;
 #[cfg(windows)]
 mod ui;
 #[cfg(windows)]
+mod update;
+#[cfg(windows)]
 mod upload;
 #[cfg(windows)]
 mod viewport;

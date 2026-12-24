@@ -19,6 +19,8 @@ pub struct Settings {
     pub tools_in_preview: bool,
     /// Optimize the avatar in bundles ([`avatar::bundle::BuildOptions::optimize`]).
     pub optimize: bool,
+    /// Only look for a newer Unbound when asked.
+    pub no_update_check: bool,
     /// Light theme.
     pub light: bool,
     /// The 3D preview's graphics backend.
@@ -57,6 +59,10 @@ impl Settings {
                 .get("optimize")
                 .and_then(Value::as_bool)
                 .unwrap_or_default(),
+            no_update_check: v
+                .get("no_update_check")
+                .and_then(Value::as_bool)
+                .unwrap_or_default(),
             tools_in_preview: v
                 .get("tools_in_preview")
                 .and_then(Value::as_bool)
@@ -87,6 +93,7 @@ impl Settings {
             "cache_dir": s(&self.cache_dir),
             "tools_in_preview": self.tools_in_preview,
             "optimize": self.optimize,
+            "no_update_check": self.no_update_check,
             "tool_folders": self.tool_folders.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
             "light": self.light,
             "backend": self.backend.name(),

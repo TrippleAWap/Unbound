@@ -1,4 +1,4 @@
-//! The Home and Settings pages, and the panels about animators and building (mockups F7–F9).
+//! The Home page, and the panels about animators and building (mockups F7–F9).
 
 use egui::{
     Align, Align2, CornerRadius, FontId, Frame, Layout, Margin, RichText, Sense, Stroke, vec2,
@@ -6,8 +6,8 @@ use egui::{
 
 use avatar::perf;
 
-use super::widgets::{button, primary, switch, thousands};
-use super::{Editor, Folder, LogLevel, Page, WindowCmd};
+use super::widgets::{primary, thousands};
+use super::{Editor, LogLevel, WindowCmd};
 use crate::icons;
 use crate::theme::{Palette, semibold, size};
 
@@ -405,139 +405,6 @@ impl Editor {
             ui.label(RichText::new("Overall rank is the worst row. Not counted: bounds, basic meshes, constraint depth, live particles, trails, cloth and physics.").size(12.0).color(p.mute));
         });
     }
-
-    pub(super) fn settings_page(&mut self, ui: &mut egui::Ui) {
-        let p = self.pal;
-        let builtin = self.settings.builtin_shaders();
-        let cache = self.settings.cache_dir();
-        let mut light = self.settings.light;
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(p.bg1).inner_margin(Margin::symmetric(20, 16)))
-            .show(ui, |ui| {
-                ui.set_max_width(720.0);
-                ui.spacing_mut().item_spacing.y = 6.0;
-                ui.label(RichText::new("Settings").family(semibold()).size(16.0).color(p.fg));
-                ui.add_space(6.0);
-                {
-                    use crate::account::Account;
-                    let status = match &self.account {
-                        Account::SignedOut => {
-                            "Sign in with the session from the VRChat desktop app.".to_string()
-                        }
-                        Account::Working(_) => "Signing in…".to_string(),
-                        Account::SignedIn(who) => format!(
-                            "Signed in as {} · {} avatar{}",
-                            who.name,
-                            who.avatars.len(),
-                            if who.avatars.len() == 1 { "" } else { "s" }
-                        ),
-                        Account::Failed(e) => e.clone(),
-                    };
-                    let signed_in = matches!(self.account, Account::SignedIn(_));
-                    let working = matches!(self.account, Account::Working(_));
-                    setting(ui, &p, "VRChat account", &status, |ui| {
-                        if working {
-                            ui.label(RichText::new("Signing in…").color(p.fg2));
-                        } else if signed_in {
-                            if button(ui, &p, "Sign out").clicked() {
-                                self.account = Account::SignedOut;
-                            }
-                        } else if button(ui, &p, "Log in with VRChat").clicked() {
-                            self.account.start(ui.ctx());
-                        }
-                    });
-                }
-                setting(ui, &p, "Unity built-in shaders", "Unity's \"Built-in shaders\" download for 2022.3.22f1 (its CGIncludes folder). Every material shader includes it; Unbound does not ship Unity files.", |ui| {
-                    path_text(ui, &p, builtin.as_deref());
-                    if button(ui, &p, "Choose…").clicked() {
-                        self.cmds.push(WindowCmd::PickFolder(Folder::BuiltinShaders));
-                    }
-                });
-                setting(ui, &p, "Shader cache", "Compiled shaders, so an avatar opens quickly the second time.", |ui| {
-                    path_text(ui, &p, Some(&cache));
-                    if button(ui, &p, "Choose…").clicked() {
-                        self.cmds.push(WindowCmd::PickFolder(Folder::Cache));
-                    }
-                });
-                setting(ui, &p, "Unity tools", "Folders of tools to run when an avatar is built, such as Poiyomi's or lilToon's lock-in. Their code runs on this PC with your rights, so add only tools you trust. Applies to the next avatar opened.", |ui| {
-                    ui.vertical(|ui| {
-                        let mut removed = None;
-                        for (i, folder) in self.settings.tool_folders.iter().enumerate() {
-                            ui.horizontal(|ui| {
-                                path_text(ui, &p, Some(folder));
-                                if button(ui, &p, "Remove").clicked() {
-                                    removed = Some(i);
-                                }
-                            });
-                        }
-                        if let Some(i) = removed {
-                            self.settings.tool_folders.remove(i);
-                            self.settings.save();
-                        }
-                        if button(ui, &p, "Add folder…").clicked() {
-                            self.cmds.push(WindowCmd::PickFolder(Folder::Tools));
-                        }
-                    });
-                });
-                let mut in_preview = self.settings.tools_in_preview;
-                setting(ui, &p, "Unity tools in the preview", "Also runs them for the 3D preview, two seconds after an edit. Tools that lock materials write new shaders, which can take minutes to compile.", |ui| {
-                    switch(ui, &p, &mut in_preview);
-                });
-                if in_preview != self.settings.tools_in_preview {
-                    self.settings.tools_in_preview = in_preview;
-                    self.settings.save();
-                }
-                let mut optimize = self.settings.optimize;
-                setting(ui, &p, "Optimize builds", "Makes the uploaded avatar smaller and faster where nobody can see it: joins meshes that always show together, and leaves out blend shapes, shader features and textures it never uses. Your project stays as it is.", |ui| {
-                    switch(ui, &p, &mut optimize);
-                });
-                if optimize != self.settings.optimize {
-                    self.settings.optimize = optimize;
-                    self.settings.save();
-                }
-                setting(ui, &p, "Light theme", "", |ui| {
-                    switch(ui, &p, &mut light);
-                });
-                let active = self
-                    .device
-                    .as_ref()
-                    .map(|(_, d)| format!("{} on {}", d.kind().label(), d.adapter()));
-                let mut backend = self.settings.backend;
-                setting(ui, &p, "3D preview renderer", "Runs each material's real shader. Direct3D 11 is what VRChat uses, and copes far better when video memory runs short. Applies to the next avatar opened.", |ui| {
-                    egui::ComboBox::from_id_salt("settings-backend")
-                        .selected_text(backend.label())
-                        .show_ui(ui, |ui| {
-                            for k in renderer::backend::BackendKind::ALL {
-                                ui.selectable_value(&mut backend, k, k.label());
-                            }
-                        });
-                    if let Some(a) = &active {
-                        ui.label(RichText::new(a).color(p.fg2));
-                    }
-                });
-                if backend != self.settings.backend {
-                    self.settings.backend = backend;
-                    self.settings.save();
-                }
-                let mut simplify = self.settings.simplify_moving;
-                setting(ui, &p, "Simplify while moving", "Draws textures only, without the avatar's shaders and shadows, while you orbit, pan or zoom. Smoother on slow GPUs; the full render returns when the camera stops.", |ui| {
-                    switch(ui, &p, &mut simplify);
-                });
-                if simplify != self.settings.simplify_moving {
-                    self.settings.simplify_moving = simplify;
-                    self.settings.save();
-                }
-            });
-        if light != self.settings.light {
-            let ctx = ui.ctx().clone();
-            self.set_light(&ctx, light);
-            self.settings.save();
-        }
-        if builtin.is_none() && self.page == Page::Settings {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs(1));
-        }
-    }
 }
 
 fn card(ui: &mut egui::Ui, p: &Palette, title: &str, sub: &str, enabled: bool) -> egui::Response {
@@ -618,40 +485,6 @@ fn table_row(ui: &mut egui::Ui, p: &Palette, cols: &[f32], cells: &[&str], heade
         );
         x += cw;
     }
-}
-
-fn setting(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    title: &str,
-    help: &str,
-    add: impl FnOnce(&mut egui::Ui),
-) {
-    Frame::new()
-        .fill(p.bg2)
-        .stroke(Stroke::new(1.0, p.line))
-        .corner_radius(CornerRadius::same(size::ROUNDING))
-        .inner_margin(Margin::same(size::PAD))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 6.0;
-            ui.label(RichText::new(title).family(semibold()).color(p.fg));
-            if !help.is_empty() {
-                ui.label(RichText::new(help).size(12.0).color(p.mute));
-            }
-            ui.horizontal(add);
-        });
-}
-
-fn path_text(ui: &mut egui::Ui, p: &Palette, path: Option<&std::path::Path>) {
-    match path {
-        Some(path) => ui.label(
-            RichText::new(path.display().to_string())
-                .family(egui::FontFamily::Monospace)
-                .color(p.fg2),
-        ),
-        None => ui.label(RichText::new("Not set").color(p.warn)),
-    };
 }
 
 /// A dashed outline (the drop zone).
