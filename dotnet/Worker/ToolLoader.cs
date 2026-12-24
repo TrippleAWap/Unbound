@@ -51,6 +51,8 @@ internal sealed class ToolLoader(ToolPackages packages, string cache, Action<str
     /// <summary>Libraries .NET doesn't have itself.</summary>
     private IEnumerable<Library> Libraries => packages.Libraries.Values.Where(l => !RuntimeNames.Contains(l.Name));
 
+    private static readonly Lazy<byte[]> ShimHash = new(() => PublicApi.HashOf(typeof(Object).Assembly));
+
     private byte[]? librariesHash;
     private byte[] LibrariesHash => librariesHash ??= SHA256.HashData(
         Libraries.SelectMany(l => SHA256.HashData(VirtualFiles.Read(l.Path))).ToArray());
@@ -140,7 +142,7 @@ internal sealed class ToolLoader(ToolPackages packages, string cache, Action<str
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Add(string text) => hash.AppendData(Encoding.UTF8.GetBytes(text + "\n"));
-        Add(typeof(Object).Module.ModuleVersionId.ToString());
+        hash.AppendData(ShimHash.Value);
         Add(typeof(ToolLoader).Module.ModuleVersionId.ToString());
         foreach (var part in assembly.Defines.Concat(references.Select(r => r.Key)))
             Add(part);
