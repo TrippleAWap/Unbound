@@ -1,0 +1,61 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Unbound" Manufacturer="Unbound" Version="$(Version)" Scope="perUser"
+           UpgradeCode="6f0b7a4e-3b1c-4f0e-9a55-2d0c5c1e7a93" Compressed="yes">
+    <SummaryInformation Description="VRChat avatar editing without Unity" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <MajorUpgrade AllowDowngrades="yes" />
+
+    <!-- Unbound updates itself, and Windows Installer would keep files that changed since it put
+         them there. -->
+    <Property Id="REINSTALLMODE" Value="amus" />
+
+    <!-- No system restore point: they take half a minute, and this only writes to the user's folder. -->
+    <Property Id="MSIFASTINSTALL" Value="1" />
+
+    <Icon Id="unbound.ico" SourceFile="$(Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="unbound.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/TrippleAWap/unbound" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="Programs" Name="Programs">
+        <!-- Not all capitals, so that the command line can't move it: uninstalling deletes in it. -->
+        <Directory Id="InstallFolder" Name="Unbound">
+          <Directory Id="ToolsFolder" Name="tools-host" />
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main">
+      <Files Directory="InstallFolder" Include="$(Release)\**">
+        <Exclude Files="$(Release)\unbound.exe" />
+      </Files>
+      <Component Id="App" Directory="InstallFolder">
+        <File Id="App" Source="$(Release)\unbound.exe" />
+      </Component>
+      <Component Id="Shortcut" Directory="ProgramMenuFolder">
+        <Shortcut Id="Shortcut" Name="Unbound" Target="[InstallFolder]unbound.exe"
+                  WorkingDirectory="InstallFolder" Icon="unbound.ico"
+                  Description="VRChat avatar editing without Unity" />
+        <RegistryValue Root="HKCU" Key="Software\Unbound" Name="Shortcut" Type="integer" Value="1"
+                       KeyPath="yes" />
+      </Component>
+      <!-- What updates added since. Not every file: avatars may have been saved there. -->
+      <Component Id="Leftovers" Directory="InstallFolder">
+        <RemoveFile Id="Programs" Name="*.exe" On="uninstall" />
+        <RemoveFile Id="Libraries" Name="*.dll" On="uninstall" />
+        <RemoveFile Id="ToolsFiles" Directory="ToolsFolder" Name="*" On="uninstall" />
+        <RemoveFolder Id="ToolsFolder" Directory="ToolsFolder" On="uninstall" />
+        <RemoveFolder Id="InstallFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\Unbound" Name="Installed" Type="integer" Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </Feature>
+
+    <!-- The installer has no pages of its own, so the app opening is what says it is done. -->
+    <CustomAction Id="Start" FileRef="App" ExeCommand="" Return="asyncNoWait" />
+    <InstallExecuteSequence>
+      <Custom Action="Start" After="InstallFinalize" Condition="NOT REMOVE AND UILevel &gt; 3" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>
