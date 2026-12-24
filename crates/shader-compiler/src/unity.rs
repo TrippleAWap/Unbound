@@ -13,6 +13,7 @@ use std::sync::Mutex;
 
 use crate::d3d::{self, IncludePaths, IncludeUse};
 use crate::dxbc::{Dxbc, Reflection, SignatureElement};
+use crate::reach::reachable;
 
 /// `UNITY_VERSION` for 2022.3.
 pub const UNITY_VERSION_2022_3: u32 = 202203;
@@ -290,10 +291,10 @@ fn source_name(req: &VariantRequest<'_>) -> String {
         .into_owned()
 }
 
-/// A variant's identity: MD4 of what FXC compiles (the preprocessed source, whose `#line`
-/// directives name every file), the entry point, profile and flags. Variants with the same key
-/// compile to the same program, so a stage compiles each key once and the cache is keyed by
-/// it. Preprocessing takes milliseconds where compiling takes seconds.
+/// A variant's identity: MD4 of what its entry point leads to in the preprocessed source, the
+/// entry point, profile and flags. Variants with the same key compile to the same program, so a
+/// stage compiles each key once and the cache is keyed by it. Preprocessing takes milliseconds
+/// where compiling takes seconds.
 pub fn variant_key(env: &Environment, req: &VariantRequest<'_>) -> Result<[u8; 16], String> {
     let text = d3d::preprocess(
         &full_source(req),
@@ -308,7 +309,7 @@ pub fn variant_key(env: &Environment, req: &VariantRequest<'_>) -> Result<[u8; 1
 fn key_of(text: &[u8], req: &VariantRequest<'_>) -> [u8; 16] {
     md4(&[
         CACHE_VERSION,
-        text,
+        reachable(&String::from_utf8_lossy(text), req.entry).as_bytes(),
         req.entry.as_bytes(),
         profile(req.stage, req.target).as_bytes(),
         &d3d::COMPILE_BACKWARDS_COMPATIBILITY.to_le_bytes(),
@@ -335,7 +336,7 @@ impl FileHashes {
     }
 }
 
-const INPUTS_VERSION: &[u8] = b"unity-variant-inputs-1";
+const INPUTS_VERSION: &[u8] = b"unity-variant-inputs-2";
 
 /// Hash of everything [`variant_key`] preprocesses except the include files' contents.
 fn inputs_key(env: &Environment, req: &VariantRequest<'_>) -> [u8; 16] {

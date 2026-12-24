@@ -13,6 +13,7 @@ pub mod blob;
 pub mod dxbc;
 pub mod entries;
 pub mod patch;
+mod reach;
 
 #[cfg(windows)]
 pub mod d3d;

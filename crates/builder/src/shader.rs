@@ -903,8 +903,8 @@ type CompiledPass = Result<Vec<Vec<Program>>, String>;
 /// Compiles every variant of every planned pass in one pool, fragment stages first (they are
 /// the expensive ones: a locked Poiyomi ForwardBase fragment takes seconds, a vertex stage
 /// a tenth of that), so no stage waits for another's stragglers. Returns the programs per pass,
-/// per stage, in variant order, or why a pass doesn't compile. Variants that preprocess to the
-/// same text are compiled once.
+/// per stage, in variant order, or why a pass doesn't compile. Variants with the same
+/// [`variant_key`] are compiled once.
 fn compile_passes(plans: &[PassPlan<'_>], table: &KeywordTable) -> Vec<CompiledPass> {
     let mut jobs: Vec<(usize, usize, usize)> = Vec::new();
     for (p, plan) in plans.iter().enumerate() {
@@ -945,16 +945,20 @@ fn compile_passes(plans: &[PassPlan<'_>], table: &KeywordTable) -> Vec<CompiledP
         .iter()
         .map(|p| Ok(p.stages.iter().map(|_| Vec::new()).collect()))
         .collect();
-    for (&(p, s, _), key) in jobs.iter().zip(&keys) {
-        let program = key.as_ref().map_err(Clone::clone);
-        match program.and_then(|k| by_key[k].clone()) {
-            Ok(program) => {
-                if let Ok(stages) = &mut out[p] {
-                    stages[s].push(program);
-                }
-            }
-            Err(e) if out[p].is_ok() => out[p] = Err(e),
-            Err(_) => {}
+    for (job, key) in jobs.iter().zip(&keys) {
+        let &(p, s, _) = job;
+        let Ok(stages) = &mut out[p] else { continue };
+        let program = match key {
+            Err(e) => Err(e.clone()),
+            Ok(k) => by_key[k].clone().or_else(|_| {
+                // The one compiled for all may have failed over code that only it has.
+                let (unit, st, v) = request(job);
+                unit.compile_keyed(st.stage, &st.entry, &st.variants, v, table, k)
+            }),
+        };
+        match program {
+            Ok(program) => stages[s].push(program),
+            Err(e) => out[p] = Err(e),
         }
     }
     out
