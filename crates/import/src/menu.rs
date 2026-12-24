@@ -2,10 +2,27 @@
 //! action menu, as a tree of menus linked by sub-menu controls.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
+use crate::avatar::{object_key, split_object_key};
 use crate::controller::{f32_of, i64_of, reference, str_of};
 use crate::project::Project;
-use crate::yaml::Node;
+use crate::yaml::{Document, Node};
+
+/// File ID of the menu of a file with one menu.
+pub const MENU_FILE_ID: i64 = 11_400_000;
+
+/// What [`Menu::guid`] calls a menu: its file's GUID, and `guid:file ID` for one that shares its
+/// file with other objects.
+pub fn menu_key(guid: &str, file_id: i64) -> String {
+    object_key(guid, file_id, MENU_FILE_ID)
+}
+
+/// The [`menu_key`] of the menu a field of the file `within` names.
+pub(crate) fn menu_reference(n: Option<&Node>, within: Option<&str>) -> Option<String> {
+    let (id, guid) = reference(n)?;
+    Some(menu_key(guid.as_deref().or(within)?, id))
+}
 
 /// VRChat shows at most this many controls in one menu.
 pub const MAX_CONTROLS: usize = 8;
@@ -162,7 +179,7 @@ impl MenuControl {
 /// One menu asset.
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Menu {
-    /// Asset GUID; `None` for menus created in the editor.
+    /// [`menu_key`]; `None` for menus created in the editor.
     pub guid: Option<String>,
     pub name: String,
     pub controls: Vec<MenuControl>,
@@ -220,7 +237,7 @@ impl MenuTree {
     }
 }
 
-/// A parsed menu whose sub-menus are still GUIDs.
+/// A parsed menu whose sub-menus are still keys.
 struct RawMenu {
     name: String,
     controls: Vec<(MenuControl, Option<String>)>,
@@ -231,7 +248,7 @@ fn guid(n: Option<&Node>) -> Option<String> {
     reference(n).and_then(|r| r.1)
 }
 
-fn parse_menu(body: &Node) -> RawMenu {
+fn parse_menu(body: &Node, file: &str) -> RawMenu {
     let mut warnings = Vec::new();
     let name = str_of(body, "m_Name");
     let mut controls = Vec::new();
@@ -283,7 +300,7 @@ fn parse_menu(body: &Node) -> RawMenu {
             MenuLabel::default(),
         );
         let sub = (ty == ControlType::SubMenu)
-            .then(|| guid(c.get("subMenu")))
+            .then(|| menu_reference(c.get("subMenu"), Some(file)))
             .flatten();
         controls.push((control, sub));
     }
@@ -294,18 +311,22 @@ fn parse_menu(body: &Node) -> RawMenu {
     }
 }
 
-/// Loads the menu tree rooted at the menu asset `root_guid`, following sub-menus.
+/// Loads the menu tree rooted at the menu `root` (a [`menu_key`]), following sub-menus.
 /// Missing or unreadable sub-menus become warnings and leave the control unlinked.
-pub fn expressions_menu(project: &Project, root_guid: &str) -> Result<MenuTree, String> {
-    load(root_guid, |g| {
-        let docs = project
-            .documents(g)?
-            .ok_or_else(|| format!("{g} has no data"))?;
-        let doc = docs
-            .into_iter()
-            .find(|d| d.class_id == 114 && d.body.get("controls").is_some())
-            .ok_or_else(|| format!("{g} is not an expressions menu"))?;
-        let mut raw = parse_menu(&doc.body);
+pub fn expressions_menu(project: &Project, root: &str) -> Result<MenuTree, String> {
+    let mut files: HashMap<String, Vec<Document>> = HashMap::new();
+    load(root, |key| {
+        let (g, id) = split_object_key(key);
+        let docs = match files.entry(g.to_owned()) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert(
+                project
+                    .documents(g)?
+                    .ok_or_else(|| format!("{g} has no data"))?,
+            ),
+        };
+        let doc = menu_document(docs, id).ok_or_else(|| format!("{key} is not a menu"))?;
+        let mut raw = parse_menu(&doc.body, g);
         if raw.name.is_empty() {
             raw.name = project
                 .assets
@@ -322,6 +343,13 @@ pub fn expressions_menu(project: &Project, root_guid: &str) -> Result<MenuTree, 
         }
         Ok(raw)
     })
+}
+
+/// The document of a file's menu `id`, or of its first one.
+fn menu_document(docs: &[Document], id: Option<i64>) -> Option<&Document> {
+    docs.iter()
+        .filter(|d| d.class_id == 114 && d.body.get("controls").is_some())
+        .find(|d| id.is_none_or(|id| d.file_id == id))
 }
 
 fn load(
@@ -456,7 +484,7 @@ MonoBehaviour:
             _ => return Err("missing".into()),
         };
         let docs = crate::yaml::parse(text).map_err(|e| e.to_string())?;
-        Ok(parse_menu(&docs[0].body))
+        Ok(parse_menu(&docs[0].body, g))
     }
 
     #[test]

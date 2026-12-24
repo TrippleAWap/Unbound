@@ -2,8 +2,11 @@
 
 use std::collections::HashSet;
 
+use import::avatar::split_object_key;
 use import::controller::ExpressionParameter;
-use import::menu::{ControlType, MAX_CONTROLS, Menu, MenuControl, MenuLabel, MenuTree};
+use import::menu::{
+    ControlType, MAX_CONTROLS, MENU_FILE_ID as MAIN, Menu, MenuControl, MenuLabel, MenuTree,
+};
 use import::sdk::{SDK3A, script_ref};
 use import::yaml::Node;
 use import::yaml_edit::{YamlFile, asset_ref, flag, float, local_ref, map_of, text};
@@ -11,9 +14,6 @@ use import::yaml_edit::{YamlFile, asset_ref, flag, float, local_ref, map_of, tex
 use crate::assets::{self, template};
 use crate::session::param_bits;
 use crate::{MAX_PARAMETER_BITS, Session};
-
-/// File ID of the object of a `.asset` file.
-const MAIN: i64 = 11_400_000;
 
 fn icon(guid: &Option<String>) -> Node {
     match guid {
@@ -168,13 +168,13 @@ m_EditorHideFlags: 0
         // Assets for the new menus first: controls refer to them.
         for i in 0..new.menus.len() {
             let m = &new.menus[i];
-            let exists = |g: &String| self.project.assets.contains_key(g);
+            let exists = |g: &String| self.project.assets.contains_key(split_object_key(g).0);
             if m.guid.as_ref().is_some_and(exists) {
                 continue;
             }
             let name = if m.name.is_empty() { "Menu" } else { &m.name };
             let (path, free) = self.new_asset(name, "asset");
-            let guid = m.guid.clone().unwrap_or(free);
+            let guid = (m.guid.as_deref()).map_or(free, |g| split_object_key(g).0.to_owned());
             let mut b = self.sdk_object("VRCExpressionsMenu", &path)?;
             b.set("controls", Node::Seq(Vec::new()));
             let mut y = YamlFile::new();
@@ -184,8 +184,9 @@ m_EditorHideFlags: 0
         }
         let old = self.menu.clone();
         for m in &new.menus {
-            let guid = m.guid.as_ref().expect("set above");
-            let was = old.menus.iter().find(|o| o.guid.as_ref() == Some(guid));
+            let key = m.guid.as_ref().expect("set above");
+            let was = old.menus.iter().find(|o| o.guid.as_ref() == Some(key));
+            let (guid, id) = split_object_key(key);
             let same_controls = was.is_some_and(|o| {
                 o.controls.len() == m.controls.len()
                     && o.controls
@@ -199,7 +200,7 @@ m_EditorHideFlags: 0
             }
             let olds: &[MenuControl] = was.map_or(&[], |o| &o.controls);
             self.edit_asset(guid, |y| {
-                let id = object_with(y, "controls")?;
+                let id = id.map_or_else(|| object_with(y, "controls"), Ok)?;
                 y.edit(id, |b| {
                     if !same_name {
                         b.set("m_Name", text(&m.name));
@@ -219,13 +220,14 @@ m_EditorHideFlags: 0
                         let sub = opens(&new, c);
                         let Some(j) = from else {
                             let mut n = named(&c.name);
-                            write_control(&mut n, c, sub, None);
+                            write_control(&mut n, c, (sub, guid), None);
                             list.push(n);
                             continue;
                         };
                         let mut n = nodes[j].clone();
                         if !unchanged((&old, &olds[j]), (&new, c)) {
-                            write_control(&mut n, c, sub, Some((&olds[j], opens(&old, &olds[j]))));
+                            let was = (&olds[j], opens(&old, &olds[j]));
+                            write_control(&mut n, c, (sub, guid), Some(was));
                         }
                         list.push(n);
                     }
@@ -238,7 +240,7 @@ m_EditorHideFlags: 0
         if d.and_then(|d| d.expressions_menu.as_ref()) != Some(&root) {
             self.edit_descriptor(|b| {
                 b.set("customExpressions", text(1));
-                b.set("expressionsMenu", asset_ref(MAIN, &root, 2));
+                b.set("expressionsMenu", menu_ref(&root, None));
                 Ok(())
             })?;
         }
@@ -257,7 +259,18 @@ fn object_with(y: &YamlFile, field: &str) -> Result<i64, String> {
         .ok_or_else(|| format!("no object with {field}"))
 }
 
-/// The GUID of the sub-menu a control opens.
+/// A reference to the menu `key` from a field of the file `within`.
+fn menu_ref(key: &str, within: Option<&str>) -> Node {
+    let (guid, id) = split_object_key(key);
+    let id = id.unwrap_or(MAIN);
+    if within == Some(guid) {
+        local_ref(id)
+    } else {
+        asset_ref(id, guid, 2)
+    }
+}
+
+/// The key of the sub-menu a control opens.
 fn opens<'t>(t: &'t MenuTree, c: &MenuControl) -> Option<&'t String> {
     c.sub_menu.and_then(|s| t.menus[s].guid.as_ref())
 }
@@ -318,11 +331,11 @@ fn reachable(t: MenuTree) -> MenuTree {
     }
 }
 
-/// Writes a control's fields over `n`. `old`: what `n` read as, and the sub-menu it opened.
+/// Writes a control's fields over `n`; `sub`: the sub-menu it opens and the file it is in. `old`: what `n` read as, and the sub-menu it opened.
 fn write_control(
     n: &mut Node,
     c: &MenuControl,
-    sub: Option<&String>,
+    (sub, file): (Option<&String>, &str),
     old: Option<(&MenuControl, Option<&String>)>,
 ) {
     let is = |f: &dyn Fn(&MenuControl) -> bool| old.is_some_and(|(o, _)| f(o));
@@ -338,7 +351,7 @@ fn write_control(
     // A sub-menu that isn't in the package reads as none; its reference stays unless the
     // control became something else.
     let kept = old.is_some_and(|(o, s)| s == sub && o.ty == c.ty) && c.ty == ControlType::SubMenu;
-    let r = sub.map_or_else(|| local_ref(0), |g| asset_ref(MAIN, g, 2));
+    let r = sub.map_or_else(|| local_ref(0), |key| menu_ref(key, Some(file)));
     update(n, "subMenu", kept, r);
     let kept = is(&|o| o.sub_parameters == c.sub_parameters);
     let list = c.sub_parameters.iter().map(|p| named(p)).collect();

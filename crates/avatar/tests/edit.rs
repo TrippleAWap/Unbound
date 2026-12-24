@@ -697,3 +697,56 @@ fn materials_that_share_a_file_stay_apart() {
     );
     assert_eq!(reread(&s).renderers, s.avatar().renderers);
 }
+
+/// As Modular Avatar leaves it: the parameters and two menus in one file.
+#[test]
+fn menus_that_share_a_file_stay_apart() {
+    let menu = |id: i64, name: &str, sub: &str| {
+        format!(
+            "--- !u!114 &{id}\nMonoBehaviour:\n  m_Name: {name}\n  controls:\n  - name: {name} control\n    type: {}\n    parameter: {{name: }}\n    value: 1\n    subMenu: {sub}\n",
+            if sub.contains("fileID: 0") { 101 } else { 103 }
+        )
+    };
+    let file = "5".repeat(32);
+    let assets = BTreeMap::from([
+        (
+            PREFAB_GUID.to_string(),
+            asset(
+                PREFAB,
+                &prefab().replace(
+                    "expressionsMenu: {fileID: 0}",
+                    &format!("expressionsMenu: {{fileID: 7, guid: {file}, type: 2}}"),
+                ),
+            ),
+        ),
+        (
+            file.clone(),
+            asset(
+                "Assets/All.asset",
+                &[
+                    "%YAML 1.1\n",
+                    &menu(8, "Hats", "{fileID: 0}"),
+                    &menu(7, "Root", "{fileID: 8}"),
+                ]
+                .concat(),
+            ),
+        ),
+    ]);
+    let package = Path::new("nowhere/Bot.unitypackage");
+    let mut s = Session::new(Project::from_assets(assets), package, PREFAB, None).unwrap();
+    let names = |t: &import::menu::MenuTree| -> Vec<String> {
+        t.menus.iter().map(|m| m.name.clone()).collect()
+    };
+    assert_eq!(names(s.menu()), ["Root", "Hats"]);
+    assert_eq!(s.menu().menus[0].controls[0].sub_menu, Some(1));
+
+    let mut t = s.menu().clone();
+    let mut back = MenuControl::new(ControlType::SubMenu, "Back");
+    back.sub_menu = Some(0);
+    t.menus[1].controls.push(back);
+    s.apply(Op::SetMenus { menus: t }).unwrap();
+    let read = expressions_menu(s.project(), &format!("{file}:7")).unwrap();
+    assert_eq!(names(&read), ["Root", "Hats"]);
+    assert_eq!(read.menus[0].controls.len(), 1);
+    assert_eq!(read.menus[1].controls[1].sub_menu, Some(0));
+}

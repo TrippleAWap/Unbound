@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use import::avatar::material_key;
+use import::menu::menu_key;
 use import::project::Project;
 use import::unitypackage::PackageAsset;
 use import::yaml::{Document, Node};
@@ -128,6 +129,12 @@ pub(super) fn asset(body: &Node, field: &str) -> Option<String> {
 pub(super) fn material(field: Option<&Node>) -> Option<String> {
     let (id, guid) = reference(field)?;
     Some(material_key(guid?, id))
+}
+
+/// The [`menu_key`] of the menu asset a field names.
+pub(super) fn menu_asset(body: &Node, field: &str) -> Option<String> {
+    let (id, guid) = reference(body.get(field))?;
+    Some(menu_key(guid?, id))
 }
 
 pub(super) fn string<'n>(body: &'n Node, field: &str) -> &'n str {

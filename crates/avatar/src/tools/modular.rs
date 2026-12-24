@@ -11,7 +11,7 @@ use super::animators::{ANIMATOR, Animators, Merge, Work};
 use super::armature::{Align, Joined, Rule, join};
 use super::condition::Condition;
 use super::cutting::{Sections, has_shape};
-use super::docs::{asset, boolean, integer, items, local, material, number, string};
+use super::docs::{asset, boolean, integer, items, local, material, menu_asset, number, string};
 use super::effects::{Binding, Effect, Reaction, Shapes, Value, animated_objects, renderer};
 use super::menu::{Menus, rename_control};
 use super::scene::{Pose, Scene};
@@ -472,7 +472,7 @@ impl Installing<'_, '_> {
         }
         let scene = &*self.w.scene;
         if let Some(b) = component_of(scene, n, MENU_ITEM) {
-            let sub = asset(b.get("Control").unwrap_or(b), "subMenu");
+            let sub = menu_asset(b.get("Control").unwrap_or(b), "subMenu");
             let from_asset = !boolean(b, "MenuSource");
             let folder = scene.target(b, "menuSource_otherObjectChildren");
             let folder = folder.unwrap_or(n);
@@ -524,7 +524,7 @@ impl Installing<'_, '_> {
             self.add_source(n, menu);
             return;
         }
-        let Some(guid) = asset(body(self.w.scene, installer), "menuToAppend") else {
+        let Some(guid) = menu_asset(body(self.w.scene, installer), "menuToAppend") else {
             return;
         };
         let rename = |p: &str| self.renames.at(self.w.scene, n, p);
@@ -562,7 +562,7 @@ pub(super) fn install_menus(w: &mut Work<'_>, menus: &mut Menus, items: &Items, 
         let before = waiting.len();
         let mut later = Vec::new();
         for id in waiting {
-            let target = asset(body(i.w.scene, id), "installTargetMenu");
+            let target = menu_asset(body(i.w.scene, id), "installTargetMenu");
             let into = match &target {
                 None => vec![i.menus.tree.root],
                 Some(g) => i.menus.copies(g).to_vec(),

@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use import::avatar::{material_key, split_material_key};
+use import::avatar::{material_key, split_object_key};
 use import::controller::{ExpressionParameter, expression_parameters};
 use import::menu::{ControlType, MenuControl};
 use import::project::Project;
@@ -135,7 +135,7 @@ fn wrapped_material(n: &Node, field: &str) -> Option<String> {
     let w = n.get(field)?;
     material(w.get("objRef")).or_else(|| {
         let id = string(w, "id").split('|').next()?;
-        match split_material_key(id) {
+        match split_object_key(id) {
             (guid, Some(id)) => Some(material_key(guid, id)),
             _ => wrapped(n, field),
         }

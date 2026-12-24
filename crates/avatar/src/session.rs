@@ -5,7 +5,7 @@ use std::sync::Arc;
 use builder::typetrees::{Script, TypeTrees};
 use import::avatar::{
     Avatar, MaterialAsset, Node as AvatarNode, Renderer, material_document, material_key,
-    split_material_key,
+    split_object_key,
 };
 use import::controller::{Descriptor, ExpressionParameter, descriptor, expression_parameters};
 use import::flatten::any_document;
@@ -1272,7 +1272,7 @@ impl Session {
         if self.avatar.materials.contains_key(material) {
             return Ok(material.to_owned());
         }
-        let (file, id) = split_material_key(material);
+        let (file, id) = split_object_key(material);
         let guid = assets::find(&self.project, file)?;
         if let Some(id) = id {
             return Ok(material_key(&guid, id));
@@ -1499,7 +1499,7 @@ impl Session {
         guid: &str,
         f: impl FnOnce(&mut Node) -> Result<(), String>,
     ) -> Result<(), String> {
-        let (file, wanted) = split_material_key(guid);
+        let (file, wanted) = split_object_key(guid);
         self.edit_asset(file, |y| {
             let (_, id) = (y.ids())
                 .find(|(class, id)| *class == 21 && wanted.is_none_or(|w| w == *id))

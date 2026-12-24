@@ -46,7 +46,7 @@ pub fn asset_path(s: &Session, guid: &str) -> String {
 
 /// What the tools call a material: its path, and its file ID when others share the file.
 fn material_path(s: &Session, key: &str) -> String {
-    let (guid, id) = import::avatar::split_material_key(key);
+    let (guid, id) = import::avatar::split_object_key(key);
     let path = asset_path(s, guid);
     id.map_or(path.clone(), |id| format!("{path}:{id}"))
 }

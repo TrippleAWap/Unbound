@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+use crate::menu::menu_reference;
 use crate::project::Project;
 use crate::yaml::{Document, Node};
 
@@ -830,7 +831,7 @@ pub struct Descriptor {
     pub layers: Vec<PlayableLayer>,
     /// `expressionParameters` GUID.
     pub expression_parameters: Option<String>,
-    /// `expressionsMenu` GUID (the root of the action menu).
+    /// [`menu_key`](crate::menu::menu_key) of `expressionsMenu` (the root of the action menu).
     pub expressions_menu: Option<String>,
 }
 
@@ -846,7 +847,7 @@ pub fn descriptor(project: &Project, prefab_guid: &str) -> Result<Option<Descrip
     let n = &d.body;
     let mut out = Descriptor {
         expression_parameters: reference(n.get("expressionParameters")).and_then(|r| r.1),
-        expressions_menu: reference(n.get("expressionsMenu")).and_then(|r| r.1),
+        expressions_menu: menu_reference(n.get("expressionsMenu"), None),
         ..Default::default()
     };
     let custom = bool_of(n, "customizeAnimationLayers");

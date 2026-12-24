@@ -397,15 +397,15 @@ pub fn add_materials(
     // The materials of one file are next to each other, so each file is parsed once.
     let new = Vec::from_iter(new);
     let of_file: Vec<&[String]> = new
-        .chunk_by(|a, b| split_material_key(a).0 == split_material_key(b).0)
+        .chunk_by(|a, b| split_object_key(a).0 == split_object_key(b).0)
         .collect();
     let parsed = parallel::map(&of_file, |keys| {
-        project.documents(split_material_key(&keys[0]).0)
+        project.documents(split_object_key(&keys[0]).0)
     });
     for (keys, docs) in of_file.into_iter().zip(parsed) {
         let docs = docs.map(Option::unwrap_or_default);
         for key in keys {
-            let id = split_material_key(key).1;
+            let id = split_object_key(key).1;
             let loaded = (docs.as_ref().map_err(String::clone))
                 .and_then(|d| material_from_documents(project, d, id));
             match loaded {
@@ -492,16 +492,21 @@ const MATERIAL_FILE_ID: i64 = 2_100_000;
 /// What [`Avatar::materials`] calls a material: its file's GUID, and `guid:file ID` for one that
 /// shares its file with other objects.
 pub fn material_key(guid: &str, file_id: i64) -> String {
-    if file_id == MATERIAL_FILE_ID {
+    object_key(guid, file_id, MATERIAL_FILE_ID)
+}
+
+/// An object of a file: the file's GUID if it is the file's `main` one, else `guid:file ID`.
+pub fn object_key(guid: &str, file_id: i64, main: i64) -> String {
+    if file_id == main {
         guid.to_owned()
     } else {
         format!("{guid}:{file_id}")
     }
 }
 
-/// The file of a [`material_key`] (or of a path written the same way), and the file ID if it
+/// The file of an [`object_key`] (or of a path written the same way), and the file ID if it
 /// has one.
-pub fn split_material_key(key: &str) -> (&str, Option<i64>) {
+pub fn split_object_key(key: &str) -> (&str, Option<i64>) {
     match key.rsplit_once(':').map(|(file, id)| (file, id.parse())) {
         Some((file, Ok(id))) => (file, Some(id)),
         _ => (key, None),
@@ -510,7 +515,7 @@ pub fn split_material_key(key: &str) -> (&str, Option<i64>) {
 
 /// Decodes a material by its [`material_key`] and resolves its references.
 pub fn load_material(project: &mut Project, key: &str) -> Result<MaterialAsset, String> {
-    let (guid, id) = split_material_key(key);
+    let (guid, id) = split_object_key(key);
     let docs = project.documents(guid)?.unwrap_or_default();
     material_from_documents(project, &docs, id)
 }
