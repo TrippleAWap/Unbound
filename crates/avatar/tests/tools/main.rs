@@ -190,7 +190,7 @@ impl Prefab {
             .map(|b| format!("  - {{fileID: {b}1}}\n"))
             .collect();
         let fields = format!(
-            "  m_Materials:\n  - {{fileID: 2100000, guid: {RED}, type: 2}}\n  m_Mesh: {{fileID: 4300000, guid: {MESH}, type: 2}}\n  m_Bones:\n{list}  m_BlendShapeWeights:\n  - 0\n  - 0\n  m_RootBone: {{fileID: {}1}}\n",
+            "  serializedVersion: 2\n  m_Materials:\n  - {{fileID: 2100000, guid: {RED}, type: 2}}\n  m_Mesh: {{fileID: 4300000, guid: {MESH}, type: 2}}\n  m_Bones:\n{list}  m_BlendShapeWeights:\n  - 0\n  - 0\n  m_RootBone: {{fileID: {}1}}\n",
             bones[0]
         );
         let list = &mut self.objects[n - 1].components;
@@ -205,7 +205,7 @@ impl Prefab {
                 .map(|c| format!("  - component: {{fileID: {}}}\n", n * 10 + 2 + c))
                 .collect();
             out += &format!(
-                "--- !u!1 &{n}0\nGameObject:\n  m_Component:\n  - component: {{fileID: {n}1}}\n{parts}  m_Name: {}\n  m_TagString: {}\n  m_IsActive: {}\n",
+                "--- !u!1 &{n}0\nGameObject:\n  serializedVersion: 6\n  m_Component:\n  - component: {{fileID: {n}1}}\n{parts}  m_Name: {}\n  m_TagString: {}\n  m_IsActive: {}\n",
                 o.name,
                 o.tag,
                 u8::from(o.active)
@@ -299,7 +299,7 @@ type Assets = BTreeMap<String, PackageAsset>;
 fn assets(path: &str, prefab: &Prefab) -> Assets {
     let material = |name: &str| {
         let text = format!(
-            "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!21 &2100000\nMaterial:\n  m_Name: {name}\n  m_Shader: {{fileID: 0}}\n  m_SavedProperties:\n    serializedVersion: 3\n    m_TexEnvs: []\n    m_Floats:\n    - _Glow: 0.25\n    m_Colors: []\n"
+            "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!21 &2100000\nMaterial:\n  serializedVersion: 8\n  m_Name: {name}\n  m_Shader: {{fileID: 0}}\n  m_SavedProperties:\n    serializedVersion: 3\n    m_TexEnvs: []\n    m_Floats:\n    - _Glow: 0.25\n    m_Colors: []\n"
         );
         asset(&format!("Assets/{name}.mat"), text.into_bytes())
     };
