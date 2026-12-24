@@ -3,7 +3,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use builder::typetrees::{Script, TypeTrees};
-use import::avatar::{Avatar, MaterialAsset, Node as AvatarNode, Renderer};
+use import::avatar::{
+    Avatar, MaterialAsset, Node as AvatarNode, Renderer, material_document, material_key,
+    split_material_key,
+};
 use import::controller::{Descriptor, ExpressionParameter, descriptor, expression_parameters};
 use import::flatten::any_document;
 use import::menu::{MenuTree, expressions_menu};
@@ -11,7 +14,7 @@ use import::project::Project;
 use import::sdk::{self, CONSTRAINT, CONTACT, PHYSBONE, SDK3A};
 use import::unitypackage::PackageAsset;
 use import::yaml::{Document, Node};
-use import::yaml_edit::{YamlFile, asset_ref, color, flag, float, local_ref, map_of, text, vector};
+use import::yaml_edit::{YamlFile, color, flag, float, local_ref, map_of, text, vector};
 use serde_json::{Value, json};
 use shaderlab::{Property, PropertyKind};
 use unity_assets::typehash::script_file_id;
@@ -658,7 +661,7 @@ impl Session {
                 texture,
             } => self.set_texture(material, property, texture.as_deref())?,
             Op::SetRenderQueue { material, queue } => {
-                let guid = assets::find(&self.project, material)?;
+                let guid = self.find_material(material)?;
                 if !(-1..=5000).contains(queue) {
                     return Err("render queues go from 0 to 5000 (−1: the shader's)".into());
                 }
@@ -860,16 +863,14 @@ impl Session {
         material: &str,
     ) -> Result<(), String> {
         let r = self.find_renderer(object)?;
-        let guid = assets::find(&self.project, material)?;
-        if !self.project.assets[&guid].path.ends_with(".mat") {
-            return Err(format!("{material} is not a material"));
-        }
+        let guid = self.find_material(material)?;
         let count = self.avatar.renderers[r].materials.len();
         if slot >= count {
             return Err(format!("{object} has {count} material slots"));
         }
         if !self.avatar.materials.contains_key(&guid) {
-            let m = import::avatar::load_material(Arc::make_mut(&mut self.project), &guid)?;
+            let m = import::avatar::load_material(Arc::make_mut(&mut self.project), &guid)
+                .map_err(|_| format!("{material} is not a material"))?;
             // Stays loaded after an undo; nothing uses it then.
             self.avatar.materials.insert(guid.clone(), m);
         }
@@ -878,7 +879,7 @@ impl Session {
             *b.entry("m_Materials")
                 .items_mut()
                 .get_mut(slot)
-                .ok_or("no such material slot")? = asset_ref(2_100_000, &guid, 2);
+                .ok_or("no such material slot")? = assets::material_reference(&guid);
             Ok(())
         })?;
         self.avatar.renderers[r].materials[slot] = Some(guid);
@@ -1265,6 +1266,25 @@ impl Session {
 
     // ---- Materials ----
 
+    /// The [`import::avatar::material_key`] of a material named by it, by its file's path or by
+    /// `path:file ID`.
+    fn find_material(&self, material: &str) -> Result<String, String> {
+        if self.avatar.materials.contains_key(material) {
+            return Ok(material.to_owned());
+        }
+        let (file, id) = split_material_key(material);
+        let guid = assets::find(&self.project, file)?;
+        if let Some(id) = id {
+            return Ok(material_key(&guid, id));
+        }
+        if self.avatar.materials.contains_key(&guid) {
+            return Ok(guid);
+        }
+        let docs = self.project.documents(&guid)?.unwrap_or_default();
+        let first = material_document(&docs, None);
+        Ok(first.map_or(guid.clone(), |d| material_key(&guid, d.file_id)))
+    }
+
     fn material(&mut self, guid: &str) -> Result<MaterialAsset, String> {
         match self.avatar.materials.get(guid) {
             Some(m) => Ok(m.clone()),
@@ -1296,7 +1316,7 @@ impl Session {
     /// A material's properties in its shader's order; what the material itself holds when the
     /// shader is not in the package.
     pub fn material_properties(&mut self, material: &str) -> Result<Vec<MaterialProperty>, String> {
-        let guid = assets::find(&self.project, material)?;
+        let guid = self.find_material(material)?;
         let m = self.material(&guid)?;
         let declared = self.shader_properties(m.shader.as_deref());
         let mat = &m.material;
@@ -1373,7 +1393,7 @@ impl Session {
         value: PropertyValue,
         notes: &mut Vec<String>,
     ) -> Result<(), String> {
-        let guid = assets::find(&self.project, material)?;
+        let guid = self.find_material(material)?;
         let p = self.property(&guid, name)?;
         let finite = match value {
             PropertyValue::Number(x) => x.is_finite(),
@@ -1442,7 +1462,7 @@ impl Session {
         name: &str,
         texture: Option<&str>,
     ) -> Result<(), String> {
-        let guid = assets::find(&self.project, material)?;
+        let guid = self.find_material(material)?;
         let p = self.property(&guid, name)?;
         if !matches!(p.kind, PropertyKind::Texture(_)) {
             return Err(format!("{name} is not a texture"));
@@ -1479,8 +1499,11 @@ impl Session {
         guid: &str,
         f: impl FnOnce(&mut Node) -> Result<(), String>,
     ) -> Result<(), String> {
-        self.edit_asset(guid, |y| {
-            let (_, id) = y.ids().find(|(c, _)| *c == 21).ok_or("not a material")?;
+        let (file, wanted) = split_material_key(guid);
+        self.edit_asset(file, |y| {
+            let (_, id) = (y.ids())
+                .find(|(class, id)| *class == 21 && wanted.is_none_or(|w| w == *id))
+                .ok_or("not a material")?;
             y.edit(id, f)
         })?;
         let m = import::avatar::load_material(Arc::make_mut(&mut self.project), guid)?;

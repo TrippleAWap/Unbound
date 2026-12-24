@@ -44,6 +44,13 @@ pub fn asset_path(s: &Session, guid: &str) -> String {
     a.map_or_else(|| guid.to_string(), |a| a.path.clone())
 }
 
+/// What the tools call a material: its path, and its file ID when others share the file.
+fn material_path(s: &Session, key: &str) -> String {
+    let (guid, id) = import::avatar::split_material_key(key);
+    let path = asset_path(s, guid);
+    id.map_or(path.clone(), |id| format!("{path}:{id}"))
+}
+
 pub fn summary(s: &Session) -> Value {
     let av = s.avatar();
     let bits: u32 = s.parameters().iter().map(param_bits).sum();
@@ -169,7 +176,7 @@ pub fn object(s: &Session, n: usize) -> Value {
             .collect();
         let mesh = r.mesh.as_ref().and_then(|(g, _)| av.meshes.get(g));
         let materials = r.materials.iter().map(|g| match g {
-            Some(g) => json!(asset_path(s, g)),
+            Some(g) => json!(material_path(s, g)),
             None => Value::Null,
         });
         out["renderer"] = json!({
@@ -235,7 +242,7 @@ pub fn materials(s: &Session) -> Value {
             })
             .collect();
         json!({
-            "material": asset_path(s, g),
+            "material": material_path(s, g),
             "shader": m.shader.as_deref().map(|g| asset_path(s, g)),
             "used_by": users,
         })

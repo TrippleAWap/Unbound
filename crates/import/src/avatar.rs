@@ -84,7 +84,7 @@ pub struct Avatar {
     pub renderers: Vec<Renderer>,
     /// Meshes by GUID; copies of an avatar share them.
     pub meshes: BTreeMap<String, Arc<Mesh>>,
-    /// Materials by GUID.
+    /// Materials by [`material_key`].
     pub materials: BTreeMap<String, MaterialAsset>,
     /// GUID of the Avatar asset on the root Animator (humanoid definition).
     pub animator_avatar: Option<String>,
@@ -272,7 +272,7 @@ pub fn reload(
                 .base
                 .materials
                 .iter()
-                .map(|m| guid_of(project, m))
+                .map(|m| Some(material_key(&guid_of(project, m)?, m.path_id)))
                 .collect(),
             skinned: true,
             blend_shape_weights: smr.blend_shape_weights.clone(),
@@ -301,7 +301,7 @@ pub fn reload(
                 .base
                 .materials
                 .iter()
-                .map(|m| guid_of(project, m))
+                .map(|m| Some(material_key(&guid_of(project, m)?, m.path_id)))
                 .collect(),
             skinned: false,
             blend_shape_weights: Vec::new(),
@@ -374,12 +374,12 @@ pub fn reload(
             Err(e) => av.warnings.push(format!("mesh {g}: {e}")),
         }
     }
-    let mat_guids: Vec<String> = av
+    let used: Vec<String> = av
         .renderers
         .iter()
         .flat_map(|r| r.materials.iter().flatten().cloned())
         .collect();
-    add_materials(project, &mut av, mat_guids);
+    add_materials(project, &mut av, used);
     Ok(av)
 }
 
@@ -388,20 +388,32 @@ pub fn reload(
 pub fn add_materials(
     project: &mut Project,
     av: &mut Avatar,
-    guids: impl IntoIterator<Item = String>,
+    keys: impl IntoIterator<Item = String>,
 ) {
-    let new: BTreeSet<String> = guids
+    let new: BTreeSet<String> = keys
         .into_iter()
-        .filter(|g| !av.materials.contains_key(g))
+        .filter(|k| !av.materials.contains_key(k))
         .collect();
+    // The materials of one file are next to each other, so each file is parsed once.
     let new = Vec::from_iter(new);
-    let parsed = parallel::map(&new, |g| project.documents(g));
-    for (g, docs) in new.into_iter().zip(parsed) {
-        match docs.and_then(|d| material_from_documents(project, &d.unwrap_or_default())) {
-            Ok(m) => {
-                av.materials.insert(g, m);
+    let of_file: Vec<&[String]> = new
+        .chunk_by(|a, b| split_material_key(a).0 == split_material_key(b).0)
+        .collect();
+    let parsed = parallel::map(&of_file, |keys| {
+        project.documents(split_material_key(&keys[0]).0)
+    });
+    for (keys, docs) in of_file.into_iter().zip(parsed) {
+        let docs = docs.map(Option::unwrap_or_default);
+        for key in keys {
+            let id = split_material_key(key).1;
+            let loaded = (docs.as_ref().map_err(String::clone))
+                .and_then(|d| material_from_documents(project, d, id));
+            match loaded {
+                Ok(m) => {
+                    av.materials.insert(key.clone(), m);
+                }
+                Err(e) => av.warnings.push(format!("material {key}: {e}")),
             }
-            Err(e) => av.warnings.push(format!("material {g}: {e}")),
         }
     }
 }
@@ -474,22 +486,49 @@ fn mesh_from_objects(objects: &[Object]) -> Result<Mesh, String> {
     Mesh::from_value(value(o)?, Endian::Little, None).map_err(|e| e.to_string())
 }
 
-/// Decodes the Material in a `.mat` file and resolves its references.
-pub fn load_material(project: &mut Project, guid: &str) -> Result<MaterialAsset, String> {
+/// The file ID of the material in a `.mat` file.
+const MATERIAL_FILE_ID: i64 = 2_100_000;
+
+/// What [`Avatar::materials`] calls a material: its file's GUID, and `guid:file ID` for one that
+/// shares its file with other objects.
+pub fn material_key(guid: &str, file_id: i64) -> String {
+    if file_id == MATERIAL_FILE_ID {
+        guid.to_owned()
+    } else {
+        format!("{guid}:{file_id}")
+    }
+}
+
+/// The file of a [`material_key`] (or of a path written the same way), and the file ID if it
+/// has one.
+pub fn split_material_key(key: &str) -> (&str, Option<i64>) {
+    match key.rsplit_once(':').map(|(file, id)| (file, id.parse())) {
+        Some((file, Ok(id))) => (file, Some(id)),
+        _ => (key, None),
+    }
+}
+
+/// Decodes a material by its [`material_key`] and resolves its references.
+pub fn load_material(project: &mut Project, key: &str) -> Result<MaterialAsset, String> {
+    let (guid, id) = split_material_key(key);
     let docs = project.documents(guid)?.unwrap_or_default();
-    material_from_documents(project, &docs)
+    material_from_documents(project, &docs, id)
+}
+
+/// The document of a file's material `id`, or of its first one.
+pub fn material_document(docs: &[Document], id: Option<i64>) -> Option<&Document> {
+    docs.iter()
+        .find(|d| d.class_id == 21 && id.is_none_or(|id| d.file_id == id))
 }
 
 fn material_from_documents(
     project: &mut Project,
     docs: &[Document],
+    id: Option<i64>,
 ) -> Result<MaterialAsset, String> {
-    let objects = project.convert_all(docs);
-    let o = objects
-        .iter()
-        .find(|o| o.class_id == 21)
-        .ok_or("no Material in the asset")?;
-    let material = Material::from_value(value(o)?).map_err(|e| e.to_string())?;
+    let doc = material_document(docs, id).ok_or("no Material in the asset")?;
+    let o = project.convert(doc);
+    let material = Material::from_value(value(&o)?).map_err(|e| e.to_string())?;
     let shader = project
         .guid_for_file_id(i64::from(material.shader.file_id))
         .map(str::to_owned);

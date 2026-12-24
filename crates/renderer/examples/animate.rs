@@ -92,7 +92,7 @@ fn main() {
         .iter()
         .flat_map(|(_, c)| &c.pptrs)
         .filter(|(b, _)| b.attribute.starts_with("m_Materials."))
-        .flat_map(|(_, keys)| keys.iter().filter_map(|k| k.guid.clone()))
+        .flat_map(|(_, keys)| keys.iter().filter_map(|k| k.material.clone()))
         .collect();
     import::avatar::add_materials(&mut project, &mut av, swapped);
     let device =

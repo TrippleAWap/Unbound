@@ -11,7 +11,7 @@ use super::animators::{ANIMATOR, Animators, Merge, Work};
 use super::armature::{Align, Joined, Rule, join};
 use super::condition::Condition;
 use super::cutting::{Sections, has_shape};
-use super::docs::{asset, boolean, integer, items, local, number, string};
+use super::docs::{asset, boolean, integer, items, local, material, number, string};
 use super::effects::{Binding, Effect, Reaction, Shapes, Value, animated_objects, renderer};
 use super::menu::{Menus, rename_control};
 use super::scene::{Pose, Scene};
@@ -711,7 +711,7 @@ fn effects(
             for m in items(b, "m_objects") {
                 let n = object(scene, m, "Object");
                 let r = n.and_then(|n| Some((n, renderer(scene, n)?.class_id)));
-                if let (Some((n, class_id)), Some(g)) = (r, asset(m, "Material")) {
+                if let (Some((n, class_id)), Some(g)) = (r, material(m.get("Material"))) {
                     let slot = integer(m, "MaterialIndex").max(0) as usize;
                     let binding = Binding::material(n, class_id, slot);
                     out.push(effect(binding, Value::material(&g)));
@@ -722,15 +722,14 @@ fn effects(
             let top = object(scene, b, "m_root").unwrap_or(scene.root);
             let swaps: HashMap<String, String> = items(b, "m_swaps")
                 .iter()
-                .filter_map(|s| Some((asset(s, "From")?, asset(s, "To")?)))
+                .filter_map(|s| Some((material(s.get("From"))?, material(s.get("To"))?)))
                 .collect();
             for n in scene.subtree(top) {
                 let Some(r) = renderer(scene, n) else {
                     continue;
                 };
                 for (slot, m) in items(&r.body, "m_Materials").iter().enumerate() {
-                    let from = string(m, "guid");
-                    if let Some(to) = swaps.get(from) {
+                    if let Some(to) = material(Some(m)).and_then(|from| swaps.get(&from)) {
                         let binding = Binding::material(n, r.class_id, slot);
                         out.push(effect(binding, Value::material(to)));
                     }

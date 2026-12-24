@@ -26,7 +26,7 @@ pub struct AnimState {
     /// Animated material properties per avatar renderer: name → components (authored values,
     /// colors still in gamma space), unset components keep the material's value.
     pub material_props: Vec<HashMap<String, [Option<f32>; 4]>>,
-    /// Material GUID per avatar renderer and slot (`m_Materials`, swapped by PPtr curves).
+    /// Material key per avatar renderer and slot (`m_Materials`, swapped by PPtr curves).
     pub materials: Vec<Vec<Option<String>>>,
 }
 
@@ -640,7 +640,8 @@ fn sample_curves(b: &Bindings, clip: &Clip, t: f32, out: &mut Sample) -> ApplyRe
             .and_then(|n| b.renderer_by_node.get(n));
         match r {
             Some(&r) => {
-                out.objects.insert((r, slot), (keys[k].guid.clone(), 1.0));
+                out.objects
+                    .insert((r, slot), (keys[k].material.clone(), 1.0));
                 rep.applied += 1;
             }
             None => rep
@@ -1426,7 +1427,7 @@ mod tests {
             time_bits: t.to_bits(),
             file_id: 1,
             path_id: 2_100_000,
-            guid: Some(g.into()),
+            material: Some(g.into()),
         };
         let clip = Clip {
             pptrs: vec![(

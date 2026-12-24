@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use import::avatar::material_key;
 use import::project::Project;
 use import::unitypackage::PackageAsset;
 use import::yaml::{Document, Node};
@@ -121,6 +122,12 @@ pub(super) fn local(body: &Node, field: &str) -> Option<i64> {
 /// The asset a field refers to.
 pub(super) fn asset(body: &Node, field: &str) -> Option<String> {
     reference(body.get(field))?.1.map(str::to_string)
+}
+
+/// The [`material_key`] of the material a reference names.
+pub(super) fn material(field: Option<&Node>) -> Option<String> {
+    let (id, guid) = reference(field)?;
+    Some(material_key(guid?, id))
 }
 
 pub(super) fn string<'n>(body: &'n Node, field: &str) -> &'n str {

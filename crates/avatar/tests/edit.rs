@@ -633,3 +633,67 @@ fn unsaved_edits_survive_someone_elses_save() {
     assert!(b.dirty());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `Assets/Set.asset` holds two materials; the hat has the second one, then the first.
+fn open_with_materials_in_one_file() -> Session {
+    let set = MATERIAL.replace("&2100000", "&100").replace("Red", "First")
+        + &MATERIAL[MATERIAL.find("---").unwrap()..]
+            .replace("&2100000", "&200")
+            .replace("Red", "Second");
+    let set_guid = "4".repeat(32);
+    let renderer = format!(
+        "--- !u!23 &42\nMeshRenderer:\n  m_GameObject: {{fileID: 40}}\n  m_Enabled: 1\n  m_Materials:\n  - {{fileID: 200, guid: {set_guid}, type: 2}}\n  - {{fileID: 100, guid: {set_guid}, type: 2}}\n"
+    );
+    let assets = BTreeMap::from([
+        (
+            PREFAB_GUID.to_string(),
+            asset(PREFAB, &(prefab() + &renderer)),
+        ),
+        (set_guid, asset("Assets/Set.asset", &set)),
+        ("3".repeat(32), asset("Assets/Test.shader", SHADER)),
+    ]);
+    let package = Path::new("nowhere/Bot.unitypackage");
+    Session::new(Project::from_assets(assets), package, PREFAB, None).unwrap()
+}
+
+fn hat_materials(s: &Session) -> Vec<(String, Option<f32>)> {
+    let av = s.avatar();
+    let of_slot = |key: &Option<String>| {
+        let m = &av.materials[key.as_ref().unwrap()].material;
+        (m.name.clone(), m.float("_Gloss"))
+    };
+    av.renderers[0].materials.iter().map(of_slot).collect()
+}
+
+#[test]
+fn materials_that_share_a_file_stay_apart() {
+    let mut s = open_with_materials_in_one_file();
+    let named = |name: &str, gloss| (name.to_string(), Some(gloss));
+    assert_eq!(
+        hat_materials(&s),
+        [named("Second", 0.5), named("First", 0.5)]
+    );
+
+    s.apply(Op::SetMaterialProperty {
+        material: "Assets/Set.asset:200".into(),
+        property: "_Gloss".into(),
+        value: PropertyValue::Number(0.25),
+    })
+    .unwrap();
+    assert_eq!(
+        hat_materials(&s),
+        [named("Second", 0.25), named("First", 0.5)]
+    );
+
+    s.apply(Op::SetMaterialSlot {
+        object: "Hat".into(),
+        slot: 1,
+        material: "Assets/Set.asset:200".into(),
+    })
+    .unwrap();
+    assert_eq!(
+        hat_materials(&s),
+        [named("Second", 0.25), named("Second", 0.25)]
+    );
+    assert_eq!(reread(&s).renderers, s.avatar().renderers);
+}

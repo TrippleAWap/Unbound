@@ -1,5 +1,6 @@
 //! New assets and references to assets.
 
+use import::avatar::split_material_key;
 use import::project::Project;
 use import::unitypackage::PackageAsset;
 use import::yaml::{Node, parse_mapping};
@@ -140,6 +141,12 @@ pub fn holds(class: &str, path: &str) -> bool {
 /// Whether an asset can be bound as a texture.
 pub fn is_texture(path: &str) -> bool {
     main_object(path).is_some_and(|m| m.0 == 2_800_000)
+}
+
+/// A reference to a material by its key.
+pub(crate) fn material_reference(key: &str) -> Node {
+    let (guid, id) = split_material_key(key);
+    asset_ref(id.unwrap_or(2_100_000), guid, 2)
 }
 
 /// A reference to an asset's main object.

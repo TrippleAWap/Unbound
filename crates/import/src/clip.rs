@@ -466,8 +466,8 @@ pub struct PPtrKey {
     pub file_id: i64,
     /// The reference's `m_PathID` (local file ID).
     pub path_id: i64,
-    /// The referenced asset's GUID, once [`Clip::resolve`] has run.
-    pub guid: Option<String>,
+    /// The [`crate::avatar::material_key`] of the referenced asset, once [`Clip::resolve`] has run.
+    pub material: Option<String>,
 }
 
 impl PPtrKey {
@@ -602,7 +602,7 @@ impl Clip {
                         .to_bits(),
                     file_id: int("m_FileID").unwrap_or(0),
                     path_id: int("m_PathID").unwrap_or(0),
-                    guid: None,
+                    material: None,
                 });
             }
             keys.sort_by(|a, b| a.time().total_cmp(&b.time()));
@@ -822,11 +822,13 @@ impl Clip {
         n * (b - a) + a
     }
 
-    /// Fills in the GUIDs of object-reference keys.
+    /// Fills in the materials of object-reference keys.
     pub fn resolve(&mut self, project: &crate::project::Project) {
         for (_, keys) in &mut self.pptrs {
             for k in keys {
-                k.guid = project.guid_for_file_id(k.file_id).map(str::to_owned);
+                k.material = project
+                    .guid_for_file_id(k.file_id)
+                    .map(|guid| crate::avatar::material_key(guid, k.path_id));
             }
         }
     }
@@ -1145,7 +1147,7 @@ mod tests {
             time_bits: t.to_bits(),
             file_id: 0,
             path_id: 0,
-            guid: None,
+            material: None,
         };
         let keys = [k(0.5), k(1.0)];
         assert_eq!(Clip::pptr_key(&keys, 0.0), Some(0));

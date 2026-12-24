@@ -4,13 +4,13 @@ use std::collections::{HashMap, HashSet};
 
 use import::project::Project;
 use import::yaml::{Document, Node};
-use import::yaml_edit::{asset_ref, float, local_ref, map_of, text, vector};
+use import::yaml_edit::{float, local_ref, map_of, text, vector};
 
 use super::animators::{ANIMATOR, Animators, Kind, NewLayer, NewState, Work};
 use super::condition::Condition;
 use super::docs::{self, Docs, items, number, string};
 use super::scene::Scene;
-use crate::assets::template;
+use crate::assets::{material_reference, template};
 use crate::toggle::{CLIP_BODY, Curve};
 
 const GAME_OBJECT: i32 = 1;
@@ -104,8 +104,8 @@ impl Value {
         Value::Number(f32::from(u8::from(on)))
     }
 
-    pub fn material(guid: &str) -> Value {
-        Value::Asset(asset_ref(2_100_000, guid, 2))
+    pub fn material(key: &str) -> Value {
+        Value::Asset(material_reference(key))
     }
 }
 

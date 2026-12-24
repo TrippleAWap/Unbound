@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use import::avatar::{material_key, split_material_key};
 use import::controller::{ExpressionParameter, expression_parameters};
 use import::menu::{ControlType, MenuControl};
 use import::project::Project;
@@ -15,7 +16,9 @@ use super::animators::{
 use super::armature::{Align, Joined, Rule, join};
 use super::clip_text;
 use super::condition::Condition;
-use super::docs::{Docs, asset, boolean, integer, items, local, number, reference, string};
+use super::docs::{
+    Docs, asset, boolean, integer, items, local, material, number, reference, string,
+};
 use super::effects::{
     Binding, Effect, Reaction, Shapes, Value, append_curves, apply, clip, current, load_clip,
     material_value, renderer, resting_clip,
@@ -125,6 +128,18 @@ pub(super) fn delete_marked(scene: &mut Scene) {
             scene.remove(n);
         }
     }
+}
+
+/// The [`material_key`] a wrapped reference (`guid:file ID|…`) names.
+fn wrapped_material(n: &Node, field: &str) -> Option<String> {
+    let w = n.get(field)?;
+    material(w.get("objRef")).or_else(|| {
+        let id = string(w, "id").split('|').next()?;
+        match split_material_key(id) {
+            (guid, Some(id)) => Some(material_key(guid, id)),
+            _ => wrapped(n, field),
+        }
+    })
 }
 
 /// A clip that can't be boiled down to effects.
@@ -290,7 +305,7 @@ impl Reader<'_> {
                 let n = self.scene.target(a, "renderer")?;
                 let class_id = renderer(self.scene, n)?.class_id;
                 let slot = integer(a, "materialIndex").max(0) as usize;
-                let material = Value::material(&wrapped(a, "mat")?);
+                let material = Value::material(&wrapped_material(a, "mat")?);
                 vec![plain(Binding::material(n, class_id, slot), material)]
             }
             "MaterialPropertyAction" => self.material_property(a),
