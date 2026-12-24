@@ -77,6 +77,19 @@ the same way) to check all twelve.
 `crates/import/tests/controller_build.rs` compiles each controller and compares every field
 of the `ControllerConstant` (including `m_ControllerSize`) with Unity's.
 
+```powershell
+# What a user's Unity tools make of an avatar (RefTools.Build): runs the SDK's preprocess hooks
+# on the prefab and writes <dir>/<name>.txt, one line per component. RefTools.Describe writes the
+# same for a package as it is: run it on what our worker made and diff the two files.
+# -Tools: unpacked packages, joined with ';'. Avatar Optimizer needs -Graphics.
+./run-ref.ps1 ... -Method RefTools.Build -Graphics -Package <pkg> -Prefab 'Assets/Bot.prefab' `
+  -Tools '<ndmf>;<modular avatar>' -Name <name> -Out <dir>
+```
+
+VRCFury only runs in a project that has a `Packages/com.vrcfury.temp/package.json`. Leave it out of
+`-Tools` for a Modular Avatar run: a source checkout's version 0.0.0 stops Modular Avatar's build.
+Delete the `__Generated` folder Unity writes into the ndmf package before running our worker on it.
+
 Compare our renders with a capture (SSIM per shot, side-by-side `cmp-*.png`) and our humanoid
 solver with its poses (per-bone rotation and hips position error):
 

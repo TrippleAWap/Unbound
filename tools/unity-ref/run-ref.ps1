@@ -18,6 +18,7 @@ param(
     [string] $Prefab = '',                        # REF_PREFAB: prefab path in the package (RefAvatar)
     [string] $Clips = '',                         # REF_CLIPS: ';'-separated clip paths (RefAvatar)
     [string] $Textures = '',                      # REF_TEXTURES: ';'-separated texture paths to dump as imported (RefAvatar)
+    [string] $Tools = '',                         # ';'-separated unpacked packages to add, e.g. NDMF (RefTools)
     [switch] $Skin,                               # REF_SKIN: dump skinned vertex buffers and bone matrices (RefAvatar)
     [switch] $RawTextures,                        # REF_RAW_TEXTURES: dump imported texel data (RefAvatar)
     [string] $Hide = '',                          # REF_HIDE: ';'-separated renderer names to disable (RefAvatar)
@@ -40,6 +41,9 @@ $deps = [ordered]@{
     'com.vrchat.base'    = & $uri $SdkBase
     'com.vrchat.avatars' = & $uri $SdkAvatars
     'com.unity.test-framework' = '1.1.33'  # SDK base has NUnit tests in its editor assembly
+}
+foreach ($tool in $Tools -split ';' | Where-Object { $_ }) {
+    $deps[(Get-Content -Raw (Join-Path $tool 'package.json') | ConvertFrom-Json).name] = & $uri $tool
 }
 foreach ($m in 'ai', 'androidjni', 'animation', 'assetbundle', 'audio', 'cloth', 'director', 'imageconversion', 'imgui',
     'jsonserialize', 'particlesystem', 'physics', 'physics2d', 'screencapture', 'terrain', 'terrainphysics',
@@ -106,6 +110,8 @@ if ($Package -and -not ($Prefab -and (Test-Path -LiteralPath (Join-Path $Project
         $pn = Join-Path $d.FullName 'pathname'
         if (-not (Test-Path $pn)) { continue }
         $rel = (Get-Content -LiteralPath $pn -TotalCount 1).Trim()
+        # What NDMF generates is in its package; packages here are the user's own folders.
+        if ($rel.StartsWith('Packages/')) { $rel = 'Assets/' + $rel }
         if (-not $rel.StartsWith('Assets/') -or $rel.Contains('..')) { continue }
         $dst = Join-Path $ProjectDir $rel
         $asset = Join-Path $d.FullName 'asset'

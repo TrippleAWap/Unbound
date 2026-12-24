@@ -241,10 +241,16 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   way play as expected in Unity 6000.0.67f1; no real outfit has been compared with what the tools
   themselves build. The previews show the avatar with its tools applied, as built.
 - Status (2026-12-23): the .NET worker (§9) runs Poiyomi's and lilToon's lock-in, NDMF and Avatar
-  Optimizer (Trace And Optimize) on builds, but not in previews. Locked materials and an optimised
-  Manuka render like the originals. Not possible yet: whatever needs a graphics card (Avatar
-  Optimizer's texture packing, Merge Material, Merge Toon Lit). Nothing was compared with what the
-  tools make inside Unity.
+  Optimizer (Trace And Optimize) on builds. Locked materials and an optimised
+  Manuka render like the originals. Blits and read-backs go to the renderer, so Avatar Optimizer's
+  texture packing, Merge Material and Merge Toon Lit work; compute shaders don't.
+- Status (2026-12-23, later): the real Modular Avatar and VRCFury run in the worker when their
+  packages are in the user's tool folders, and pass the tests of our own versions
+  (`UNBOUND_TEST_TOOLS`). Previews can run the tools as well.
+- Status (2026-12-24): compared with Unity 6000.0.67f1 on the avatars of those tests (`RefTools`,
+  `tools/unity-ref`): hierarchy, components, animators, menus and parameters are the same for Modular
+  Avatar alone and with Avatar Optimizer; VRCFury's differ in its debug components, a missing
+  `PipelineManager` and names that carry a random number or the Unity version.
 - NDMF host → Modular Avatar → Avatar Optimizer → lilToon/Poiyomi lock-in → VRCFury.
 - **Exit:** a named list of N booth avatars (§6, still open) builds without manual fixes and passes
   the Phase 5 in-VRChat checks.
