@@ -1,3 +1,7 @@
 # Half of the 8 hardware threads so builds don't lag the PC (PLAN §8).
 [build]
 jobs = 4
+
+# Comes with Rust and links several times faster than Microsoft's.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
