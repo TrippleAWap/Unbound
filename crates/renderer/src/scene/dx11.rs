@@ -4,6 +4,8 @@
 //! is bound at the register the shader declares (no patching), samplers are real sampler
 //! states made from texture import settings, and vertex inputs are matched by semantic.
 
+pub mod blit;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -64,11 +66,31 @@ impl D3d11 {
                 }
             }
             let (adapter, _, name) = best.ok_or("no hardware adapter")?;
-            let mut device = None;
-            let mut ctx = None;
+            let adapter = adapter.cast().map_err(err("adapter"))?;
+            Self::open(name, Some(&adapter), D3D_DRIVER_TYPE_UNKNOWN)
+        }
+    }
+
+    /// Windows' renderer that runs on the processor.
+    fn software() -> Result<Self, String> {
+        // SAFETY: WARP takes no adapter.
+        unsafe { Self::open("WARP".into(), None, D3D_DRIVER_TYPE_WARP) }
+    }
+
+    /// # Safety
+    /// `kind` is `D3D_DRIVER_TYPE_UNKNOWN` exactly when there is an adapter.
+    unsafe fn open(
+        name: String,
+        adapter: Option<&IDXGIAdapter>,
+        kind: D3D_DRIVER_TYPE,
+    ) -> Result<Self, String> {
+        let mut device = None;
+        let mut ctx = None;
+        // SAFETY: the caller's; valid out pointers.
+        unsafe {
             D3D11CreateDevice(
-                &adapter,
-                D3D_DRIVER_TYPE_UNKNOWN,
+                adapter,
+                kind,
                 HMODULE::default(),
                 D3D11_CREATE_DEVICE_FLAG(0),
                 Some(&[D3D_FEATURE_LEVEL_11_0]),
@@ -77,13 +99,13 @@ impl D3d11 {
                 None,
                 Some(&mut ctx),
             )
-            .map_err(|e| format!("D3D11 device: {e}"))?;
-            Ok(D3d11 {
-                adapter: name,
-                device: device.ok_or("no device")?,
-                ctx: Mutex::new(ctx.ok_or("no context")?),
-            })
         }
+        .map_err(|e| format!("D3D11 device: {e}"))?;
+        Ok(D3d11 {
+            adapter: name,
+            device: device.ok_or("no device")?,
+            ctx: Mutex::new(ctx.ok_or("no context")?),
+        })
     }
 }
 
@@ -2193,60 +2215,58 @@ fn view_desc(format: DXGI_FORMAT, dim: TexDim, mips: u32) -> D3D11_SHADER_RESOUR
 /// Uploads a material texture: block-compressed or RGBA8, 2D or cube, every mip.
 fn upload_texture(d: &ID3D11Device, t: &TextureData) -> Result<Texture, String> {
     let cube = t.is_cube();
-    let (size, format, block, levels): ((u32, u32), DXGI_FORMAT, u32, Vec<&[u8]>) =
-        if let Some(e) = &t.encoded {
-            let (format, block) = match e.format {
-                wgpu::TextureFormat::Bc1RgbaUnorm => (DXGI_FORMAT_BC1_UNORM, 8),
-                wgpu::TextureFormat::Bc1RgbaUnormSrgb => (DXGI_FORMAT_BC1_UNORM_SRGB, 8),
-                wgpu::TextureFormat::Bc3RgbaUnorm => (DXGI_FORMAT_BC3_UNORM, 16),
-                wgpu::TextureFormat::Bc3RgbaUnormSrgb => (DXGI_FORMAT_BC3_UNORM_SRGB, 16),
-                wgpu::TextureFormat::Bc6hRgbUfloat => (DXGI_FORMAT_BC6H_UF16, 16),
-                wgpu::TextureFormat::Rgba16Float => (DXGI_FORMAT_R16G16B16A16_FLOAT, 0),
-                f => return Err(format!("texture format {f:?} not supported on D3D11")),
-            };
-            (
-                e.size,
-                format,
-                block,
-                e.levels.iter().map(Vec::as_slice).collect(),
-            )
+    use wgpu::TextureFormat as F;
+    let (size, source_format, levels): ((u32, u32), F, Vec<&[u8]>) = if let Some(e) = &t.encoded {
+        (
+            e.size,
+            e.format,
+            e.levels.iter().map(Vec::as_slice).collect(),
+        )
+    } else {
+        let base = &t.layers[0][0];
+        let format = if t.settings.srgb {
+            F::Rgba8UnormSrgb
         } else {
-            let base = &t.layers[0][0];
-            let format = if t.settings.srgb {
-                DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
-            } else {
-                DXGI_FORMAT_R8G8B8A8_UNORM
-            };
-            // Layer-major: every mip of layer 0, then layer 1, ...
-            (
-                (base.width, base.height),
-                format,
-                0,
-                t.layers
-                    .iter()
-                    .flatten()
-                    .map(|m| m.rgba.as_slice())
-                    .collect(),
-            )
+            F::Rgba8Unorm
         };
+        // Layer-major: every mip of layer 0, then layer 1, ...
+        (
+            (base.width, base.height),
+            format,
+            t.layers
+                .iter()
+                .flatten()
+                .map(|m| m.rgba.as_slice())
+                .collect(),
+        )
+    };
+    let format = match source_format {
+        F::Rgba8Unorm => DXGI_FORMAT_R8G8B8A8_UNORM,
+        F::Rgba8UnormSrgb => DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+        F::Rgba16Float => DXGI_FORMAT_R16G16B16A16_FLOAT,
+        F::Rgba32Float => DXGI_FORMAT_R32G32B32A32_FLOAT,
+        F::Bc1RgbaUnorm => DXGI_FORMAT_BC1_UNORM,
+        F::Bc1RgbaUnormSrgb => DXGI_FORMAT_BC1_UNORM_SRGB,
+        F::Bc3RgbaUnorm => DXGI_FORMAT_BC3_UNORM,
+        F::Bc3RgbaUnormSrgb => DXGI_FORMAT_BC3_UNORM_SRGB,
+        F::Bc4RUnorm => DXGI_FORMAT_BC4_UNORM,
+        F::Bc5RgUnorm => DXGI_FORMAT_BC5_UNORM,
+        F::Bc6hRgbUfloat => DXGI_FORMAT_BC6H_UF16,
+        F::Bc7RgbaUnorm => DXGI_FORMAT_BC7_UNORM,
+        F::Bc7RgbaUnormSrgb => DXGI_FORMAT_BC7_UNORM_SRGB,
+        f => return Err(format!("texture format {f:?} not supported on D3D11")),
+    };
+    let (block_width, _) = source_format.block_dimensions();
+    let block_bytes = source_format.block_copy_size(None).expect("color format");
     let layers = t.layer_count() as u32;
     let mips = levels.len() as u32 / layers;
-    let texel_size = if format == DXGI_FORMAT_R16G16B16A16_FLOAT {
-        8
-    } else {
-        4
-    };
     let subs: Vec<D3D11_SUBRESOURCE_DATA> = levels
         .iter()
         .enumerate()
         .map(|(i, data)| {
             let mip = i as u32 % mips;
             let w = (size.0 >> mip).max(1);
-            let pitch = if block > 0 {
-                w.div_ceil(4) * block
-            } else {
-                w * texel_size
-            };
+            let pitch = w.div_ceil(block_width) * block_bytes;
             D3D11_SUBRESOURCE_DATA {
                 pSysMem: data.as_ptr().cast(),
                 SysMemPitch: pitch,

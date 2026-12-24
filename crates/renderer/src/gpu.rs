@@ -287,6 +287,7 @@ impl Gpu {
                 | (adapter.features()
                     & (wgpu::Features::TEXTURE_COMPRESSION_BC
                         | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
+                        | wgpu::Features::FLOAT32_FILTERABLE
                         | wgpu::Features::TIMESTAMP_QUERY
                         | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)),
             required_limits: adapter.limits(),

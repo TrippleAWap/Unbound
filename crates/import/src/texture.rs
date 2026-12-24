@@ -31,6 +31,10 @@ pub struct ImportSettings {
     pub format: i32,
     /// `mipMapBias`.
     pub mip_bias: f32,
+    /// `isReadable`: scripts may read its pixels.
+    pub readable: bool,
+    /// `streamingMipmaps`: large mips are loaded when they are near enough to see.
+    pub streaming: bool,
 }
 
 impl Default for ImportSettings {
@@ -48,6 +52,8 @@ impl Default for ImportSettings {
             compression: 1,
             format: -1,
             mip_bias: 0.0,
+            readable: false,
+            streaming: false,
         }
     }
 }
@@ -88,6 +94,12 @@ impl ImportSettings {
         }
         if let Some(v) = int(path("alphaIsTransparency")) {
             s.alpha_is_transparency = v != 0;
+        }
+        if let Some(v) = int(path("isReadable")) {
+            s.readable = v != 0;
+        }
+        if let Some(v) = int(path("streamingMipmaps")) {
+            s.streaming = v != 0;
         }
         if let Some(v) = int(path("textureShape")) {
             s.cubemap = v == 2;
@@ -599,7 +611,7 @@ pub struct Imported2D {
 
 /// Rows in the opposite order: Unity stores 2D textures bottom to top (v = 0 is an image file's
 /// last row).
-pub(crate) fn rows_flipped(img: Image) -> Image {
+pub fn rows_flipped(img: Image) -> Image {
     let row = img.width as usize * 4;
     let rgba = img
         .rgba
@@ -661,6 +673,24 @@ pub fn pc_format(settings: &ImportSettings, base: &Image) -> i32 {
     }
 }
 
+/// The texels of `m` in `format`, one of [`format`].
+pub fn encode(m: &Image, format: i32) -> Result<Vec<u8>, String> {
+    Ok(match format {
+        format::BC7 => crate::bc7::compress(&m.rgba, m.width, m.height),
+        format::DXT5 => crate::bc::compress(&m.rgba, m.width, m.height, true),
+        format::DXT1 => crate::bc::compress(&m.rgba, m.width, m.height, false),
+        format::RGB24 => m
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2]])
+            .collect(),
+        format::RGBA32 => m.rgba.clone(),
+        other => return Err(format!("writing texture format {other} isn't supported")),
+    })
+}
+
 /// Imports a texture file for PC: [`import_layers`], [`pc_format`], then encodes each level.
 /// Files with colors beyond 0-1 go through [`crate::hdr`] instead.
 pub fn import_2d_pc(file: &[u8], settings: &ImportSettings) -> Result<Imported2D, String> {
@@ -677,20 +707,8 @@ pub fn import_2d_pc(file: &[u8], settings: &ImportSettings) -> Result<Imported2D
     let levels = layers
         .iter()
         .flatten()
-        .map(|m| match fmt {
-            format::BC7 => crate::bc7::compress(&m.rgba, m.width, m.height),
-            format::DXT5 => crate::bc::compress(&m.rgba, m.width, m.height, true),
-            format::DXT1 => crate::bc::compress(&m.rgba, m.width, m.height, false),
-            format::RGB24 => m
-                .rgba
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .flat_map(|p| [p[0], p[1], p[2]])
-                .collect(),
-            _ => m.rgba.clone(),
-        })
-        .collect();
+        .map(|m| encode(m, fmt))
+        .collect::<Result<_, _>>()?;
     Ok(Imported2D {
         settings: settings.clone(),
         format: fmt,

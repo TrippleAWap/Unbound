@@ -85,7 +85,8 @@ fn elem_size(type_name: &str) -> Option<usize> {
     })
 }
 
-fn hex(text: &str) -> Option<Vec<u8>> {
+/// The bytes of a hex field, as Unity writes them.
+pub fn hex(text: &str) -> Option<Vec<u8>> {
     let b = text.as_bytes();
     if !b.len().is_multiple_of(2) {
         return None;

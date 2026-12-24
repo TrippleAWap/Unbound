@@ -179,23 +179,9 @@ pub fn load_unity_texture(
     if w % bw != 0 || h % bh != 0 {
         return Ok(None);
     }
-    let block = u64::from(format.block_copy_size(None).expect("color format"));
     let data = std::fs::read(dir.join("rawtex").join(format!("{guid}.bin")))
         .map_err(|e| format!("rawtex {guid}: {e}"))?;
-    let mut levels = Vec::new();
-    let mut at = 0usize;
-    for m in 0..mips {
-        let (mw, mh) = ((w >> m).max(1), (h >> m).max(1));
-        let len = (u64::from(mw.div_ceil(bw)) * u64::from(mh.div_ceil(bh)) * block) as usize;
-        let Some(level) = data.get(at..at + len) else {
-            return Err(format!(
-                "rawtex {guid}: {} bytes, short at mip {m}",
-                data.len()
-            ));
-        };
-        levels.push(level.to_vec());
-        at += len;
-    }
+    let levels = split_levels(&data, format, (w, h), mips).map_err(|e| format!("{guid}: {e}"))?;
     Ok(Some(TextureData {
         settings,
         layers: Vec::new(),
@@ -206,6 +192,98 @@ pub fn load_unity_texture(
             levels,
         }),
     }))
+}
+
+/// The mip levels of a 2D texture's texels, which Unity keeps back to back.
+fn split_levels(
+    data: &[u8],
+    format: wgpu::TextureFormat,
+    (w, h): (u32, u32),
+    mips: u32,
+) -> Result<Vec<Vec<u8>>, String> {
+    let (bw, bh) = format.block_dimensions();
+    let block = u64::from(format.block_copy_size(None).expect("color format"));
+    let mut rest = data;
+    (0..mips)
+        .map(|m| {
+            let (mw, mh) = ((w >> m).max(1), (h >> m).max(1));
+            let len = u64::from(mw.div_ceil(bw)) * u64::from(mh.div_ceil(bh)) * block;
+            let (level, after) = usize::try_from(len)
+                .ok()
+                .and_then(|len| rest.split_at_checked(len))
+                .ok_or_else(|| format!("{} bytes of texels, short at mip {m}", data.len()))?;
+            rest = after;
+            Ok(level.to_vec())
+        })
+        .collect()
+}
+
+/// The most mips a texture can have: down from Unity's largest side, 16384.
+const MAX_MIPS: i64 = 15;
+
+/// A Texture2D saved as an asset file (`.asset`) with its texels, as scripts make them.
+fn load_native(file: &[u8]) -> Result<TextureData, String> {
+    let text = std::str::from_utf8(file).map_err(|_| "a binary asset file isn't read")?;
+    let documents = import::yaml::parse(text).map_err(|e| e.to_string())?;
+    let body = documents
+        .iter()
+        .find(|d| d.class_id == builder::texture::TEXTURE_2D)
+        .map(|d| &d.body)
+        .ok_or("this kind of texture is not read")?;
+    let int = |path: &str| {
+        path.split('.')
+            .try_fold(body, |node, key| node.get(key))
+            .and_then(import::yaml::Node::as_i64)
+    };
+    let side = |key: &str| {
+        int(key)
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|v| *v > 0)
+            .ok_or_else(|| format!("no usable {key}"))
+    };
+    let size = (side("m_Width")?, side("m_Height")?);
+    let mips = int("m_MipCount").unwrap_or(1).clamp(1, MAX_MIPS) as u32;
+    let texels = body
+        .get("_typelessdata")
+        .and_then(import::yaml::Node::as_str)
+        .filter(|hex| !hex.is_empty())
+        .ok_or("no texels in the file")?;
+    let texels = import::to_value::hex(texels).ok_or("the texels are not hex")?;
+
+    use wgpu::TextureFormat as F;
+    let srgb = int("m_ColorSpace").unwrap_or(1) == 1;
+    let pick = |linear: F, color: F| if srgb { color } else { linear };
+    let format = match int("m_TextureFormat").unwrap_or_default() {
+        4 => pick(F::Rgba8Unorm, F::Rgba8UnormSrgb),
+        10 => pick(F::Bc1RgbaUnorm, F::Bc1RgbaUnormSrgb),
+        12 => pick(F::Bc3RgbaUnorm, F::Bc3RgbaUnormSrgb),
+        17 => F::Rgba16Float,
+        20 => F::Rgba32Float,
+        24 => F::Bc6hRgbUfloat,
+        25 => pick(F::Bc7RgbaUnorm, F::Bc7RgbaUnormSrgb),
+        26 => F::Bc4RUnorm,
+        27 => F::Bc5RgUnorm,
+        other => return Err(format!("Unity's texture format {other} isn't read")),
+    };
+    let defaults = ImportSettings::default();
+    let setting = |key: &str| int(&format!("m_TextureSettings.{key}"));
+    Ok(TextureData {
+        settings: ImportSettings {
+            srgb,
+            mipmaps: mips > 1,
+            filter: setting("m_FilterMode").map_or(defaults.filter, |v| v.clamp(0, 2) as u32),
+            aniso: setting("m_Aniso").map_or(defaults.aniso, |v| v as i32),
+            wrap: ["m_WrapU", "m_WrapV"].map(|k| setting(k).map_or(0, |v| v as i32)),
+            ..defaults
+        },
+        layers: Vec::new(),
+        encoded: Some(Encoded {
+            format,
+            size,
+            layers: 1,
+            levels: split_levels(&texels, format, size, mips)?,
+        }),
+    })
 }
 
 impl TextureData {
@@ -229,7 +307,8 @@ pub fn load_texture(project: &Project, guid: &str) -> Result<TextureData, String
         .get(guid)
         .ok_or_else(|| format!("texture {guid} is not in the package"))?;
     if !texture::is_texture(&a.path) {
-        return Err(format!("{}: this kind of texture is not read", a.path));
+        let data = a.data.as_deref().ok_or("texture asset has no data")?;
+        return load_native(data).map_err(|e| format!("{}: {e}", a.path));
     }
     let meta = a.meta.as_deref().ok_or("texture has no .meta")?;
     let settings = ImportSettings::from_meta(meta)?;
@@ -290,6 +369,9 @@ pub fn load_texture_compressed(
     {
         let settings = ImportSettings::from_meta(meta)?;
         return load_hdr(data, &settings, cache).map_err(|e| format!("{}: {e}", a.path));
+    }
+    if !texture::is_texture(&a.path) {
+        return load_texture(project, guid);
     }
     let path = match (cache, a.meta.as_deref(), a.data.as_deref()) {
         (Some(dir), Some(meta), Some(data)) => {
@@ -398,4 +480,34 @@ fn decode_cached(mut b: &[u8]) -> Option<Encoded> {
         layers: 1,
         levels,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn native_texture(texel_bytes: usize) -> String {
+        format!(
+            "--- !u!28 &2800000\nTexture2D:\n  m_Name: Made\n  m_Width: 2\n  m_Height: 2\n  \
+             m_TextureFormat: 4\n  m_MipCount: 2\n  m_ColorSpace: 0\n  m_TextureSettings:\n    \
+             m_FilterMode: 0\n    m_WrapU: 1\n    m_WrapV: 0\n  _typelessdata: {}\n",
+            "7f".repeat(texel_bytes)
+        )
+    }
+
+    #[test]
+    fn asset_file_texture_keeps_its_mips_and_settings() {
+        let t = load_native(native_texture(4 * 4 + 4).as_bytes()).unwrap();
+        let encoded = t.encoded.unwrap();
+        assert_eq!(encoded.format, wgpu::TextureFormat::Rgba8Unorm);
+        let sizes: Vec<usize> = encoded.levels.iter().map(Vec::len).collect();
+        assert_eq!(sizes, [16, 4]);
+        assert_eq!((t.settings.filter, t.settings.wrap), (0, [1, 0]));
+    }
+
+    #[test]
+    fn asset_file_texture_short_of_texels_is_refused() {
+        let error = load_native(native_texture(16).as_bytes()).err().unwrap();
+        assert!(error.contains("short at mip 1"), "{error}");
+    }
 }

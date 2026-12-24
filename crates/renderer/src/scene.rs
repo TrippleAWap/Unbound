@@ -28,6 +28,7 @@ use crate::uniforms::{
 };
 
 pub(crate) mod dx11;
+pub use dx11::blit;
 pub(crate) mod dx12;
 mod layout;
 
@@ -1785,9 +1786,21 @@ fn collector_rays(camera: &Camera, aspect: f32) -> [[f32; 3]; 4] {
 }
 
 /// What `ComputeScreenSpaceShadowMap` binds for its draw on top of the camera's values:
-/// identity model and view, the full-screen ortho projection, the light's shadow matrix and
-/// the map's texel size.
+/// [`fullscreen_values`], the light's shadow matrix and the map's texel size.
 fn collector_values(sv: &ShadowView, s: &uniforms::Shadows) -> HashMap<&'static str, Val> {
+    let res = s.resolution as f32;
+    let mut m = fullscreen_values();
+    m.insert("unity_WorldToShadow", Val::M(sv.world_to_shadow));
+    m.insert(
+        "_ShadowMapTexture_TexelSize",
+        Val::V(vec![1.0 / res, 1.0 / res, res, res]),
+    );
+    m
+}
+
+/// For drawing a quad from (0, 0) to (1, 1) over all of a render texture: identity model and
+/// view, and the full-screen ortho projection.
+fn fullscreen_values() -> HashMap<&'static str, Val> {
     // `LoadFullScreenOrthoMatrix` as `0x18038d000` stores it: ortho(0, 1, 0, 1, −1, 100).
     let ortho: Mat4 = [
         [2.0, 0.0, 0.0, -1.0],
@@ -1801,7 +1814,6 @@ fn collector_values(sv: &ShadowView, s: &uniforms::Shadows) -> HashMap<&'static 
         [0.0, 0.0, 0.0, 1.0],
     ];
     let proj = math::gpu_projection_rt(&ortho);
-    let res = s.resolution as f32;
     let mut m = HashMap::new();
     for name in [
         "unity_ObjectToWorld",
@@ -1815,11 +1827,6 @@ fn collector_values(sv: &ShadowView, s: &uniforms::Shadows) -> HashMap<&'static 
     m.insert("unity_MatrixVP", Val::M(proj));
     m.insert("unity_MatrixInvP", Val::M(math::inverse(&proj)));
     m.insert("unity_MatrixInvVP", Val::M(math::inverse(&proj)));
-    m.insert("unity_WorldToShadow", Val::M(sv.world_to_shadow));
-    m.insert(
-        "_ShadowMapTexture_TexelSize",
-        Val::V(vec![1.0 / res, 1.0 / res, res, res]),
-    );
     m
 }
 
