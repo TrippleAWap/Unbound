@@ -548,7 +548,7 @@ pub struct BundleWriter {
     pub compression: Compression,
     /// Uncompressed block size; [`DEFAULT_BLOCK_SIZE`] or [`LZMA_BLOCK_SIZE`] when `None`.
     pub block_size: Option<usize>,
-    /// Threads compressing LZMA blocks, about 100 MB each.
+    /// Threads compressing blocks; LZMA takes about 100 MB on each.
     pub workers: usize,
     /// Runs first on each of them (to lower its priority).
     pub on_worker: fn(),
@@ -613,10 +613,7 @@ impl BundleWriter {
         };
         let chunk = self.block_size.unwrap_or(chunk).max(1);
         let chunks: Vec<&[u8]> = stream.chunks(chunk).collect();
-        let packed = match self.compression {
-            Compression::Lzma => self.compress_on_workers(&chunks)?,
-            c => chunks.iter().map(|d| c.apply(d)).collect::<Result<_>>()?,
-        };
+        let packed = self.compress_on_workers(&chunks)?;
         let mut blocks = Vec::new();
         let mut block_data = Vec::new();
         for (c, (cd, f)) in chunks.iter().zip(packed) {
