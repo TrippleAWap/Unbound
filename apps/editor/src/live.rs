@@ -250,21 +250,25 @@ impl Loaded {
                     player.set(&p.name, *v);
                 }
                 let av = session.avatar();
-                match player.step(av, dt.as_secs_f32().min(0.1)) {
-                    Some(state) => live.state = state,
-                    None => {
-                        live.reload = true;
-                        live.player = None;
-                        live.state = AnimState::rest(av);
-                    }
+                let state = player.step(av, dt.as_secs_f32().min(0.1));
+                if state.is_none() {
+                    live.reload = true;
+                    live.player = None;
                 }
+                let before = std::mem::replace(
+                    &mut live.state,
+                    state.unwrap_or_else(|| AnimState::rest(av)),
+                );
                 let missing = live.swap_missing(av);
                 if !missing.is_empty() {
                     session.add_materials(missing.into_iter().collect());
                     live.rebuild = true;
                 }
-                self.scene.update(session.avatar(), &live.state);
-                out.redraw = true;
+                if live.pose || live.state != before {
+                    self.scene.update(session.avatar(), &live.state);
+                    out.redraw = true;
+                    live.pose = false;
+                }
             }
             ctx.request_repaint_after(FRAME);
         } else if live.pose {
@@ -272,8 +276,8 @@ impl Loaded {
             live.state = AnimState::rest(session.avatar());
             self.scene.update(session.avatar(), &live.state);
             out.redraw = true;
+            live.pose = false;
         }
-        live.pose = false;
         out
     }
 

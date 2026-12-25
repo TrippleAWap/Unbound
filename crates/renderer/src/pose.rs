@@ -10,7 +10,7 @@ pub use unity_assets::mesh::apply_blend_shapes;
 use crate::math::{self, Mat4};
 
 /// Per-node local transform plus the GameObject's own active flag.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Pose {
     /// Local position per node.
     pub position: Vec<[f32; 3]>,

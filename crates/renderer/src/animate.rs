@@ -15,7 +15,7 @@ use crate::pose::Pose;
 use crate::uniforms::euler_deg;
 
 /// Everything animation can change.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AnimState {
     /// Transforms and GameObject active flags.
     pub pose: Pose,
