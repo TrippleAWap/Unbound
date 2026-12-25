@@ -91,6 +91,8 @@ mod tests {
         assert_eq!(version().as_deref(), Some("2.0.0"));
 
         // SAFETY: a key that only this test uses.
-        unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, entry) }.ok().unwrap();
+        unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, entry) }
+            .ok()
+            .unwrap();
     }
 }
