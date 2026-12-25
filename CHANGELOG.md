@@ -1,10 +1,25 @@
 # Changelog
 
+## 0.0.3
+
+**New: an installer**
+- There is an `.msi` beside the zip now. It installs Unbound for you only, without administrator
+  rights, and adds it to the Start menu. Updates work the same as with the zip.
+- Unbound isn't signed yet, so Smart App Control blocks it. The README says how to turn that off and
+  what it means for your PC.
+
+**Fixed**
+- Avatars made from VRM, glTF, FBX and PMX files can have toggles. Adding one failed with "the avatar
+  descriptor lists no FX layer".
+
+**Also**
+- The README has pictures.
+
 ## 0.0.2
 
 **New: optimized builds**
-- Turn on **Optimize builds** in the settings (off by default) and the avatar you build or upload
-  is made smaller and cheaper to draw. Your project stays as it is.
+- Turn on **Optimize** under Builds in the settings (off by default) and the avatar you build or
+  upload is made smaller and cheaper to draw. Your project stays as it is.
 - Meshes that always show together become one. Hidden meshes that nothing can show, blend shapes
   that nothing uses and textures that no shader reads are left out.
 - Unlocked shaders such as lilToon get the material's settings built in, unless an animation
