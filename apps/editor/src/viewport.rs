@@ -104,6 +104,51 @@ impl Orbit {
     }
 }
 
+/// How much work a frame is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Quality {
+    /// One cheap textured pass per material slot instead of the avatar's shaders and shadows.
+    Draft,
+    Full,
+    /// [`Quality::Full`] at [`FINE_SCALE`] times the size. Shown smaller, it smooths what
+    /// multisampling leaves jagged: thin lines, and edges cut out by shaders such as hair.
+    Fine,
+}
+
+impl Quality {
+    /// For a view of `size` whose camera last moved, and which last changed at all, this long
+    /// ago.
+    fn choose(
+        simplify_moving: bool,
+        since_input: Duration,
+        since_change: Duration,
+        size: (u32, u32),
+    ) -> Quality {
+        let (w, h) = Quality::Fine.render_size(size);
+        if simplify_moving && since_input < SETTLE {
+            Quality::Draft
+        } else if since_change >= SETTLE && u64::from(w) * u64::from(h) <= LARGEST_FINE {
+            Quality::Fine
+        } else {
+            Quality::Full
+        }
+    }
+
+    fn render_size(self, (w, h): (u32, u32)) -> (u32, u32) {
+        match self {
+            Quality::Draft | Quality::Full => (w, h),
+            Quality::Fine => (w * FINE_SCALE, h * FINE_SCALE),
+        }
+    }
+}
+
+/// Twice, so that egui's linear sampling averages exactly the four texels under each pixel.
+const FINE_SCALE: u32 = 2;
+
+/// Pixels of the largest [`Quality::Fine`] frame, which takes about 70 bytes of graphics memory for
+/// each. Enough for the view between the panels of a 1920x1080 window.
+const LARGEST_FINE: u64 = 5_000_000;
+
 pub struct Viewport {
     pub orbit: Option<Orbit>,
     pub lighting: Lighting,
@@ -113,16 +158,18 @@ pub struct Viewport {
     pub hold: bool,
     texture: Option<(TextureId, (u32, u32))>,
     dirty: bool,
-    /// What the shown image was rendered with: camera, size, and whether it was a quick
-    /// (interactive) frame.
-    shown: Option<(Orbit, (u32, u32), bool)>,
+    /// What the shown image was rendered with: camera, size of the view, and quality.
+    shown: Option<(Orbit, (u32, u32), Quality)>,
     /// A render is still running on the GPU. At most one is queued at a time, so a moving
     /// camera never builds up a backlog of frames that the UI then waits behind.
     busy: Arc<AtomicBool>,
-    /// GPU time of the last render in microseconds, for the stats readout.
+    /// GPU time of the last render that wasn't [`Quality::Fine`] in microseconds, for the stats
+    /// readout.
     gpu_us: Arc<AtomicU32>,
-    /// Last camera input; the full-quality frame follows once it is this long ago.
+    /// Last camera input.
     last_input: Option<Instant>,
+    /// When the view last had to be drawn anew.
+    last_change: Instant,
     /// The shown image is upside down (a render texture straight from the wgpu backend).
     flipped: bool,
     /// Frames read back from another backend's device, uploaded here for egui.
@@ -131,7 +178,7 @@ pub struct Viewport {
     reading: Option<((u32, u32), Instant)>,
 }
 
-/// How long the camera must be still before the full-quality frame.
+/// How long the view must be still before a frame of higher quality.
 const SETTLE: Duration = Duration::from_millis(150);
 
 impl Default for Viewport {
@@ -151,6 +198,7 @@ impl Default for Viewport {
             busy: Arc::default(),
             gpu_us: Arc::default(),
             last_input: None,
+            last_change: Instant::now(),
             flipped: true,
             uploaded: None,
             reading: None,
@@ -227,33 +275,35 @@ impl Viewport {
             self.last_input = Some(now);
         }
 
-        // While the camera moves (if enabled): a draft (one cheap textured pass per material
-        // slot instead of the avatar's shaders and shadows). The real frame follows once it
-        // settles.
-        let quick = self.simplify_moving
-            && self
-                .last_input
-                .is_some_and(|t| now.duration_since(t) < SETTLE);
         let ppp = ui.ctx().pixels_per_point();
         let size = (
             (rect.width() * ppp).round().max(1.0) as u32,
             (rect.height() * ppp).round().max(1.0) as u32,
         );
-        let stale = self.dirty
-            || self
-                .shown
-                .is_none_or(|(o, s, q)| !same(&o, &orbit) || s != size || q != quick);
+        let shows = |(o, s, _): (Orbit, (u32, u32), Quality)| same(&o, &orbit) && s == size;
+        if self.dirty || !self.shown.is_some_and(shows) {
+            self.last_change = now;
+        }
+        let quality = Quality::choose(
+            self.simplify_moving,
+            self.last_input
+                .map_or(Duration::MAX, |t| now.duration_since(t)),
+            now.duration_since(self.last_change),
+            size,
+        );
+        let stale = self.last_change == now || self.shown.is_none_or(|(.., q)| q != quality);
         // Fire completion callbacks of earlier renders.
         let _ = gpu.device.poll(wgpu::PollType::Poll);
         if stale && !self.busy.load(Ordering::Acquire) {
             self.dirty = false;
-            self.shown = Some((orbit, size, quick));
+            self.shown = Some((orbit, size, quality));
+            let size = quality.render_size(size);
             let lin = |v: u8| f64::from(renderer::uniforms::srgb_to_linear(f32::from(v) / 255.0));
             let c = background;
             scene.background = [lin(c.r()), lin(c.g()), lin(c.b()), 1.0];
             let camera = orbit.camera();
             if scene.backend() == BackendKind::Dx12 {
-                let texture = if quick {
+                let texture = if quality == Quality::Draft {
                     scene.render_draft_texture(&camera, &self.lighting, size)
                 } else {
                     scene.render_texture(&camera, &self.lighting, 0.0, size)
@@ -268,14 +318,22 @@ impl Viewport {
                 let (busy, gpu_us, ctx) =
                     (self.busy.clone(), self.gpu_us.clone(), ui.ctx().clone());
                 gpu.queue.on_submitted_work_done(move || {
-                    gpu_us.store(now.elapsed().as_micros() as u32, Ordering::Relaxed);
+                    if quality != Quality::Fine {
+                        gpu_us.store(now.elapsed().as_micros() as u32, Ordering::Relaxed);
+                    }
                     busy.store(false, Ordering::Release);
                     ctx.request_repaint();
                 });
             } else {
                 // Another device (D3D11): the frame comes back as pixels, read on a later UI
                 // frame once the GPU has made it (below), so the UI never waits on the GPU.
-                scene.begin_render(&camera, &self.lighting, 0.0, size, quick);
+                scene.begin_render(
+                    &camera,
+                    &self.lighting,
+                    0.0,
+                    size,
+                    quality == Quality::Draft,
+                );
                 self.busy.store(true, Ordering::Release);
                 self.reading = Some((size, now));
             }
@@ -288,8 +346,10 @@ impl Viewport {
                 FrameRead::Ready(px) => {
                     self.upload(painter, gpu, &px, size);
                     self.flipped = false;
-                    self.gpu_us
-                        .store(started.elapsed().as_micros() as u32, Ordering::Relaxed);
+                    if !self.shown.is_some_and(|(.., q)| q == Quality::Fine) {
+                        self.gpu_us
+                            .store(started.elapsed().as_micros() as u32, Ordering::Relaxed);
+                    }
                     self.reading = None;
                     self.busy.store(false, Ordering::Release);
                     // A newer frame may be due already.
@@ -302,8 +362,8 @@ impl Viewport {
                 }
             }
         }
-        if quick {
-            // Comes back for the full frame once the camera settles.
+        if quality == Quality::Draft || now.duration_since(self.last_change) < SETTLE {
+            // Comes back for the better frame once the view settles.
             ui.ctx().request_repaint_after(SETTLE);
         }
         if let Some((id, _)) = self.texture {
@@ -404,6 +464,21 @@ fn same(a: &Orbit, b: &Orbit) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frames_get_better_once_the_view_is_still() {
+        let choose = |simplify, input_ms, change_ms, size| {
+            let [input, change] = [input_ms, change_ms].map(Duration::from_millis);
+            Quality::choose(simplify, input, change, size)
+        };
+        let view = (1280, 720);
+        assert_eq!(choose(true, 0, 0, view), Quality::Draft);
+        assert_eq!(choose(false, 0, 0, view), Quality::Full);
+        assert_eq!(choose(true, 9999, 0, view), Quality::Full, "an edit");
+        assert_eq!(choose(true, 9999, 9999, view), Quality::Fine);
+        assert_eq!(choose(true, 9999, 9999, (3840, 2160)), Quality::Full);
+        assert_eq!(Quality::Fine.render_size(view), (2560, 1440));
+    }
 
     #[test]
     fn rays_go_through_what_is_projected() {

@@ -17,7 +17,7 @@ use crate::animate::{AnimState, Bindings, material_values};
 use crate::animator::{Animator, PlayableSource, clip_guids, layer_type_name};
 use crate::assets::ShaderFiles;
 use crate::backend::Device;
-use crate::scene::{Scene, SceneOptions};
+use crate::scene::{CameraTarget, Scene, SceneOptions};
 use crate::shaders::ShaderCompiler;
 
 /// Unity's "Built-in shaders" download for the target version (the user's own copy: we
@@ -155,6 +155,11 @@ impl Folders {
                 // A quarter to an eighth of the GPU memory, as Unity's default PC import.
                 compress_textures: true,
                 texture_cache: Some(self.cache.join("textures")),
+                camera: CameraTarget {
+                    // The most that every graphics card can do.
+                    msaa: 4,
+                    ..CameraTarget::default()
+                },
                 ..SceneOptions::default()
             },
         )?;
