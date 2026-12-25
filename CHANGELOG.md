@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.0.4
+
+**Smoother 3D view**
+- Edges, thin lines and hair no longer look jagged. The view sharpens as soon as it is
+  still; while you move the camera or play an animation it draws a lighter picture.
+- Pictures that Claude Code renders have smoother edges too.
+- An avatar that stands still in play mode is no longer drawn again and again.
+- This takes more graphics memory: about 170 MB in our tests.
+
+**Fixed**
+- Windows' list of apps shows the right version after Unbound updates itself. If you installed 0.0.3
+  with the `.msi`, run the one of this version once to get this.
+
 ## 0.0.3
 
 **New: an installer**
