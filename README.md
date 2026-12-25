@@ -4,6 +4,14 @@ VRChat avatar editing without Unity. Unbound opens avatar packages and models, s
 their real shaders, lets you edit them by hand or through an AI assistant (MCP), and builds the
 `.vrca` bundle VRChat loads. Written in Rust, for Windows and PC avatars.
 
+**[Download the newest release](https://github.com/TrippleAWap/unbound/releases/latest)**
+
+![The editor with an avatar open: its objects on the left, the avatar in the middle](docs/media/editor.png)
+
+An avatar made from a VRM file, turning in the preview while two of its toggles go on and off:
+
+![An avatar turning around while its robot arm and its smile are toggled](docs/media/preview.gif)
+
 ## What it does
 
 - **Opens** `.unitypackage` avatars, and makes avatars from VRM, glTF, FBX and PMX models.
@@ -21,6 +29,10 @@ their real shaders, lets you edit them by hand or through an AI assistant (MCP),
 - **Updates itself** when you say so: it asks GitHub for the newest release at start (you can turn
   that off), and shows what changed before it installs anything.
 
+Toggles take one button, without touching an animator, and the expressions menu works as in VRChat:
+
+![The toggles page: the avatar's parameters, the avatar and its expressions menu](docs/media/toggles.png)
+
 ## What to know first
 
 - **Uploading has not been tried on a live VRChat account**, and no built avatar has been loaded in
@@ -33,13 +45,49 @@ their real shaders, lets you edit them by hand or through an AI assistant (MCP),
 - Unity tools run as code on your PC with your rights. Add only folders you trust. They need the
   [.NET 10 runtime](https://dotnet.microsoft.com/download).
 
-## Use it
+## Install it
 
-Get the zip from the releases page, unpack it and start `unbound.exe`. To let Claude Code edit avatars:
+From the [releases page](https://github.com/TrippleAWap/unbound/releases/latest), get one of:
+
+- **The installer** (`.msi`): double-click it. Unbound opens when it is done and is in the Start menu
+  from then on. It installs for you only, without administrator rights, into
+  `%LOCALAPPDATA%\Programs\Unbound`. Remove it in Windows' settings under Apps.
+- **The zip**: unpack it anywhere and start `unbound.exe`.
+
+Both update themselves the same way.
+
+To let Claude Code edit avatars:
 
 ```powershell
-claude mcp add unbound -- C:\path\to\unbound-mcp.exe
+claude mcp add unbound -- "$env:LOCALAPPDATA\Programs\Unbound\unbound-mcp.exe"
 ```
+
+With the zip, use the path of the `unbound-mcp.exe` you unpacked.
+
+### If Windows blocks it
+
+Unbound isn't signed yet: a certificate costs money. So Windows doesn't know who made it, and may
+stop the installer, the app or both.
+
+**"Windows protected your PC"** is SmartScreen. Press **More info**, then **Run anyway**.
+
+**"Smart App Control blocked an app that may be unsafe"** has no such button, and Windows
+[can't make an exception for one app](https://support.microsoft.com/en-us/windows/smart-app-control-frequently-asked-questions-285ea03d-fa88-4d56-882e-6698afdb7003).
+To run Unbound you have to turn Smart App Control off:
+
+1. Open **Windows Security** from the Start menu.
+2. Go to **App & browser control**, then **Smart App Control settings**.
+3. Choose **Off**, and start Unbound again.
+
+Know what that means before you do it:
+
+- It is off for **every** app, not only for Unbound. Smart App Control stops unknown programs before
+  they run, so be more careful with what you download. Your antivirus stays on.
+- With recent Windows updates you can turn it back on in the same place, but then it blocks Unbound
+  again. On older versions of Windows 11 it can't come back without resetting the PC, so install
+  Windows' updates first.
+- If you'd rather keep it on, don't use Unbound for now, or build it yourself and sign it with a
+  certificate Windows trusts.
 
 ## Build it
 
@@ -69,6 +117,11 @@ dotnet publish dotnet/Worker -c Release -o target/release/tools-host
 | `crates/vrchat-api` | Upload |
 | `crates/dotnet-host` | Starts the .NET worker that runs Unity tools |
 | `dotnet/` | That worker (see its README) |
+| `tools/installer` | Makes the `.msi` |
 | `tools/unity-ref` | Makes test fixtures with Unity; never part of the product |
+
+The avatar in the pictures is [Seed-san](https://github.com/vrm-c/vrm-specification/tree/master/samples/Seed-san)
+by VirtualCast, Inc., posed and with toggles added, used under the
+[VRM Public License 1.0](https://vrm.dev/licenses/1.0/).
 
 Unbound is not affiliated with VRChat or Unity.
