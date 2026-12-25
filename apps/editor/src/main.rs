@@ -24,6 +24,8 @@ mod gizmo;
 #[cfg(windows)]
 mod icons;
 #[cfg(windows)]
+mod installed;
+#[cfg(windows)]
 mod live;
 #[cfg(windows)]
 mod painter;

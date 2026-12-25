@@ -13,9 +13,9 @@
     <Property Id="MSIFASTINSTALL" Value="1" />
 
     <Icon Id="unbound.ico" SourceFile="$(Icon)" />
-    <Property Id="ARPPRODUCTICON" Value="unbound.ico" />
-    <Property Id="ARPURLINFOABOUT" Value="https://github.com/TrippleAWap/unbound" />
-    <Property Id="ARPNOMODIFY" Value="1" />
+    <!-- Only administrators can change the entry that Windows Installer makes in the list of apps,
+         so this has one of its own (below), whose version Unbound corrects after an update. -->
+    <Property Id="ARPSYSTEMCOMPONENT" Value="1" />
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="Programs" Name="Programs">
@@ -39,6 +39,24 @@
                   Description="VRChat avatar editing without Unity" />
         <RegistryValue Root="HKCU" Key="Software\Unbound" Name="Shortcut" Type="integer" Value="1"
                        KeyPath="yes" />
+      </Component>
+      <!-- apps/editor/src/installed.rs writes DisplayVersion too. -->
+      <Component Id="ListedApp" Directory="InstallFolder">
+        <RegistryKey Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\Unbound">
+          <RegistryValue Name="DisplayName" Value="Unbound" KeyPath="yes" />
+          <RegistryValue Name="DisplayVersion" Value="$(Version)" />
+          <RegistryValue Name="Publisher" Value="Unbound" />
+          <RegistryValue Name="DisplayIcon" Value="[InstallFolder]unbound.ico" />
+          <RegistryValue Name="InstallLocation" Value="[InstallFolder]" />
+          <RegistryValue Name="URLInfoAbout" Value="https://github.com/TrippleAWap/unbound" />
+          <RegistryValue Name="UninstallString" Value="msiexec.exe /x [ProductCode]" />
+          <RegistryValue Name="QuietUninstallString" Value="msiexec.exe /x [ProductCode] /qn" />
+          <RegistryValue Name="NoModify" Type="integer" Value="1" />
+          <RegistryValue Name="NoRepair" Type="integer" Value="1" />
+        </RegistryKey>
+      </Component>
+      <Component Id="ListedIcon" Directory="InstallFolder">
+        <File Id="ListedIcon" Source="$(Icon)" Name="unbound.ico" />
       </Component>
       <!-- What updates added since. Not every file: avatars may have been saved there. -->
       <Component Id="Leftovers" Directory="InstallFolder">

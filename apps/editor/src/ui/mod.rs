@@ -207,6 +207,7 @@ impl Editor {
             account: crate::account::Account::default(),
         };
         crate::update::remove_replaced();
+        crate::installed::correct_listed_version();
         if !e.settings.no_update_check {
             e.updater.check(ctx);
         }
