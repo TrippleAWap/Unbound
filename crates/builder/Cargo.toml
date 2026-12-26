@@ -9,5 +9,7 @@ publish = false
 unity-format = { path = "../unity-format" }
 serde_json = "1"
 lz4_flex = "0.14.2"
+# Reads the texels of BC7 blocks that are made smaller (already in the tree through unity-format).
+texture2ddecoder = "0.1.2"
 shaderlab = { path = "../shaderlab" }
 shader-compiler = { path = "../shader-compiler" }

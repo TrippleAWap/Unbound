@@ -228,6 +228,7 @@ dependencies = [
  "serde_json",
  "shader-compiler",
  "shaderlab",
+ "texture2ddecoder",
  "unity-format",
 ]
 

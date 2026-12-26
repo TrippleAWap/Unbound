@@ -11,6 +11,7 @@ pub mod pack;
 pub mod shader;
 pub mod shader_keywords;
 pub mod shader_library;
+mod shrink;
 pub mod slice;
 pub mod texture;
 pub mod typetrees;

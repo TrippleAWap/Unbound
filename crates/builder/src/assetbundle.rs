@@ -10,7 +10,9 @@ use unity_assets::write::{
     WriteObject, default_value, write_value,
 };
 
+use crate::shrink::shrunk;
 use crate::typetrees::TypeTrees;
+use crate::work;
 
 /// ClassIDs used by the builder.
 pub mod class {
@@ -232,6 +234,23 @@ impl<'t> AssetBundleBuilder<'t> {
         let before = self.objects.len();
         self.objects.retain(|o| !path_ids.contains(&o.path_id));
         before - self.objects.len()
+    }
+
+    /// Makes textures and meshes pack smaller where nobody can see it ([`crate::shrink`]).
+    pub fn shrink(&mut self) -> Result<(), String> {
+        let trees = self.trees;
+        let objects: Vec<&Obj> = self.objects.iter().collect();
+        let made = work::map_on(work::threads(), &objects, |o| match &o.data {
+            Some(data) => shrunk(trees, o.class_id, data)
+                .map_err(|e| format!("making object {} smaller: {e}", o.path_id)),
+            None => Ok(None),
+        });
+        for (o, made) in self.objects.iter_mut().zip(made) {
+            if let Some(data) = made? {
+                o.data = Some(data);
+            }
+        }
+        Ok(())
     }
 
     /// Adds a MonoBehaviour for `script`; `m_Script` is filled in at build time.

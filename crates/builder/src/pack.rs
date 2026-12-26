@@ -15,11 +15,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
+use unity_assets::typehash::Md4;
 use unity_assets::value::{Object, Value};
 pub use unity_assets::write::Compression;
 use unity_assets::write::write_value;
 
 use crate::assetbundle::{AssetBundleBuilder, builtin, class};
+use crate::shrink::contents;
 use crate::typetrees::TypeTrees;
 use crate::unread;
 
@@ -199,6 +201,9 @@ pub struct PackOptions {
     pub compression: Compression,
     /// Leaves out textures that materials have but their shaders' programs don't read.
     pub drop_unread_textures: bool,
+    /// Keeps one of textures and meshes that are the same, and changes them to pack smaller where
+    /// nobody can see it.
+    pub shrink: bool,
 }
 
 /// A packed bundle.
@@ -326,6 +331,20 @@ fn player_file(guid: &str, path_id: i64) -> Option<(&'static str, [u8; 16])> {
     }
 }
 
+/// Textures and meshes by what is in them, to find those that are the same.
+#[derive(Default)]
+struct Copies(HashMap<(i32, [u8; 16]), i64>);
+
+impl Copies {
+    /// The path ID of an earlier object with the contents of this one, which else is the first.
+    fn first(&mut self, id: i64, class_id: i32, data: &[u8]) -> Option<i64> {
+        let mut hash = Md4::new();
+        hash.update(contents(class_id, data)?);
+        let first = *self.0.entry((class_id, hash.finish())).or_insert(id);
+        (first != id).then_some(first)
+    }
+}
+
 enum Kind {
     Class(i32),
     Script(String),
@@ -353,8 +372,9 @@ pub fn pack(
     let mut shaders: Vec<(i64, String, i64)> = Vec::new();
     let mut resources: Vec<(i64, i32, Value, Vec<u8>)> = Vec::new();
     let mut dropped: HashSet<i64> = HashSet::new();
-    // Path IDs that turned out to be a MonoScript already written under another ID.
+    // Path IDs that turned out to be something already written under another ID.
     let mut alias: HashMap<i64, i64> = HashMap::new();
+    let mut copies = Copies::default();
     let mut written = 0;
     let mut prepared = 0;
     loop {
@@ -372,6 +392,12 @@ pub fn pack(
                 (Kind::Class(class_id), value)
             }
             Some(Loaded::Packed { class_id, data }) if PASSTHROUGH.contains(&class_id) => {
+                if opts.shrink
+                    && let Some(same) = copies.first(id, class_id, &data)
+                {
+                    alias.insert(id, same);
+                    continue;
+                }
                 b.add_data(id, class_id, data);
                 written += 1;
                 continue;
@@ -472,11 +498,27 @@ pub fn pack(
                 .ok_or(format!("no type tree for class {c}"))?;
             let data = write_value(tree, &value).map_err(|e| format!("object {id}: {e}"))?;
             source.packed(&guid, path_id, c, &data);
+            if opts.shrink
+                && let Some(same) = copies.first(id, c, &data)
+            {
+                alias.insert(id, same);
+                continue;
+            }
             b.add_data(id, c, data);
             written += 1;
             continue;
         }
         packed.push((id, kind, value));
+    }
+
+    for (_, _, value) in &mut packed {
+        pptrs_mut(value, &mut |o| {
+            if let (0, id) = get_pptr(o)
+                && let Some(&to) = alias.get(&id)
+            {
+                set_pptr(o, 0, to);
+            }
+        });
     }
 
     // Each shader's keyword sets: of the materials using it, or using one that falls back to it.
@@ -552,6 +594,9 @@ pub fn pack(
         resources.retain(|(id, ..)| !left_out.contains(id));
         packed.retain(|(id, ..)| !left_out.contains(id));
     }
+    if opts.shrink {
+        b.shrink()?;
+    }
     for (id, mut json) in built {
         let mut dependencies = Vec::new();
         for (i, (g, p)) in fallbacks.remove(&id).into_iter().flatten().enumerate() {
@@ -587,10 +632,6 @@ pub fn pack(
             let (f, p) = get_pptr(o);
             if f == 0 && dropped.contains(&p) {
                 set_pptr(o, 0, 0);
-            } else if f == 0
-                && let Some(&to) = alias.get(&p)
-            {
-                set_pptr(o, 0, to);
             }
         });
         if matches!(kind, Kind::Class(class::GAME_OBJECT))
@@ -927,6 +968,77 @@ mod tests {
                 panic!()
             };
             assert_eq!(get_pptr(s), (0, 0));
+        }
+    }
+
+    /// Two objects, each with a mesh of its own. The meshes differ only in their names.
+    struct TwoMeshes {
+        trees: TypeTrees,
+    }
+
+    impl Source for TwoMeshes {
+        fn load(&mut self, _: &str, path_id: i64) -> Result<Option<Loaded>, String> {
+            let object = |class_id: i32, fields: Vec<(&str, Value)>| {
+                let mut value = default_value(self.trees.class(class_id).unwrap());
+                for (field, v) in fields {
+                    value.set(field, v).unwrap();
+                }
+                Some(Loaded::Object { class_id, value })
+            };
+            Ok(match path_id {
+                1 => {
+                    let component = |id: i64| {
+                        Value::Object(Object {
+                            type_name: "ComponentPair".into(),
+                            fields: vec![("component".into(), pptr(0, id))],
+                        })
+                    };
+                    let components = [2, 3].map(component).to_vec();
+                    object(1, vec![("m_Component", Value::Array(components))])
+                }
+                2 | 3 => object(33, vec![("m_Mesh", pptr(0, path_id + 2))]),
+                4 | 5 => {
+                    let name = Value::String("Body".repeat(path_id as usize));
+                    object(43, vec![("m_Name", name)])
+                }
+                _ => None,
+            })
+        }
+
+        fn guid(&self, _: i64) -> Option<String> {
+            None
+        }
+
+        fn build_shaders(&mut self, _: &[ShaderRequest]) -> Vec<Result<ShaderBuild, String>> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn meshes_that_are_the_same_are_kept_once_when_shrinking() {
+        let trees = TypeTrees::unity_2022_3_22f1();
+        for (shrink, expected) in [(false, 2), (true, 1)] {
+            let mut source = TwoMeshes {
+                trees: trees.clone(),
+            };
+            let options = PackOptions {
+                shrink,
+                ..PackOptions::default()
+            };
+            let packed = pack(&trees, &mut source, ("avatar", 1), &options).unwrap();
+            let b = UnityFsBundle::parse(packed.bytes, &LoadOptions::default()).unwrap();
+            let f = SerializedFile::parse(b.read_node(&b.nodes()[0].clone()).unwrap()).unwrap();
+            let of_class = |class: i32| f.objects.iter().filter(move |o| o.class_id == class);
+            let meshes: HashSet<i64> = of_class(43).map(|o| o.path_id).collect();
+            assert_eq!(meshes.len(), expected);
+            let used = of_class(33).map(|o| {
+                let filter = f.read_value(o, &ReadLimits::default()).unwrap();
+                let Some(Value::Object(mesh)) = filter.get("m_Mesh") else {
+                    panic!()
+                };
+                get_pptr(mesh).1
+            });
+            assert_eq!(used.collect::<HashSet<_>>(), meshes);
         }
     }
 
