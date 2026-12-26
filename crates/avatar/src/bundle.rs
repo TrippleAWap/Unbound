@@ -159,6 +159,7 @@ pub fn build(
         blueprint_id: options.blueprint_id.clone(),
         compression: options.compression,
         drop_unread_textures: options.optimize,
+        shrink: options.optimize,
         ..PackOptions::default()
     };
     let mut packed = pack(&trees, &mut source, (&guid, root), &options)?;

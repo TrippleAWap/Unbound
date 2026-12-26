@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+**Smaller optimized builds**
+- With **Optimize** on, textures and meshes are now changed a little so that they pack smaller. On
+  our two test avatars the file became 28% and 55% smaller, without a visible difference in pictures.
+- Textures without see-through parts that were saved with them take half the graphics memory.
+- Textures and meshes that an avatar has more than once are kept once.
+
 ## 0.0.4
 
 **Smoother 3D view**
