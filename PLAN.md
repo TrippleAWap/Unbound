@@ -257,6 +257,11 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   of the shaders (`shader_compiler::constants`), and leaves out textures no compiled program reads
   (`builder::unread`). `examples/optimize.rs` draws an avatar before and after in every state.
   Not yet: animations, see-through meshes, and a check in VRChat or Unity.
+  It also makes the bundle itself smaller (`builder::shrink`, `PackOptions::shrink`): blocks of
+  compressed textures become or reuse the steps of blocks before them where the bits that saves are
+  worth the change, opaque BC3 becomes BC1, normals, UVs and blend shapes are rounded, and textures
+  and meshes that are the same are kept once. `examples/bundle_size.rs` says how much smaller and
+  how different each texture is, and draws the avatar with both. Not yet: a check in VRChat or Unity.
 - NDMF host → Modular Avatar → Avatar Optimizer → lilToon/Poiyomi lock-in → VRCFury.
 - **Exit:** a named list of N booth avatars (§6, still open) builds without manual fixes and passes
   the Phase 5 in-VRChat checks.
