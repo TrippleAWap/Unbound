@@ -1324,12 +1324,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lzma-rust2"
-version = "0.25.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef1d73c59a56771343712b22ea5615092c612c16ba291c0979e3105dfeec4890"
-
-[[package]]
 name = "macro_rules_attribute"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2872,7 +2866,6 @@ version = "0.0.4"
 dependencies = [
  "lz4_flex",
  "lzma-rs",
- "lzma-rust2",
  "texture2ddecoder",
  "thiserror 2.0.21",
  "tracing",
