@@ -71,7 +71,8 @@ jobs:
           curl -fsSL -o "$deps/vkd3d.tar.xz" "https://dl.winehq.org/vkd3d/source/vkd3d-$VKD3D_VERSION.tar.xz"
           curl -fsSL -o "$deps/winflexbison.zip" \
             "https://github.com/lexxmark/winflexbison/releases/download/v$WINFLEXBISON/win_flex_bison-$WINFLEXBISON.zip"
-          unzip -q "$deps/winflexbison.zip" -d "$deps/winflexbison"
+          mkdir "$deps/winflexbison"
+          /c/Windows/System32/tar.exe -xf "$deps/winflexbison.zip" -C "$deps/winflexbison"
           git clone -q --depth 1 --branch "$SPIRV_HEADERS" https://github.com/KhronosGroup/SPIRV-Headers "$deps/spirv"
           # build.sh only takes the SPIR-V headers from the Vulkan SDK.
           export VULKAN_SDK=$deps/spirv
