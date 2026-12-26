@@ -15,8 +15,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value as Json, json};
 use shader_compiler::entries::{BlobBuilder, CompiledVariant, VariantParams};
+use shader_compiler::files::Files;
 use shader_compiler::unity::{
-    BlockKind, Environment, FileHashes, Program, Stage, VariantRequest, compile_variant,
+    BlockKind, Environment, Program, Stage, VariantRequest, compile_variant,
     compile_variant_cached, compile_variant_keyed, off_platform_keywords, platform_defines,
     variant_key, variant_key_cached,
 };
@@ -543,14 +544,12 @@ impl PassUnit<'_> {
     /// Compiles variant `v` of a stage the way Unity does.
     fn compile(
         &self,
-        stage: Stage,
-        entry: &str,
-        sv: &StageVariants,
+        of: &StagePlan,
         v: &Variant,
         table: &KeywordTable,
     ) -> Result<Program, String> {
         let cache = self.opts.cache_dir.as_deref();
-        self.with_request(stage, entry, sv, v, table, |req| {
+        self.with_request(of, v, table, |req| {
             compile_variant_cached(&self.opts.env, req, cache)
         })
     }
@@ -558,49 +557,41 @@ impl PassUnit<'_> {
     /// [`variant_key`] of variant `v` (from the cache when it has seen the same inputs).
     fn key(
         &self,
-        stage: Stage,
-        entry: &str,
-        sv: &StageVariants,
+        of: &StagePlan,
         v: &Variant,
         table: &KeywordTable,
-        files: &FileHashes,
+        files: &Arc<Files>,
     ) -> Result<[u8; 16], String> {
-        self.with_request(stage, entry, sv, v, table, |req| {
-            match self.opts.cache_dir.as_deref() {
-                Some(dir) => variant_key_cached(&self.opts.env, req, dir, files),
-                None => variant_key(&self.opts.env, req),
-            }
+        self.with_request(of, v, table, |req| match self.opts.cache_dir.as_deref() {
+            Some(dir) => variant_key_cached(&self.opts.env, req, dir, files),
+            None => variant_key(&self.opts.env, req),
         })
     }
 
     /// [`Self::compile`] for a variant whose [`Self::key`] is known.
     fn compile_keyed(
         &self,
-        stage: Stage,
-        entry: &str,
-        sv: &StageVariants,
+        of: &StagePlan,
         v: &Variant,
         table: &KeywordTable,
         key: &[u8; 16],
+        files: &Arc<Files>,
     ) -> Result<Program, String> {
-        self.with_request(stage, entry, sv, v, table, |req| {
-            match self.opts.cache_dir.as_deref() {
-                Some(dir) => compile_variant_keyed(&self.opts.env, req, key, dir),
-                None => compile_variant(&self.opts.env, req),
-            }
+        self.with_request(of, v, table, |req| match self.opts.cache_dir.as_deref() {
+            Some(dir) => compile_variant_keyed(&self.opts.env, req, key, dir, files),
+            None => compile_variant(&self.opts.env, req),
         })
     }
 
     /// Runs `f` with Unity's compile request for variant `v` of a stage.
     fn with_request<R>(
         &self,
-        stage: Stage,
-        entry: &str,
-        sv: &StageVariants,
+        of: &StagePlan,
         v: &Variant,
         table: &KeywordTable,
         f: impl FnOnce(&VariantRequest<'_>) -> R,
     ) -> R {
+        let sv = &of.variants;
         let target = variant_target(self.pass_target, &v.keywords);
         let defines: Vec<String> = self
             .pass_define
@@ -622,8 +613,8 @@ impl PassUnit<'_> {
             source: &self.source,
             source_dir: self.source_dir.to_path_buf(),
             kind: self.kind,
-            stage,
-            entry,
+            stage: of.stage,
+            entry: &of.entry,
             target,
             keywords: &defines,
             off_keywords: self.has_sets.then_some(&off[..]),
@@ -744,10 +735,7 @@ pub fn compile_pass_variant(
     for st in &plan.stages {
         let sv = &st.variants;
         let v = select_variant(sv, enabled).ok_or("no variant matches the keywords")?;
-        compiled.push((
-            plan.unit.compile(st.stage, &st.entry, sv, v, &table)?,
-            v.keywords.clone(),
-        ));
+        compiled.push((plan.unit.compile(st, v, &table)?, v.keywords.clone()));
     }
     let mut state = default_state();
     for c in pass.state_in(sub) {
@@ -885,10 +873,10 @@ fn compile_passes(
         let st = &plans[p].stages[s];
         (&plans[p].unit, st, &st.variants.variants[v])
     };
-    let files = FileHashes::default();
+    let files = Arc::default();
     let keys = work::map(&jobs, |j| {
         let (unit, st, v) = request(j);
-        unit.key(st.stage, &st.entry, &st.variants, v, table, &files)
+        unit.key(st, v, table, &files)
     });
     let mut first: HashMap<[u8; 16], usize> = HashMap::new();
     for (i, k) in keys.iter().enumerate() {
@@ -909,7 +897,7 @@ fn compile_passes(
         if stop.load(Ordering::Relaxed) {
             return (*key, Err(STOPPED.into()));
         }
-        let made = unit.compile_keyed(st.stage, &st.entry, &st.variants, v, table, key);
+        let made = unit.compile_keyed(st, v, table, key, &files);
         (*key, made)
     });
     if stop.load(Ordering::Relaxed) {
@@ -928,7 +916,7 @@ fn compile_passes(
             Ok(k) => by_key[k].clone().or_else(|_| {
                 // The one compiled for all may have failed over code that only it has.
                 let (unit, st, v) = request(job);
-                unit.compile_keyed(st.stage, &st.entry, &st.variants, v, table, k)
+                unit.compile_keyed(st, v, table, k, &files)
             }),
         };
         match program {

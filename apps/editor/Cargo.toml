@@ -22,6 +22,7 @@ avatar = { path = "../../crates/avatar" }
 builder = { path = "../../crates/builder" }
 import = { path = "../../crates/import" }
 renderer = { path = "../../crates/renderer" }
+mimalloc = { version = "3.7", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 shader-compiler = { path = "../../crates/shader-compiler" }

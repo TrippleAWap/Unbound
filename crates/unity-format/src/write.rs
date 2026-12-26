@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::bundle::archive_flags;
 use crate::error::{Error, Result};
+use crate::lzma::{self, Block, Step, PIECE};
 use crate::serialized::{FileIdentifier, ScriptType, SerializedType};
 use crate::typetree::{TypeTree, TypeTreeNode};
 use crate::value::{Object, Value};
@@ -518,16 +519,6 @@ pub enum Compression {
     Lzma,
 }
 
-impl Compression {
-    fn apply(self, d: &[u8]) -> Result<(Vec<u8>, u16)> {
-        Ok(match self {
-            Compression::None => (d.to_vec(), 0),
-            Compression::Lz4 => (lz4_flex::block::compress(d), 3),
-            Compression::Lzma => (crate::compression::lzma_raw(d)?, 1),
-        })
-    }
-}
-
 /// One file inside a bundle.
 #[derive(Debug, Clone)]
 pub struct BundleNode {
@@ -548,7 +539,7 @@ pub struct BundleWriter {
     pub compression: Compression,
     /// Uncompressed block size; [`DEFAULT_BLOCK_SIZE`] or [`LZMA_BLOCK_SIZE`] when `None`.
     pub block_size: Option<usize>,
-    /// Threads compressing blocks; LZMA takes about 100 MB on each.
+    /// Threads compressing blocks.
     pub workers: usize,
     /// Runs first on each of them (to lower its priority).
     pub on_worker: fn(),
@@ -569,22 +560,23 @@ impl BundleWriter {
         }
     }
 
-    fn compress_on_workers(&self, chunks: &[&[u8]]) -> Result<Vec<(Vec<u8>, u16)>> {
+    /// `work` done on each item, in the items' order.
+    fn on_workers<T: Sync, R: Send>(&self, items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
         let next = AtomicUsize::new(0);
-        let work = || {
+        let run = || {
             (self.on_worker)();
             let mut done = Vec::new();
             loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some(c) = chunks.get(i) else {
+                let Some(item) = items.get(i) else {
                     return done;
                 };
-                done.push((i, self.compression.apply(c)));
+                done.push((i, work(item)));
             }
         };
         let mut all: Vec<_> = std::thread::scope(|s| {
-            let n = self.workers.clamp(1, chunks.len().max(1));
-            let threads: Vec<_> = (0..n).map(|_| s.spawn(work)).collect();
+            let n = self.workers.clamp(1, items.len().max(1));
+            let threads: Vec<_> = (0..n).map(|_| s.spawn(run)).collect();
             threads
                 .into_iter()
                 .flat_map(|t| t.join().expect("a compression thread panicked"))
@@ -592,6 +584,29 @@ impl BundleWriter {
         });
         all.sort_by_key(|(i, _)| *i);
         all.into_iter().map(|(_, r)| r).collect()
+    }
+
+    /// The blocks compressed, and the flags that say how.
+    fn compress(&self, blocks: &[&[u8]]) -> (Vec<Vec<u8>>, u16) {
+        match self.compression {
+            Compression::None => (blocks.iter().map(|b| b.to_vec()).collect(), 0),
+            Compression::Lz4 => (self.on_workers(blocks, |b| lz4_flex::block::compress(b)), 3),
+            Compression::Lzma => (self.lzma(blocks), 1),
+        }
+    }
+
+    fn lzma(&self, blocks: &[&[u8]]) -> Vec<Vec<u8>> {
+        // One block after the other: looking things up in one takes four times its size.
+        let steps_of = |data: &&[u8]| {
+            let block = Block::new(data);
+            let starts: Vec<usize> = (0..data.len()).step_by(PIECE).collect();
+            self.on_workers(&starts, |start| block.steps(*start))
+        };
+        let steps: Vec<Vec<Vec<Step>>> = blocks.iter().map(steps_of).collect();
+        let blocks: Vec<_> = blocks.iter().zip(&steps).collect();
+        self.on_workers(&blocks, |(data, steps)| {
+            lzma::stream(data, steps.iter().flatten().copied())
+        })
     }
 
     /// Serializes the archive.
@@ -613,11 +628,11 @@ impl BundleWriter {
         };
         let chunk = self.block_size.unwrap_or(chunk).max(1);
         let chunks: Vec<&[u8]> = stream.chunks(chunk).collect();
-        let packed = self.compress_on_workers(&chunks)?;
+        let (packed, compression) = self.compress(&chunks);
         let mut blocks = Vec::new();
         let mut block_data = Vec::new();
-        for (c, (cd, f)) in chunks.iter().zip(packed) {
-            blocks.push((c.len() as u32, cd.len() as u32, f));
+        for (c, cd) in chunks.iter().zip(packed) {
+            blocks.push((c.len() as u32, cd.len() as u32, compression));
             block_data.extend_from_slice(&cd);
         }
         let mut info = vec![0u8; 16]; // uncompressedDataHash (unused by readers)

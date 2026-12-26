@@ -9,6 +9,10 @@ fn main() {
     eprintln!("unbound: the editor runs on Windows only for now (D3D12 preview, PLAN §1)");
 }
 
+/// Windows' own is slow when many threads take and free memory at once, as they do here.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[cfg(windows)]
 mod account;
 #[cfg(windows)]

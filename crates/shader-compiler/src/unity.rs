@@ -7,13 +7,13 @@
 //! `D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY`, and stores the DXBC stripped of reflection,
 //! debug and private data. This reproduces Unity's stored bytecode byte for byte.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::Arc;
 
 use crate::constants::{constants_in, with_constants};
 use crate::d3d::{self, IncludePaths, IncludeUse};
 use crate::dxbc::{Dxbc, Reflection, SignatureElement};
+use crate::files::Files;
 use crate::reach::reachable;
 
 /// `UNITY_VERSION` for 2022.3.
@@ -254,15 +254,24 @@ pub fn full_source(req: &VariantRequest<'_>) -> String {
 
 /// Compiles a variant, with the constants its source names ([`crate::constants`]).
 pub fn compile_variant(env: &Environment, req: &VariantRequest<'_>) -> Result<Program, String> {
+    compile_with(env, req, &Arc::default())
+}
+
+/// [`compile_variant`] with files that may have been read already.
+fn compile_with(
+    env: &Environment,
+    req: &VariantRequest<'_>,
+    files: &Arc<Files>,
+) -> Result<Program, String> {
     let constants = constants_in(req.source);
     if constants.is_empty() {
-        return compile_plain(env, req);
+        return compile_plain(env, req, files);
     }
     let (text, uses) = d3d::preprocess_tracked(
         &full_source(req),
         &source_name(req),
         &defines(env, req),
-        &include_paths(env, req),
+        &include_paths(env, req, files),
     )?;
     let compiled = d3d::compile(
         &with_constants(&String::from_utf8_lossy(&text), &constants),
@@ -275,18 +284,22 @@ pub fn compile_variant(env: &Environment, req: &VariantRequest<'_>) -> Result<Pr
     );
     // A program that uses one as if it could change compiles only with variables.
     let Ok(compiled) = compiled else {
-        return compile_plain(env, req);
+        return compile_plain(env, req, files);
     };
     let includes = uses.into_iter().map(|u| u.path).collect();
     Program::from_unstripped(compiled.dxbc, req.stage, includes, compiled.warnings)
 }
 
-fn compile_plain(env: &Environment, req: &VariantRequest<'_>) -> Result<Program, String> {
+fn compile_plain(
+    env: &Environment,
+    req: &VariantRequest<'_>,
+    files: &Arc<Files>,
+) -> Result<Program, String> {
     let compiled = d3d::compile(
         &full_source(req),
         &source_name(req),
         &defines(env, req),
-        &include_paths(env, req),
+        &include_paths(env, req, files),
         req.entry,
         &profile(req.stage, req.target),
         d3d::COMPILE_BACKWARDS_COMPATIBILITY,
@@ -302,7 +315,7 @@ fn compile_plain(env: &Environment, req: &VariantRequest<'_>) -> Result<Program,
 /// Bump when anything that changes compiled output or the cache record format changes.
 const CACHE_VERSION: &[u8] = b"unity-variant-cache-2";
 
-fn include_paths(env: &Environment, req: &VariantRequest<'_>) -> IncludePaths {
+fn include_paths(env: &Environment, req: &VariantRequest<'_>, files: &Arc<Files>) -> IncludePaths {
     let mut search = vec![env.cg_includes.clone()];
     if let Some(p) = &env.project_root {
         search.push(p.clone());
@@ -310,6 +323,7 @@ fn include_paths(env: &Environment, req: &VariantRequest<'_>) -> IncludePaths {
     IncludePaths {
         root_dir: req.source_dir.clone(),
         search,
+        files: files.clone(),
     }
 }
 
@@ -329,7 +343,7 @@ pub fn variant_key(env: &Environment, req: &VariantRequest<'_>) -> Result<[u8; 1
         &full_source(req),
         &source_name(req),
         &defines(env, req),
-        &include_paths(env, req),
+        &include_paths(env, req, &Arc::default()),
     )?;
     Ok(key_of(&text, req))
 }
@@ -350,31 +364,10 @@ fn key_of(text: &[u8], req: &VariantRequest<'_>) -> [u8; 16] {
     ])
 }
 
-/// Content hashes of files, each read once. Share one across the variants of a build, which
-/// doesn't expect the files it includes to change under it.
-#[derive(Debug, Default)]
-pub struct FileHashes(Mutex<HashMap<PathBuf, Option<[u8; 16]>>>);
-
-impl FileHashes {
-    /// MD4 of the file at `path`; `None` when it can't be read.
-    pub fn get(&self, path: &Path) -> Option<[u8; 16]> {
-        if let Some(h) = self.0.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
-            return *h;
-        }
-        let h = std::fs::read(path).ok().map(|b| md4(&[&b]));
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(path.to_path_buf(), h);
-        h
-    }
-}
-
 const INPUTS_VERSION: &[u8] = b"unity-variant-inputs-2";
 
 /// Hash of everything [`variant_key`] preprocesses except the include files' contents.
-fn inputs_key(env: &Environment, req: &VariantRequest<'_>) -> [u8; 16] {
-    let inc = include_paths(env, req);
+fn inputs_key(env: &Environment, req: &VariantRequest<'_>, inc: &IncludePaths) -> [u8; 16] {
     let mut parts: Vec<Vec<u8>> = vec![
         INPUTS_VERSION.to_vec(),
         full_source(req).into_bytes(),
@@ -404,19 +397,19 @@ pub fn variant_key_cached(
     env: &Environment,
     req: &VariantRequest<'_>,
     dir: &Path,
-    files: &FileHashes,
+    files: &Arc<Files>,
 ) -> Result<[u8; 16], String> {
-    let inc = include_paths(env, req);
+    let inc = include_paths(env, req, files);
     let record = dir
         .join("inputs")
-        .join(format!("{}.key", hex(&inputs_key(env, req))));
+        .join(format!("{}.key", hex(&inputs_key(env, req, &inc))));
     if let Ok(bytes) = std::fs::read(&record)
         && let Some((key, uses)) = decode_inputs(&bytes)
         && uses.iter().all(|(u, hash)| {
             let found = std::iter::once(&u.parent_dir)
                 .chain(&inc.search)
                 .map(|d| d.join(&u.name))
-                .find_map(|p| Some((files.get(&p)?, p)));
+                .find_map(|p| Some((files.get(&p)?.hash(), p)));
             found.is_some_and(|(h, p)| h == *hash && p == u.path)
         })
     {
@@ -431,10 +424,12 @@ pub fn variant_key_cached(
     let key = key_of(&text, req);
     let hashed: Option<Vec<HashedInclude>> = uses
         .into_iter()
-        .map(|u| files.get(&u.path).map(|h| (u, h)))
+        .map(|u| files.get(&u.path).map(|f| (u, f.hash())))
         .collect();
     if let Some(hashed) = hashed {
-        write_atomic(&record, &encode_inputs(&key, &hashed));
+        // Not atomic, which also opens and renames another file: `decode_inputs` refuses a part of a record.
+        // A failed write only costs work next time.
+        let _ = write(&record, &encode_inputs(&key, &hashed));
     }
     Ok(key)
 }
@@ -477,6 +472,14 @@ fn decode_inputs(mut b: &[u8]) -> Option<([u8; 16], Vec<HashedInclude>)> {
     b.is_empty().then_some((key, uses))
 }
 
+/// Writes a file, and its folder if that is missing, as it is the first time.
+fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    std::fs::write(path, bytes).or_else(|e| {
+        std::fs::create_dir_all(path.parent().ok_or(e)?)?;
+        std::fs::write(path, bytes)
+    })
+}
+
 /// Writes `bytes` to `path` under a unique name and renames it, so concurrent builds never
 /// read a partial file. A failed write only costs work next time.
 fn write_atomic(path: &Path, bytes: &[u8]) {
@@ -485,11 +488,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) {
         std::process::id(),
         std::thread::current().id()
     ));
-    if let Some(parent) = path.parent()
-        && std::fs::create_dir_all(parent).is_ok()
-        && std::fs::write(&tmp, bytes).is_ok()
-        && std::fs::rename(&tmp, path).is_err()
-    {
+    if write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, path).is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
 }
@@ -503,8 +502,9 @@ pub fn compile_variant_cached(
 ) -> Result<Program, String> {
     match cache_dir {
         Some(dir) => {
-            let key = variant_key_cached(env, req, dir, &FileHashes::default())?;
-            compile_variant_keyed(env, req, &key, dir)
+            let files = Arc::default();
+            let key = variant_key_cached(env, req, dir, &files)?;
+            compile_variant_keyed(env, req, &key, dir, &files)
         }
         None => compile_variant(env, req),
     }
@@ -516,6 +516,7 @@ pub fn compile_variant_keyed(
     req: &VariantRequest<'_>,
     key: &[u8; 16],
     dir: &std::path::Path,
+    files: &Arc<Files>,
 ) -> Result<Program, String> {
     let path = dir.join(format!("{}.bin", hex(key)));
     if let Ok(bytes) = std::fs::read(&path)
@@ -523,12 +524,12 @@ pub fn compile_variant_keyed(
     {
         return Ok(p);
     }
-    let p = compile_variant(env, req)?;
+    let p = compile_with(env, req, files)?;
     write_atomic(&path, &encode_record(&p));
     Ok(p)
 }
 
-fn md4(parts: &[&[u8]]) -> [u8; 16] {
+pub(crate) fn md4(parts: &[&[u8]]) -> [u8; 16] {
     let mut h = unity_assets::typehash::Md4::new();
     for p in parts {
         h.update(&(p.len() as u64).to_le_bytes());
@@ -641,6 +642,19 @@ mod tests {
     }
 
     #[test]
+    fn part_of_an_inputs_record_is_refused() {
+        let include = IncludeUse {
+            name: "c.hlsl".into(),
+            parent_dir: "a".into(),
+            path: "a/c.hlsl".into(),
+        };
+        let (key, uses) = ([7; 16], vec![(include, [9; 16])]);
+        let record = encode_inputs(&key, &uses);
+        assert_eq!(decode_inputs(&record), Some((key, uses)));
+        assert!((0..record.len()).all(|end| decode_inputs(&record[..end]).is_none()));
+    }
+
+    #[test]
     fn inputs_record_is_not_used_when_an_include_resolves_elsewhere() {
         let dir = std::env::temp_dir().join(format!("unbound-inputs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -666,24 +680,21 @@ mod tests {
             off_keywords: None,
             dynamic_keywords: &[],
         };
-        let key = |files: &FileHashes| variant_key_cached(&env, &req, &cache, files).unwrap();
-        let first = key(&FileHashes::default());
+        let key = || variant_key_cached(&env, &req, &cache, &Arc::default()).unwrap();
+        let first = key();
         assert_eq!(first, variant_key(&env, &req).unwrap());
         // Answered from the record: same key.
-        assert_eq!(key(&FileHashes::default()), first);
+        assert_eq!(key(), first);
 
         // A file of the same name next to the source now comes first in the search.
         std::fs::write(src_dir.join("c.hlsl"), "float4 C() { return 0; }").unwrap();
-        let shadowed = key(&FileHashes::default());
+        let shadowed = key();
         assert_ne!(shadowed, first);
         assert_eq!(shadowed, variant_key(&env, &req).unwrap());
 
         // Its contents change.
         std::fs::write(src_dir.join("c.hlsl"), "float4 C() { return 2; }").unwrap();
-        assert_eq!(
-            key(&FileHashes::default()),
-            variant_key(&env, &req).unwrap()
-        );
+        assert_eq!(key(), variant_key(&env, &req).unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

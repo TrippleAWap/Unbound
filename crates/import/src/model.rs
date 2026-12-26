@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use builder::work;
 use unity_assets::mesh::{
     BlendShapeChannel, BlendShapeData, BlendShapeVertex, BoneWeights4, IndexFormat, Mesh,
     MeshBlendShape, SubMesh, Topology, UvChannel,
@@ -548,7 +549,6 @@ impl Geometry {
         o: &BuildOptions,
     ) -> BlendShapeData {
         let mut out = BlendShapeData::default();
-        let mut offset_of = vec![0u32; self.positions.len()];
         let calculate = o.legacy_shape_normals
             || o.shape_normals == Normals::Calculate
             || (o.shape_normals == Normals::Import
@@ -558,76 +558,79 @@ impl Geometry {
                     .flat_map(|s| &s.frames)
                     .any(|f| f.normals.is_empty() && !f.offsets.is_empty()));
         let with_normals = o.shape_normals != Normals::None && !base_normals.is_empty();
+        let has_tangents = with_normals && !base_tangents.is_empty();
+        let changes = |f: &&Frame| -> Vec<BlendShapeVertex> {
+            let mut offset_of = vec![0u32; self.positions.len()];
+            let mut moved = self.positions.clone();
+            for (k, (p, d)) in f.offsets.iter().enumerate() {
+                offset_of[*p as usize] = k as u32 + 1;
+                moved[*p as usize] = add(moved[*p as usize], *d);
+            }
+            let shaped_normals =
+                (calculate && with_normals).then(|| self.corner_normals(&moved, o));
+            let normal_change = |corner: usize, offset: u32| -> Vec3 {
+                match (&shaped_normals, offset) {
+                    (Some(n), _) => sub(n[corner], base_normals[corner]),
+                    (None, k) if k > 0 && with_normals => {
+                        f.normals.get(k as usize - 1).copied().unwrap_or_default()
+                    }
+                    _ => [0.0; 3],
+                }
+            };
+            let shaped_tangents = has_tangents.then(|| {
+                let changed: Vec<Vec3> = (0..self.corners.len())
+                    .map(|c| {
+                        let k = offset_of[self.corners[c].point as usize];
+                        normalize(add(base_normals[c], normal_change(c, k)))
+                    })
+                    .collect();
+                self.corner_tangents(&moved, triangles, &changed)
+            });
+            let mut changes = Vec::new();
+            for (v, &c) in corner_of.iter().enumerate() {
+                let c = c as usize;
+                let k = offset_of[self.corners[c].point as usize];
+                let vertex = match k {
+                    0 => [0.0; 3],
+                    k => f.offsets[k as usize - 1].1,
+                };
+                let normal = normal_change(c, k);
+                let tangent = shaped_tangents.as_ref().map_or([0.0; 3], |t| {
+                    std::array::from_fn(|a| t[c][a] - base_tangents[c][a])
+                });
+                let moves = |d: Vec3| dot(d, d) > SMALLEST_CHANGE * SMALLEST_CHANGE;
+                if moves(vertex) || moves(normal) || moves(tangent) {
+                    changes.push(BlendShapeVertex {
+                        vertex,
+                        normal,
+                        tangent,
+                        index: v as u32,
+                    });
+                }
+            }
+            changes
+        };
+        let frames: Vec<&Frame> = self.shapes.iter().flat_map(|s| &s.frames).collect();
+        for (f, changes) in frames.iter().zip(work::map(&frames, changes)) {
+            out.shapes.push(MeshBlendShape {
+                first_vertex: out.vertices.len() as u32,
+                vertex_count: changes.len() as u32,
+                has_normals: with_normals,
+                has_tangents,
+            });
+            out.full_weights.push(f.weight);
+            out.vertices.extend(changes);
+        }
+        let mut frame_index = 0;
         for shape in &self.shapes {
+            let frame_count = shape.frames.len() as i32;
             out.channels.push(BlendShapeChannel {
                 name: shape.name.clone(),
                 name_hash: crc32(&shape.name),
-                frame_index: out.shapes.len() as i32,
-                frame_count: shape.frames.len() as i32,
+                frame_index,
+                frame_count,
             });
-            for f in &shape.frames {
-                let mut moved = self.positions.clone();
-                for (k, (p, d)) in f.offsets.iter().enumerate() {
-                    offset_of[*p as usize] = k as u32 + 1;
-                    moved[*p as usize] = add(moved[*p as usize], *d);
-                }
-                let shaped_normals =
-                    (calculate && with_normals).then(|| self.corner_normals(&moved, o));
-                let normal_change = |corner: usize, offset: u32| -> Vec3 {
-                    match (&shaped_normals, offset) {
-                        (Some(n), _) => {
-                            let from = base_normals;
-                            sub(n[corner], from[corner])
-                        }
-                        (None, k) if k > 0 && with_normals => {
-                            f.normals.get(k as usize - 1).copied().unwrap_or_default()
-                        }
-                        _ => [0.0; 3],
-                    }
-                };
-                let has_tangents = with_normals && !base_tangents.is_empty();
-                let shaped_tangents = has_tangents.then(|| {
-                    let changed: Vec<Vec3> = (0..self.corners.len())
-                        .map(|c| {
-                            let k = offset_of[self.corners[c].point as usize];
-                            normalize(add(base_normals[c], normal_change(c, k)))
-                        })
-                        .collect();
-                    self.corner_tangents(&moved, triangles, &changed)
-                });
-                let first_vertex = out.vertices.len() as u32;
-                for (v, &c) in corner_of.iter().enumerate() {
-                    let c = c as usize;
-                    let k = offset_of[self.corners[c].point as usize];
-                    let vertex = match k {
-                        0 => [0.0; 3],
-                        k => f.offsets[k as usize - 1].1,
-                    };
-                    let normal = normal_change(c, k);
-                    let tangent = shaped_tangents.as_ref().map_or([0.0; 3], |t| {
-                        std::array::from_fn(|a| t[c][a] - base_tangents[c][a])
-                    });
-                    let moves = |d: Vec3| dot(d, d) > SMALLEST_CHANGE * SMALLEST_CHANGE;
-                    if moves(vertex) || moves(normal) || moves(tangent) {
-                        out.vertices.push(BlendShapeVertex {
-                            vertex,
-                            normal,
-                            tangent,
-                            index: v as u32,
-                        });
-                    }
-                }
-                out.shapes.push(MeshBlendShape {
-                    first_vertex,
-                    vertex_count: out.vertices.len() as u32 - first_vertex,
-                    has_normals: with_normals,
-                    has_tangents,
-                });
-                out.full_weights.push(f.weight);
-                for (p, _) in &f.offsets {
-                    offset_of[*p as usize] = 0;
-                }
-            }
+            frame_index += frame_count;
         }
         out
     }

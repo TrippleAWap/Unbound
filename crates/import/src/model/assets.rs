@@ -10,6 +10,7 @@ use super::settings::{AssetRef, FileIds, Rig, Settings};
 use super::{Material, Model, TextureRef, Toon, avatar, fbx, ids};
 use crate::flatten::native_asset;
 use crate::mesh_yaml::{MESH_FILE_ID, skinned_bounds};
+use crate::parallel;
 use crate::project::Project;
 use crate::unitypackage::PackageAsset;
 use crate::yaml::{Document, Node as Yaml};
@@ -203,9 +204,11 @@ impl Maker<'_> {
         let mut copies: HashMap<&str, u32> = HashMap::new();
         let model = self.model;
         let mut out = Vec::with_capacity(model.meshes.len());
-        for (i, g) in model.meshes.iter().enumerate() {
-            let mesh = model.build_mesh(i, &self.settings.build);
-            let data = crate::mesh_cache::encode(&mesh);
+        let indices: Vec<usize> = (0..model.meshes.len()).collect();
+        let made = parallel::map(&indices, |&i| {
+            crate::mesh_cache::encode(&model.build_mesh(i, &self.settings.build))
+        });
+        for (g, data) in model.meshes.iter().zip(made) {
             let to = self.add(&g.name, "asset", MESH_FILE_ID, data);
             let copy = copies.entry(&g.name).or_insert(0);
             let hashed = ids::asset_id("Mesh", &g.name, *copy);

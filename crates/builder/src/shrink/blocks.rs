@@ -2,7 +2,7 @@
 //! came before it, or take only the steps of one with new ends, whichever is worth it: the bits
 //! that saves against how much the texels change.
 
-use super::units::{Steps, Texels, Unit};
+use super::units::{Steps, Texels, Unit, Wanted};
 
 /// Units this many positions back or less are looked at.
 const WINDOW: usize = 256;
@@ -27,6 +27,18 @@ struct Known {
     unit: [u8; 16],
     at: usize,
     texels: Texels,
+    /// Of each channel's values.
+    sums: [i32; 4],
+}
+
+impl Known {
+    /// The least the texels of both can differ, from the sums of their channels alone.
+    fn least_difference(&self, sums: &[i32; 4]) -> f32 {
+        let squares = (0..4)
+            .map(|i| (self.sums[i] - sums[i]) as f32)
+            .map(|d| d * d);
+        squares.sum::<f32>() / 16.0
+    }
 }
 
 struct KnownSteps {
@@ -116,15 +128,23 @@ fn choose(
     if let Some((at, (unit, other))) = goes_on {
         try_unit(unit, other, Some(at), GOES_ON);
     }
+    let sums = channel_sums(&texels);
     for known in &seen.units {
+        if known.least_difference(&sums) > most {
+            continue;
+        }
         try_unit(&known.unit, &known.texels, Some(known.at), REPEATS);
     }
     let bits = REPEATS + kind.ends_size() as f32 * NEW_BYTE;
+    if bits >= best.cost {
+        return best;
+    }
+    let wanted = Wanted::new(&texels, kind.channels());
     for known in &seen.steps {
         if bits >= best.cost {
             break;
         }
-        let (ends, least) = known.steps.fit(&texels, kind.channels());
+        let (ends, least) = known.steps.fit(&wanted);
         if bits + least * per_square >= best.cost || least > most {
             continue;
         }
@@ -145,6 +165,14 @@ fn choose(
         }
     }
     best
+}
+
+fn channel_sums(texels: &Texels) -> [i32; 4] {
+    let mut sums = [0; 4];
+    for texel in texels.as_chunks::<4>().0 {
+        (0..4).for_each(|i| sums[i] += i32::from(texel[i]));
+    }
+    sums
 }
 
 /// How much a change of these texels counts: more, the more alike they are.
@@ -181,6 +209,7 @@ impl Seen {
             unit: chosen.unit,
             at,
             texels: chosen.texels,
+            sums: channel_sums(&chosen.texels),
         };
         put(&mut self.units, &mut self.next_unit, WINDOW, known);
         let (from, size) = (kind.ends_size(), kind.size());

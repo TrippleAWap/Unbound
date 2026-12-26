@@ -197,30 +197,58 @@ impl Steps {
         self.sums[0] * self.sums[2] - self.sums[1] * self.sums[1]
     }
 
-    /// The ends of each channel that bring these steps closest to `texels`, and the least the
-    /// squared differences then add up to.
-    pub fn fit(&self, texels: &Texels, channels: usize) -> ([[f32; 2]; 4], f32) {
+    /// The ends of each channel that bring these steps closest to what is `wanted`, and the least
+    /// the squared differences then add up to.
+    pub fn fit(&self, wanted: &Wanted) -> ([[f32; 2]; 4], f32) {
         let mut ends = [[0.0; 2]; 4];
-        let mut error = 0.0;
+        let mut error = wanted.squares;
         let scale = 1.0 / self.determinant();
-        for (channel, ends) in ends.iter_mut().enumerate().take(channels) {
-            let (mut first, mut second, mut squares) = (0.0, 0.0, 0.0);
-            for (texel, share) in texels.as_chunks::<4>().0.iter().zip(self.of_second) {
-                let value = f32::from(texel[channel]);
-                first += value * (1.0 - share);
-                second += value * share;
-                squares += value * value;
-            }
-            let [aa, ab, bb] = self.sums;
-            let fitted = [
+        let [aa, ab, bb] = self.sums;
+        for (channel, ends) in ends.iter_mut().enumerate().take(wanted.channels) {
+            let products: [f32; 16] =
+                std::array::from_fn(|i| wanted.values[channel][i] * self.of_second[i]);
+            let second = sum(products);
+            let first = wanted.sums[channel] - second;
+            *ends = [
                 (first * bb - second * ab) * scale,
                 (second * aa - first * ab) * scale,
             ];
-            error += (squares - fitted[0] * first - fitted[1] * second).max(0.0);
-            *ends = fitted;
+            error -= ends[0] * first + ends[1] * second;
         }
-        (ends, error)
+        (ends, error.max(0.0))
     }
+}
+
+/// Texels to find ends for, by channel.
+pub(super) struct Wanted {
+    channels: usize,
+    values: [[f32; 16]; 4],
+    sums: [f32; 4],
+    /// Sum of all values squared.
+    squares: f32,
+}
+
+impl Wanted {
+    pub fn new(texels: &Texels, channels: usize) -> Wanted {
+        let values: [[f32; 16]; 4] =
+            std::array::from_fn(|c| std::array::from_fn(|i| f32::from(texels[i * 4 + c])));
+        let used = &values[..channels];
+        Wanted {
+            channels,
+            sums: values.map(sum),
+            squares: used.iter().map(|v| sum(v.map(|v| v * v))).sum(),
+            values,
+        }
+    }
+}
+
+/// In four parts at a time, which one instruction adds up.
+fn sum(values: [f32; 16]) -> f32 {
+    let mut parts = [0.0; 4];
+    for four in values.as_chunks::<4>().0 {
+        (0..4).for_each(|i| parts[i] += four[i]);
+    }
+    parts[0] + parts[1] + parts[2] + parts[3]
 }
 
 fn is_mode_6(block: &[u8]) -> bool {
@@ -343,7 +371,7 @@ mod tests {
                     continue;
                 };
                 let texels = kind.decode(&block);
-                let (ends, least) = steps.fit(&texels, kind.channels());
+                let (ends, least) = steps.fit(&Wanted::new(&texels, kind.channels()));
                 assert!(least < 16.0 * 4.0, "{kind:?} {block:?}: {least}");
                 let Some(made) = kind.with_ends_for(&block, &ends) else {
                     continue;

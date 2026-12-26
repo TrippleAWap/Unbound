@@ -33,6 +33,7 @@ pub mod error;
 pub mod lighting;
 pub mod lines;
 pub mod loader;
+mod lzma;
 pub mod mesh;
 pub mod particles;
 pub mod reader;

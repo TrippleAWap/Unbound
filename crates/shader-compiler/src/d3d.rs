@@ -9,7 +9,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
+
+use crate::files::{File, Files};
 
 /// `D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY`: lets `half` globals compile on SM4+.
 pub const COMPILE_BACKWARDS_COMPATIBILITY: u32 = 1 << 12;
@@ -143,6 +145,8 @@ pub struct IncludePaths {
     pub root_dir: PathBuf,
     /// Further directories, e.g. Unity's CGIncludes and the project root.
     pub search: Vec<PathBuf>,
+    /// What was read of them so far.
+    pub files: Arc<Files>,
 }
 
 #[repr(C)]
@@ -162,7 +166,6 @@ struct IncludeVtbl {
 struct Include {
     vtbl: *const IncludeVtbl,
     paths: *const IncludePaths,
-    /// Open files by data pointer: (directory, contents).
     open: RefCell<OpenFiles>,
     /// Files that were opened, in order (for dependency tracking).
     used: RefCell<Vec<IncludeUse>>,
@@ -180,8 +183,8 @@ pub struct IncludeUse {
     pub path: PathBuf,
 }
 
-/// Open include files by data pointer: (directory, contents).
-type OpenFiles = HashMap<usize, (PathBuf, Box<[u8]>)>;
+/// Include files that were opened, by data pointer, with their directories.
+type OpenFiles = HashMap<usize, (PathBuf, Arc<File>)>;
 
 /// One mistake often causes hundreds of errors.
 const MAX_ERRORS_SHOWN: usize = 5;
@@ -201,46 +204,35 @@ unsafe extern "system" fn include_open(
     let Ok(name) = (unsafe { CStr::from_ptr(name) }).to_str() else {
         return E_FAIL;
     };
-    let parent_dir = if parent.is_null() {
-        paths.root_dir.clone()
-    } else {
-        match inc.open.borrow().get(&(parent as usize)) {
-            Some((d, _)) => d.clone(),
-            None => paths.root_dir.clone(),
-        }
+    let parent_dir = match inc.open.borrow().get(&(parent as usize)) {
+        Some((dir, _)) => dir.clone(),
+        None => paths.root_dir.clone(),
     };
-    let candidates = std::iter::once(parent_dir.clone()).chain(paths.search.iter().cloned());
-    for dir in candidates {
-        let p = dir.join(name);
-        if let Ok(mut contents) = std::fs::read(&p) {
-            // FXC rejects a UTF-8 byte-order mark; Unity strips it.
-            if contents.starts_with(b"\xEF\xBB\xBF") {
-                contents.drain(..3);
-            }
-            let contents = contents.into_boxed_slice();
-            let ptr = contents.as_ptr() as usize;
-            let len = contents.len() as u32;
-            let file_dir = p.parent().map(Path::to_path_buf).unwrap_or_default();
-            inc.open.borrow_mut().insert(ptr, (file_dir, contents));
-            inc.used.borrow_mut().push(IncludeUse {
-                name: name.to_owned(),
-                parent_dir,
-                path: p,
-            });
-            unsafe {
-                *data = ptr as *const c_void;
-                *bytes = len;
-            }
-            return 0;
-        }
+    let dirs = std::iter::once(&parent_dir).chain(&paths.search);
+    let found = dirs
+        .map(|dir| dir.join(name))
+        .find_map(|path| Some((paths.files.get(&path)?, path)));
+    let Some((file, path)) = found else {
+        return E_FAIL;
+    };
+    let source = file.source();
+    unsafe {
+        *data = source.as_ptr().cast();
+        *bytes = source.len() as u32;
     }
-    E_FAIL
+    let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let at = source.as_ptr() as usize;
+    inc.open.borrow_mut().insert(at, (dir, file));
+    inc.used.borrow_mut().push(IncludeUse {
+        name: name.to_owned(),
+        parent_dir,
+        path,
+    });
+    0
 }
 
-unsafe extern "system" fn include_close(this: *mut Include, data: *const c_void) -> Hresult {
-    // SAFETY: as in `include_open`.
-    let inc = unsafe { &*this };
-    inc.open.borrow_mut().remove(&(data as usize));
+/// Files stay open until the end, as one can be open more than once at a time.
+unsafe extern "system" fn include_close(_: *mut Include, _: *const c_void) -> Hresult {
     0
 }
 
@@ -439,7 +431,7 @@ mod tests {
         let src = "#include \"bom.cginc\"\nfloat4 main() : SV_Target { return Tint; }";
         let inc = IncludePaths {
             root_dir: dir.clone(),
-            search: Vec::new(),
+            ..Default::default()
         };
         let r = compile(src, "t.hlsl", &[], &inc, "main", "ps_5_0", 0);
         std::fs::remove_dir_all(&dir).ok();

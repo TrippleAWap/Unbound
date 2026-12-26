@@ -157,7 +157,7 @@ mod tests {
         let shapes = mesh.get_mut("m_Shapes").unwrap();
         let object = |fields: Vec<(&str, Value)>| {
             Value::Object(unity_assets::value::Object {
-                type_name: String::new().into(),
+                type_name: String::new(),
                 fields: fields.into_iter().map(|(k, v)| (k.into(), v)).collect(),
             })
         };
