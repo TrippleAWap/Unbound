@@ -86,7 +86,10 @@ jobs:
           tools/vkd3d/build.sh "$deps/vkd3d.tar.xz" "$deps/winflexbison" target/vkd3d
 
       - name: Package
-        run: tools/release/package.ps1 -Version ${{ steps.version.outputs.version }} -Vkd3d target/vkd3d -Out target/dist
+        run: |
+          # rust-cache keeps part of target/wix, and WiX won't install over that.
+          if (Test-Path target/wix) { Remove-Item -Recurse -Force target/wix }
+          tools/release/package.ps1 -Version ${{ steps.version.outputs.version }} -Vkd3d target/vkd3d -Out target/dist
 
       - uses: actions/upload-artifact@v4
         if: github.ref_type != 'tag'
