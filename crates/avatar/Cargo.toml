@@ -18,5 +18,6 @@ unity-format = { path = "../unity-format" }
 vrchat-api = { path = "../vrchat-api", features = ["upload"] }
 
 [dev-dependencies]
+mimalloc = { version = "3.7", default-features = false }
 png = "0.18"
 vrchat-api = { path = "../vrchat-api", features = ["fake"] }
