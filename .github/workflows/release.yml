@@ -1,0 +1,102 @@
+# Pushing a tag `v<version>` (the workspace's version in Cargo.toml) builds the release and
+# publishes it on GitHub with its CHANGELOG.md section as the text. Run by hand, or on a pull
+# request that changes how releases are made, it only builds: the zip and the .msi are then kept as
+# the run's artifact.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - tools/release/**
+      - tools/installer/**
+      - tools/vkd3d/**
+
+permissions:
+  contents: write
+
+env:
+  VKD3D_VERSION: '1.19'
+  SPIRV_HEADERS: vulkan-sdk-1.4.363.0
+  WINFLEXBISON: '2.5.26'
+
+jobs:
+  release:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Read the version
+        id: version
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME doesn't match the version in Cargo.toml ($version)"
+            exit 1
+          fi
+          python tools/release/notes.py "$version" > "$RUNNER_TEMP/notes.md"
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: |
+          cargo build --locked --release -p editor -p mcp-server
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          dotnet publish dotnet/Worker -c Release -o target/release/tools-host
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Cache vkd3d-shader
+        id: vkd3d-cache
+        uses: actions/cache@v4
+        with:
+          path: target/vkd3d
+          key: vkd3d-${{ env.VKD3D_VERSION }}-${{ env.SPIRV_HEADERS }}-${{ hashFiles('tools/vkd3d/build.sh') }}
+
+      - name: Build vkd3d-shader
+        if: steps.vkd3d-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          deps=$RUNNER_TEMP/vkd3d-deps
+          mkdir -p "$deps"
+          curl -fsSL -o "$deps/vkd3d.tar.xz" "https://dl.winehq.org/vkd3d/source/vkd3d-$VKD3D_VERSION.tar.xz"
+          curl -fsSL -o "$deps/winflexbison.zip" \
+            "https://github.com/lexxmark/winflexbison/releases/download/v$WINFLEXBISON/win_flex_bison-$WINFLEXBISON.zip"
+          unzip -q "$deps/winflexbison.zip" -d "$deps/winflexbison"
+          git clone -q --depth 1 --branch "$SPIRV_HEADERS" https://github.com/KhronosGroup/SPIRV-Headers "$deps/spirv"
+          # build.sh only takes the SPIR-V headers from the Vulkan SDK.
+          export VULKAN_SDK=$deps/spirv
+          export PATH="/c/mingw64/bin:$PATH"
+          gcc --version | head -1
+          tools/vkd3d/build.sh "$deps/vkd3d.tar.xz" "$deps/winflexbison" target/vkd3d
+
+      - name: Package
+        run: tools/release/package.ps1 -Version ${{ steps.version.outputs.version }} -Vkd3d target/vkd3d -Out target/dist
+
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type != 'tag'
+        with:
+          name: unbound-${{ steps.version.outputs.version }}-windows-x64
+          path: |
+            target/dist/*.zip
+            target/dist/*.msi
+
+      - name: Publish
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" --verify-tag --title "Unbound $VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            "target/dist/unbound-$VERSION-windows-x64.zip" "target/dist/unbound-$VERSION-windows-x64.msi"
