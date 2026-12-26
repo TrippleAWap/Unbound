@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.0.5
 
 **Faster**
 - Our two test avatars, which are VRM files, open in about 0.2 seconds instead of 1, and in 1 second
