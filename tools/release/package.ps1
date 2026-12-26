@@ -22,7 +22,9 @@ Copy-Item (Join-Path $repo 'README.md'), (Join-Path $repo 'CHANGELOG.md') $folde
 Copy-Item (Join-Path $Vkd3d 'vkd3d-shader.dll'), (Join-Path $Vkd3d 'vkd3d-*.txt') $folder
 $tools = Join-Path $folder 'tools-host'
 New-Item -ItemType Directory $tools | Out-Null
-Get-ChildItem -File (Join-Path $built 'tools-host') -Exclude '*.pdb' | Copy-Item -Destination $tools
+# -Exclude only filters what a wildcard path matches.
+Get-ChildItem -File (Join-Path $built 'tools-host\*') -Exclude '*.pdb' | Copy-Item -Destination $tools
+if (-not (Test-Path (Join-Path $tools 'unbound-tools.exe'))) { throw "the worker isn't in $built\tools-host" }
 
 python -I (Join-Path $PSScriptRoot 'third_party.py') (Join-Path $folder 'THIRD-PARTY.txt')
 if ($LASTEXITCODE -ne 0) { throw 'listing the third-party licences failed' }
