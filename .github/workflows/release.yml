@@ -20,7 +20,7 @@ permissions:
 
 env:
   VKD3D_VERSION: '1.19'
-  SPIRV_HEADERS: vulkan-sdk-1.4.363.0
+  VULKAN_SDK_TAG: vulkan-sdk-1.4.363.0
   WINFLEXBISON: '2.5.26'
 
 jobs:
@@ -60,7 +60,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: target/vkd3d
-          key: vkd3d-${{ env.VKD3D_VERSION }}-${{ env.SPIRV_HEADERS }}-${{ hashFiles('tools/vkd3d/build.sh') }}
+          key: vkd3d-${{ env.VKD3D_VERSION }}-${{ env.VULKAN_SDK_TAG }}-${{ hashFiles('tools/vkd3d/build.sh') }}
 
       - name: Build vkd3d-shader
         if: steps.vkd3d-cache.outputs.cache-hit != 'true'
@@ -73,9 +73,14 @@ jobs:
             "https://github.com/lexxmark/winflexbison/releases/download/v$WINFLEXBISON/win_flex_bison-$WINFLEXBISON.zip"
           mkdir "$deps/winflexbison"
           /c/Windows/System32/tar.exe -xf "$deps/winflexbison.zip" -C "$deps/winflexbison"
-          git clone -q --depth 1 --branch "$SPIRV_HEADERS" https://github.com/KhronosGroup/SPIRV-Headers "$deps/spirv"
-          # build.sh only takes the SPIR-V headers from the Vulkan SDK.
-          export VULKAN_SDK=$deps/spirv
+          # build.sh only takes the Vulkan and SPIR-V headers from the Vulkan SDK.
+          export VULKAN_SDK=$deps/vulkan-sdk
+          for repo in Vulkan-Headers SPIRV-Headers; do
+            git -c advice.detachedHead=false clone -q --depth 1 --branch "$VULKAN_SDK_TAG" \
+              "https://github.com/KhronosGroup/$repo" "$deps/$repo"
+            mkdir -p "$VULKAN_SDK/Include"
+            cp -r "$deps/$repo/include/." "$VULKAN_SDK/Include/"
+          done
           export PATH="/c/mingw64/bin:$PATH"
           gcc --version | head -1
           tools/vkd3d/build.sh "$deps/vkd3d.tar.xz" "$deps/winflexbison" target/vkd3d
