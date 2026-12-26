@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+**Faster**
+- Our two test avatars, which are VRM files, open in about 0.2 seconds instead of 1, and in 1 second
+  instead of 2 to 3 the first time. FBX, glTF and PMX files go through the same steps.
+- Builds with LZMA, which uploads use, take 1.5 to 2 seconds for them instead of 5 to 7, and about half
+  as long as before the first time, when shaders have to be compiled. The files are up to 1.5% bigger
+  for it.
+
 **Smaller optimized builds**
 - With **Optimize** on, textures and meshes are now changed a little so that they pack smaller. On
   our two test avatars the file became 28% and 55% smaller, without a visible difference in pictures.
