@@ -2,9 +2,10 @@
 //! they look the same.
 //!
 //! usage: cargo run --profile fast -p avatar --example optimize -- <package> <prefab path>
-//!        <folder for pictures of differences> [--package <file to write the result to>]
+//!        <folder for pictures of differences> [--size] [--package <file to write the result to>]
 //!        [--no-pictures]
 //!
+//! `--size` optimizes for size instead of rendering.
 //! Shaders and caches are those of the editor (`UNBOUND_CACHE`, `UNBOUND_BUILTIN_SHADERS`).
 
 use std::fs::File;
@@ -14,7 +15,7 @@ use std::time::Instant;
 
 use avatar::Session;
 use avatar::looks::{Difference, Pictures};
-use avatar::tools::{as_built, optimize};
+use avatar::tools::{OptimizeFor, as_built, optimize};
 use import::project::Project;
 use renderer::backend::{BackendKind, Device};
 use renderer::preview::Folders;
@@ -24,7 +25,13 @@ const PICTURES: usize = 12;
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [package, prefab, out, rest @ ..] = &args[..] else {
-        return Err("usage: optimize <package> <prefab> <out dir> [--package <file>]".into());
+        return Err(
+            "usage: optimize <package> <prefab> <out dir> [--size] [--package <file>]".into(),
+        );
+    };
+    let goal = match rest.iter().any(|a| a == "--size") {
+        true => OptimizeFor::Size,
+        false => OptimizeFor::Rendering,
     };
     std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
     let folders = Folders::from_settings()?;
@@ -37,7 +44,7 @@ fn main() -> Result<(), String> {
     };
 
     let started = Instant::now();
-    let optimized = optimize(before.project(), prefab, Some(&meshes))?;
+    let optimized = optimize(before.project(), prefab, Some(&meshes), goal)?;
     println!("optimized in {:.1?}", started.elapsed());
     println!(
         "before {:?}\nafter  {:?}",

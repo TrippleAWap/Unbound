@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+**New: optimize for rendering or for size**
+- **Optimize** in the settings is a choice now. **Rendering** does what it did before: each material
+  gets its own shader with only what it uses. That is the fastest to draw, but many shaders can make
+  the file bigger. With **Size** materials share shaders, so the file gets smaller.
+- An avatar with 20 lilToon materials has 3.7 MB without Optimize, 2.7 MB with **Size** and 4.9 MB
+  with **Rendering**. With 0.0.5 it had 6.2 MB, because the original shaders stayed in the file for
+  materials that only a menu shows, such as other eyes.
+- If Optimize was on, it is set to **Rendering** now. For Claude Code the option is "rendering" or
+  "size" instead of true.
+
 **Fixed**
 - Avatars of more than 32 MB before compression can be uploaded. VRChat refused them, because Unbound
   cut their data into several blocks and Unity always makes one. **Optimize** can push an avatar over

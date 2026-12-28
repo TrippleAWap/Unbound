@@ -39,7 +39,8 @@ use import::yaml_edit::{local_ref, map_of, text};
 use crate::{Session, assets};
 pub use built::{Built, as_built, as_built_by_tools, replace_built};
 pub use hidden::Package;
-pub use optimize::{Cost, Optimized, optimize};
+pub(crate) use optimize::reachable_materials;
+pub use optimize::{Cost, OptimizeFor, Optimized, optimize};
 
 use animators::{ANIMATOR, Animators, Kind, Work, rename_mask};
 use armature::{Joined, clean_up};

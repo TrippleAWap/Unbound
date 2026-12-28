@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use avatar::tools::OptimizeFor;
 use renderer::preview;
 use serde_json::{Value, json};
 
@@ -17,8 +18,8 @@ pub struct Settings {
     pub tool_folders: Vec<PathBuf>,
     /// Run them for the 3D preview too.
     pub tools_in_preview: bool,
-    /// Optimize the avatar in bundles ([`avatar::bundle::BuildOptions::optimize`]).
-    pub optimize: bool,
+    /// See [`avatar::bundle::BuildOptions::optimize`].
+    pub optimize: Option<OptimizeFor>,
     /// Only look for a newer Unbound when asked.
     pub no_update_check: bool,
     /// Light theme.
@@ -55,10 +56,7 @@ impl Settings {
             builtin_shaders: path("builtin_shaders"),
             cache_dir: path("cache_dir"),
             tool_folders: preview::tool_folders(&v),
-            optimize: v
-                .get("optimize")
-                .and_then(Value::as_bool)
-                .unwrap_or_default(),
+            optimize: optimize_for(&v["optimize"]),
             no_update_check: v
                 .get("no_update_check")
                 .and_then(Value::as_bool)
@@ -121,5 +119,27 @@ impl Settings {
     /// The cache folder: the setting, or [`preview::cache_dir`]'s default.
     pub fn cache_dir(&self) -> PathBuf {
         preview::cache_dir(self.cache_dir.as_deref())
+    }
+}
+
+/// Up to 0.0.5 this was `true` or `false`, and `true` did what [`OptimizeFor::Rendering`] does.
+fn optimize_for(saved: &Value) -> Option<OptimizeFor> {
+    match saved {
+        Value::Bool(is_on) => is_on.then_some(OptimizeFor::Rendering),
+        saved => serde_json::from_value(saved.clone()).ok(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optimize_is_read_as_saved_now_and_up_to_0_0_5() {
+        for goal in [None, Some(OptimizeFor::Rendering), Some(OptimizeFor::Size)] {
+            assert_eq!(optimize_for(&json!(goal)), goal);
+        }
+        assert_eq!(optimize_for(&json!(true)), Some(OptimizeFor::Rendering));
+        assert_eq!(optimize_for(&json!(false)), None);
     }
 }

@@ -5,6 +5,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::Instant;
 
 use avatar::bundle::{BuildOptions, Compression, Packed};
+use avatar::tools::OptimizeFor;
 use avatar::upload::{Request, Steps, Uploaded, upload_live};
 use import::project::Project;
 use renderer::preview::Folders;
@@ -35,7 +36,7 @@ pub struct Job {
     pub folders: Folders,
     pub request: Request,
     /// See [`BuildOptions::optimize`].
-    pub optimize: bool,
+    pub optimize: Option<OptimizeFor>,
 }
 
 struct Running<'a> {

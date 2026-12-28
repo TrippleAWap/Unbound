@@ -3,6 +3,7 @@
 
 mod animated;
 mod constants;
+mod materials;
 mod merging;
 mod shaders;
 mod shapes;
@@ -15,6 +16,7 @@ use import::clip_build::RendererValue;
 use import::project::Project;
 use import::yaml::Node;
 use import::yaml_edit::{float, local_ref, map_of, text, vector};
+use serde::{Deserialize, Serialize};
 use unity_assets::classes::Aabb;
 use unity_assets::mesh::Mesh;
 
@@ -27,10 +29,33 @@ use super::modular::body;
 use super::scene::Scene;
 use crate::{Session, assets};
 use animated::{Animated, NameHash, name_hash};
+pub(crate) use materials::reachable_materials;
 use shaders::Shaders;
 
 /// Dance worlds animate the shapes of the mesh by this name, by their Japanese names.
 const DANCE_WORLD_MESH: &str = "Body";
+
+/// What an avatar is optimized for. The shaders its materials get differ, and nothing else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OptimizeFor {
+    /// The least work for the graphics card: a shader for each material, with all its values.
+    Rendering,
+    /// The smallest file: one shader for all materials that used the same, with the values they
+    /// have in common.
+    Size,
+}
+
+impl OptimizeFor {
+    pub const ALL: [OptimizeFor; 2] = [OptimizeFor::Rendering, OptimizeFor::Size];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OptimizeFor::Rendering => "Rendering",
+            OptimizeFor::Size => "Size",
+        }
+    }
+}
 
 /// An optimized avatar.
 pub struct Optimized {
@@ -39,6 +64,9 @@ pub struct Optimized {
     pub after: Cost,
     /// Materials whose values became part of their shader.
     pub simplified_materials: usize,
+    /// For materials whose shader doesn't have all their values built in: the GUID of a copy that
+    /// does, by the GUID of their file. See [`builder::pack::PackOptions::own_shaders`].
+    pub own_shaders: HashMap<String, String>,
     /// Why something was left as it was.
     pub notes: Vec<String>,
 }
@@ -78,10 +106,11 @@ pub fn optimize(
     project: &Project,
     prefab: &str,
     meshes: Option<&Path>,
+    goal: OptimizeFor,
 ) -> Result<Optimized, String> {
     let guid = project.guid_of(prefab).ok_or("prefab not in package")?;
     let guid = guid.to_string();
-    let session = Session::new(project.clone(), Path::new(""), prefab, meshes)?;
+    let mut session = Session::new(project.clone(), Path::new(""), prefab, meshes)?;
     let mut project = project.clone();
     let mut scene = Scene::load(&project, &guid)?;
     let stem = prefab.rsplit('/').next().unwrap_or("Avatar");
@@ -104,6 +133,7 @@ pub fn optimize(
             before,
             after: before,
             simplified_materials: 0,
+            own_shaders: HashMap::new(),
             notes: vec![format!(
                 "nothing was optimized: animations inside {files} could need any of it"
             )],
@@ -135,7 +165,13 @@ pub fn optimize(
     moved.rename(&mut animators, w.project)?;
     animators.save(w.project)?;
     scene.finish().save(&mut project, &guid)?;
-    let simplified_materials = constants::compile_in(&mut project, &session, &animated)?;
+
+    let shown = reachable_materials(&project, &guid);
+    session.add_materials(shown.clone());
+    let loaded = &session.avatar().materials;
+    let shown = shown.iter().map(String::as_str);
+    let shown: Vec<_> = shown.filter_map(|m| Some((m, loaded.get(m)?))).collect();
+    let copied = constants::compile_in(&mut project, &shown, &animated, goal)?;
 
     let session = Session::new(project, Path::new(""), prefab, meshes)?;
     let after = cost(&Scene::load(session.project(), &guid)?, &session);
@@ -143,7 +179,8 @@ pub fn optimize(
         project: Project::clone(session.project()),
         before,
         after,
-        simplified_materials,
+        simplified_materials: copied.materials,
+        own_shaders: copied.own_shaders,
         notes,
     })
 }

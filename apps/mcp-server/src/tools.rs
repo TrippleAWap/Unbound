@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use avatar::bundle::{self, BuildOptions, Compression, Packed};
-use avatar::tools::{Built, as_built, as_built_by_tools, replace_built};
+use avatar::tools::{Built, OptimizeFor, as_built, as_built_by_tools, replace_built};
 use avatar::upload::{self, Request, Steps};
 use avatar::{Op, PropertyKind, PropertyValue, Session, Toggle, ToolHost};
 use import::controller::ExpressionParameter;
@@ -93,14 +93,12 @@ struct RenderArgs {
 struct BuildArgs {
     #[serde(flatten)]
     file: FileArgs,
-    #[serde(default)]
-    optimize: bool,
+    optimize: Option<OptimizeFor>,
 }
 
 #[derive(Deserialize)]
 struct UploadArgs {
-    #[serde(default)]
-    optimize: bool,
+    optimize: Option<OptimizeFor>,
     #[serde(default)]
     confirm: bool,
     #[serde(default)]
@@ -624,7 +622,7 @@ fn parameters(
 struct Uploading<'a> {
     session: &'a mut Session,
     folders: &'a Folders,
-    optimize: bool,
+    optimize: Option<OptimizeFor>,
 }
 
 impl Steps for Uploading<'_> {

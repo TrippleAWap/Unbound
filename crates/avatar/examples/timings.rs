@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use avatar::Session;
 use avatar::bundle::{self, BuildOptions, Compression, Dirs};
-use avatar::tools::as_built;
+use avatar::tools::{OptimizeFor, as_built};
 use import::project::Project;
 use renderer::backend::{BackendKind, Device};
 use renderer::preview::Folders;
@@ -69,7 +69,11 @@ fn main() -> Result<(), String> {
         meshes,
         tools: None,
     };
-    for (name, optimize) in [("plain", false), ("optimized", true)] {
+    for (name, optimize) in [
+        ("plain", None),
+        ("for rendering", Some(OptimizeFor::Rendering)),
+        ("for size", Some(OptimizeFor::Size)),
+    ] {
         let options = BuildOptions {
             compression: Compression::Lzma,
             optimize,

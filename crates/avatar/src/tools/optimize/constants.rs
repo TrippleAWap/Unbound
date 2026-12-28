@@ -1,5 +1,5 @@
-//! Gives materials shaders of their own that have the values compiled in which nothing animates.
-//! What a material leaves off then isn't there any more, as when Poiyomi locks it.
+//! Gives materials copies of their shaders that have the values compiled in which nothing animates.
+//! What is switched off then isn't there any more, as when Poiyomi locks a material.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -14,8 +14,9 @@ use shaderlab::{Pass, PropertyKind, Shader};
 use unity_assets::typehash::Md4;
 
 use super::super::docs::{self, Docs};
+use super::OptimizeFor;
 use super::animated::Animated;
-use crate::{Session, assets};
+use crate::assets;
 
 const MATERIAL: i32 = 21;
 const SHADER_FILE_ID: i64 = 4_800_000;
@@ -24,39 +25,101 @@ const LOCKED: [&str; 2] = ["Hidden/Locked/", "Hidden/lilToonGenerated/"];
 /// Renderers set these themselves, whatever the material has.
 const PER_RENDERER: &str = "PerRendererData";
 
-/// Returns how many materials got a shader of their own.
+/// What became of the materials.
+#[derive(Default)]
+pub(super) struct Copied {
+    /// How many got a copy.
+    pub materials: usize,
+    /// See [`super::Optimized::own_shaders`].
+    pub own_shaders: HashMap<String, String>,
+}
+
+/// `materials`: all that end up in the avatar's file.
 pub(super) fn compile_in(
     project: &mut Project,
-    session: &Session,
+    materials: &[(&str, &MaterialAsset)],
     animated: &Animated,
-) -> Result<usize, String> {
-    let mut copier = Copier::new(project);
-    let mut count = 0;
-    for (material, asset) in &session.avatar().materials {
-        let Some(shader) = &asset.shader else {
-            continue;
-        };
-        let lines = constant_lines(project, shader, asset, animated);
-        let Some(lines) = lines.filter(|_| project.assets.contains_key(material)) else {
-            continue;
-        };
-        let mut docs = Docs::load(project, material)?;
-        let Some(id) = docs.first(MATERIAL) else {
-            continue;
-        };
-        let body = docs.body_mut(id).ok_or("a material without fields")?;
-        // Variants of materials take their shader from their parent.
-        if docs::reference(body.get("m_Parent")).is_some() {
-            continue;
+    goal: OptimizeFor,
+) -> Result<Copied, String> {
+    let mut by_shader: BTreeMap<&str, Vec<(&str, &MaterialAsset)>> = BTreeMap::new();
+    for &(key, material) in materials {
+        if let Some(shader) = &material.shader {
+            by_shader.entry(shader).or_default().push((key, material));
         }
-        let Some(own) = copier.copy(project, shader, &lines) else {
+    }
+    let mut copier = Copier::new(project);
+    let mut copied = Copied::default();
+    for (shader, users) in by_shader {
+        let Some(parsed) = changeable(project, shader) else {
             continue;
         };
-        body.set("m_Shader", shader_reference(&own));
-        docs.save(project, material)?;
-        count += 1;
+        let mut files = Vec::new();
+        let mut own_lines = Vec::new();
+        for (key, material) in &users {
+            if let Some(file) = MaterialFile::open(project, key)? {
+                files.push(file);
+                own_lines.push(constant_lines(&parsed, material, animated));
+            }
+        }
+        // An original that others still need is in the file anyway. A copy would come on top.
+        let original_stays = files.len() < users.len();
+        let common = match original_stays {
+            true => Vec::new(),
+            false => in_common(&own_lines),
+        };
+        for (file, own) in files.into_iter().zip(&own_lines) {
+            let lines = match goal {
+                OptimizeFor::Rendering => own,
+                OptimizeFor::Size => &common,
+            };
+            if lines.len() < own.len()
+                && let Some(own) = copier.copy(project, shader, &own.concat())
+            {
+                copied.own_shaders.insert(file.guid.to_string(), own);
+            }
+            if let Some(copy) = copier.copy(project, shader, &lines.concat()) {
+                file.use_shader(project, &copy)?;
+                copied.materials += 1;
+            }
+        }
     }
-    Ok(count)
+    Ok(copied)
+}
+
+/// A material whose shader can be replaced.
+struct MaterialFile<'k> {
+    guid: &'k str,
+    docs: Docs,
+    id: i64,
+}
+
+impl<'k> MaterialFile<'k> {
+    /// `None` for a material that shares its file with others.
+    fn open(project: &Project, key: &'k str) -> Result<Option<Self>, String> {
+        if !project.assets.contains_key(key) {
+            return Ok(None);
+        }
+        let docs = Docs::load(project, key)?;
+        let id = docs.first(MATERIAL);
+        // Variants of materials take their shader from their parent.
+        let is_variant = |id| {
+            let parent = docs.get(id).and_then(|d| d.body.get("m_Parent"));
+            docs::reference(parent).is_some()
+        };
+        let id = id.filter(|id| !is_variant(*id));
+        Ok(id.map(|id| MaterialFile {
+            guid: key,
+            docs,
+            id,
+        }))
+    }
+
+    fn use_shader(mut self, project: &mut Project, guid: &str) -> Result<(), String> {
+        let body = self.docs.body_mut(self.id);
+        let body = body.ok_or("a material without fields")?;
+        body.set("m_Shader", shader_reference(guid));
+        self.docs.save(project, self.guid)
+    }
 }
 
 fn shader_reference(guid: &str) -> Node {
@@ -67,25 +130,24 @@ fn shader_reference(guid: &str) -> Node {
     ])
 }
 
-/// The lines that name the values. `None` if the shader is better left as it is.
-fn constant_lines(
-    project: &Project,
-    shader: &str,
-    material: &MaterialAsset,
-    animated: &Animated,
-) -> Option<String> {
+/// `None` for a shader that is better left as it is.
+fn changeable(project: &Project, shader: &str) -> Option<Shader> {
     let source = source(project, shader)?;
-    // Surface shaders are programs that write programs.
     let parsed = shaderlab::parse(&source).ok()?;
-    if source.contains("#pragma surface") || LOCKED.iter().any(|l| parsed.name.starts_with(l)) {
-        return None;
-    }
-    let values = MaterialValues::new(&parsed, material, &|_| None).values;
+    let is_locked = LOCKED.iter().any(|l| parsed.name.starts_with(l));
+    // Surface shaders are programs that write programs.
+    let is_surface = source.contains("#pragma surface");
+    (!is_locked && !is_surface).then_some(parsed)
+}
+
+/// The lines that name the material's values, one for each.
+fn constant_lines(shader: &Shader, material: &MaterialAsset, animated: &Animated) -> Vec<String> {
+    let values = MaterialValues::new(shader, material, &|_| None).values;
     let is_shared = |p: &&shaderlab::Property| {
         let mut attributes = p.attributes.iter();
         !attributes.any(|a| a.eq_ignore_ascii_case(PER_RENDERER))
     };
-    let names = parsed
+    let names = shader
         .properties
         .iter()
         .filter(is_shared)
@@ -94,10 +156,22 @@ fn constant_lines(
             _ => p.name.clone(),
         });
     let fixed = names.filter(|n| !animated.is_property_animated(n));
-    let lines: String = fixed
+    fixed
         .filter_map(|n| constant_line(&n, values.get(&n)?))
-        .collect();
-    (!lines.is_empty()).then_some(lines)
+        .collect()
+}
+
+/// The lines that all materials have.
+fn in_common(lines: &[Vec<String>]) -> Vec<String> {
+    let mut materials_with: HashMap<&str, usize> = HashMap::new();
+    for line in lines.iter().flatten() {
+        *materials_with.entry(line).or_default() += 1;
+    }
+    let first = lines.first().into_iter().flatten();
+    first
+        .filter(|line| materials_with[line.as_str()] == lines.len())
+        .cloned()
+        .collect()
 }
 
 fn source(project: &Project, guid: &str) -> Option<String> {
@@ -126,8 +200,12 @@ impl Copier {
         }
     }
 
-    /// The GUID of the shader with `lines` in its programs and those of the passes it uses.
+    /// The GUID of the shader with `lines` in its programs and those of the passes it uses. `None`
+    /// if there is nothing to write into them.
     fn copy(&mut self, project: &mut Project, shader: &str, lines: &str) -> Option<String> {
+        if lines.is_empty() {
+            return None;
+        }
         let key = (shader.to_string(), lines.to_string());
         if let Some(known) = self.copies.get(&key) {
             return known.clone();

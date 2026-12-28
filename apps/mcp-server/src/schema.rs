@@ -2,6 +2,7 @@
 
 use std::sync::OnceLock;
 
+use avatar::tools::OptimizeFor;
 use serde_json::{Value, json};
 
 use crate::view;
@@ -108,7 +109,7 @@ fn project_tools() -> Vec<Value> {
             &["path"],
             json!({
                 "path": string("The .vrca to write."),
-                "optimize": boolean("Makes the avatar smaller and faster where nobody can see it: joins meshes that always show together, and leaves out blend shapes, shader features and textures it never uses, and packs textures and meshes smaller. The edited avatar stays as it is. Default false."),
+                "optimize": optimize(),
                 "overwrite": boolean("Replace the file if it exists."),
             }),
         ),
@@ -126,6 +127,13 @@ fn project_tools() -> Vec<Value> {
             json!({ "steps": integer("How many. Default 1.") }),
         ),
     ]
+}
+
+fn optimize() -> Value {
+    json!({
+        "enum": OptimizeFor::ALL,
+        "description": "Changes the avatar where nobody can see it: joins meshes that always show together, leaves out blend shapes, shader features and textures it never uses, and packs textures and meshes smaller. \"rendering\": the least work to draw, each material gets a shader of its own, which can make the file bigger. \"size\": a smaller file, materials share shaders. The edited avatar stays as it is. Default: neither.",
+    })
 }
 
 fn upload_tool() -> Value {
@@ -147,7 +155,7 @@ fn upload_tool() -> Value {
         &["confirm"],
         json!({
             "confirm": boolean("true only after the user agreed to this upload and that they have the rights to everything in it. Without it nothing is sent, and you learn what would happen."),
-            "optimize": boolean("Makes the avatar smaller and faster where nobody can see it: joins meshes that always show together, and leaves out blend shapes, shader features and textures it never uses, and packs textures and meshes smaller. The edited avatar stays as it is. Default false."),
+            "optimize": optimize(),
             "new": boolean("Make a new avatar even if there is one to update."),
             "name": string("New avatar: its name."),
             "description": string("New avatar: its description."),

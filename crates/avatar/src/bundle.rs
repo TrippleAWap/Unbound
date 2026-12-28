@@ -1,5 +1,6 @@
 //! Building the avatar's `.vrca`.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use builder::pack::PackOptions;
@@ -8,7 +9,7 @@ pub use builder::pack::{Compression, Packed};
 use import::pack_source::{PackageSource, ShaderDirs};
 use import::project::Project;
 
-use crate::tools::{self, Applied, Package};
+use crate::tools::{self, Applied, OptimizeFor, Package};
 use crate::{ToolHost, external};
 
 /// How a bundle is made.
@@ -19,7 +20,7 @@ pub struct BuildOptions {
     pub compression: Compression,
     /// Makes the avatar smaller and cheaper to draw where nobody can see it
     /// ([`tools::optimize`]).
-    pub optimize: bool,
+    pub optimize: Option<OptimizeFor>,
 }
 
 /// Where a build finds shader sources and keeps its caches.
@@ -134,14 +135,16 @@ pub fn build(
     let applied = apply_tools(project, prefab, dirs)?;
     let (mut project, mut notes) = (applied.project, applied.notes);
     let mut shaders = dirs.shaders.clone();
-    if options.optimize {
-        let optimized = tools::optimize(&project, prefab, Some(&dirs.meshes))
+    let mut own_shaders = HashMap::new();
+    if let Some(goal) = options.optimize {
+        let optimized = tools::optimize(&project, prefab, Some(&dirs.meshes), goal)
             .map_err(|e| format!("optimizing the avatar: {e}"))?;
         project = optimized.project;
         project.write_shader_sources(&shaders.project_root)?;
         notes.extend(optimized.notes);
+        own_shaders = optimized.own_shaders;
     }
-    if dirs.tools.is_some() || options.optimize {
+    if dirs.tools.is_some() || options.optimize.is_some() {
         shaders = ShaderDirs::new(
             &project,
             shaders.project_root,
@@ -158,8 +161,9 @@ pub fn build(
     let options = PackOptions {
         blueprint_id: options.blueprint_id.clone(),
         compression: options.compression,
-        drop_unread_textures: options.optimize,
-        shrink: options.optimize,
+        drop_unread_textures: options.optimize.is_some(),
+        own_shaders,
+        shrink: options.optimize.is_some(),
         ..PackOptions::default()
     };
     let mut packed = pack(&trees, &mut source, (&guid, root), &options)?;

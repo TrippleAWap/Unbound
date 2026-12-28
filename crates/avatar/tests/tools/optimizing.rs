@@ -1,7 +1,13 @@
 //! Optimizing: what is always shown together becomes one mesh, and nothing else changes.
 
 use avatar::ToggleShape;
-use avatar::tools::{Cost, optimize};
+#[cfg(windows)]
+use avatar::bundle::{self, BuildOptions};
+use avatar::tools::{Cost, OptimizeFor, optimize};
+#[cfg(windows)]
+use unity_assets::{
+    LoadOptions, bundle::UnityFsBundle, serialized::SerializedFile, value::ReadLimits,
+};
 
 use super::*;
 
@@ -45,7 +51,7 @@ fn animations_it_cannot_read_stop_it() {
     for a in clip.filter(|a| a.path.ends_with(".anim")) {
         a.path = a.path.replace(".anim", ".asset");
     }
-    let optimized = optimize(&project, PREFAB, None).unwrap();
+    let optimized = optimize(&project, PREFAB, None, OptimizeFor::Rendering).unwrap();
     assert_eq!(optimized.before, optimized.after);
     assert!(
         optimized.notes[0].contains(".asset"),
@@ -88,7 +94,8 @@ impl Wardrobe {
         for toggle in toggles {
             session.apply(Op::AddToggle(toggle)).unwrap();
         }
-        let optimized = optimize(session.project(), PREFAB, None).unwrap();
+        let goal = OptimizeFor::Rendering;
+        let optimized = optimize(session.project(), PREFAB, None, goal).unwrap();
         let session = Session::new(optimized.project, Path::new("x"), PREFAB, None).unwrap();
         let descriptor = session.descriptor().unwrap().clone();
         let player = Player::load(
@@ -268,9 +275,9 @@ fn visemes_stay_where_the_descriptor_looks() {
     assert_eq!(shapes.channels[0].name, "Smile");
 }
 
-/// The shaders of an avatar whose only mesh has the red material, once it is optimized. The
-/// material's `_Glow` is 0.25.
-fn optimized_shaders(shaders: &[(&str, &str)], animates_glow: bool) -> (usize, Vec<String>) {
+/// An avatar whose only mesh has the red material, which uses the first of `shaders`, and a toggle
+/// for it. The material's `_Glow` is 0.25.
+fn glowing_avatar(shaders: &[(&str, &str)]) -> Project {
     let mut w = Wardrobe::new();
     w.wear("Skin");
     let mut all = with_shaders(assets(PREFAB, &w.prefab));
@@ -284,23 +291,42 @@ fn optimized_shaders(shaders: &[(&str, &str)], animates_glow: bool) -> (usize, V
         all.insert(guid, asset(&path, text.as_bytes().to_vec()));
     }
     let mut s = Session::new(Project::from_assets(all), Path::new("x"), PREFAB, None).unwrap();
-    s.apply(Op::AddToggle(toggle("Shine", &["Skin"]))).unwrap();
-    let mut project = Project::clone(s.project());
+    let toggle = Toggle {
+        default_on: true,
+        ..toggle("Shine", &["Skin"])
+    };
+    s.apply(Op::AddToggle(toggle)).unwrap();
+    Project::clone(s.project())
+}
+
+fn text_of(asset: &PackageAsset) -> String {
+    String::from_utf8(asset.data.as_deref().unwrap().to_vec()).unwrap()
+}
+
+fn replace(asset: &mut PackageAsset, changes: &[(&str, &str)]) {
+    let mut text = text_of(asset);
+    for (from, to) in changes {
+        assert!(text.contains(from), "no {from:?} in {text}");
+        text = text.replace(from, to);
+    }
+    asset.data = Some(text.into_bytes().into());
+}
+
+/// The shaders that the optimizer makes for [`glowing_avatar`], and for how many materials.
+fn optimized_shaders(shaders: &[(&str, &str)], animates_glow: bool) -> (usize, Vec<String>) {
+    let mut project = glowing_avatar(shaders);
     let clips = project.assets.values_mut();
     for clip in clips.filter(|a| animates_glow && a.path.ends_with(".anim")) {
-        let text = String::from_utf8(clip.data.as_deref().unwrap().to_vec()).unwrap();
-        assert!(text.contains("classID: 1\n"), "{text}");
-        let text = text.replace("m_IsActive", "material._Glow");
-        clip.data = Some(
-            text.replace("classID: 1\n", "classID: 137\n")
-                .into_bytes()
-                .into(),
-        );
+        let of_material = [
+            ("m_IsActive", "material._Glow"),
+            ("classID: 1\n", "classID: 137\n"),
+        ];
+        replace(clip, &of_material);
     }
-    let optimized = optimize(&project, PREFAB, None).unwrap();
+    let optimized = optimize(&project, PREFAB, None, OptimizeFor::Rendering).unwrap();
     let assets = optimized.project.assets.values();
     let made = assets.filter(|a| a.path.ends_with(".shader"));
-    let made = made.map(|a| String::from_utf8(a.data.as_deref().unwrap().to_vec()).unwrap());
+    let made = made.map(text_of);
     let made = made.filter(|text| !shaders.iter().any(|(_, known)| known == text));
     (
         optimized.simplified_materials,
@@ -353,5 +379,161 @@ fn locked_and_surface_shaders_stay() {
     let surface = glowing("Glow", &PASS.replace("vertex vert", "surface surf Lambert"));
     for text in [locked, surface] {
         assert_eq!(optimized_shaders(&[("Glow", &text)], false), (0, vec![]));
+    }
+}
+
+/// Shows the blue material on the mesh, in place of the red one.
+const SWAP: &str = "m_PPtrCurves:
+  - curve:
+    - time: 0
+      value: {fileID: 2100000, guid: 66666666666666666666666666666666, type: 2}
+    attribute: m_Materials.Array.data[0]
+    path: Skin
+    classID: 137
+    script: {fileID: 0}
+";
+
+/// An avatar whose mesh has the red material until an animation shows the blue one. Both use a
+/// shader with `passes`, with a `_Glow` of 0.25 and 0.5. If blue is a variant of red, it can't get
+/// another shader.
+fn red_and_blue(passes: &str, blue_is_variant: bool) -> Project {
+    let mut project = glowing_avatar(&[("Glow", &glowing("Glow", passes))]);
+    let mut clips = project.assets.values_mut();
+    let clip = clips.find(|a| a.path.ends_with(".anim")).unwrap();
+    replace(clip, &[("m_PPtrCurves: []\n", SWAP)]);
+    let blue = project.assets.get_mut(BLUE).unwrap();
+    replace(blue, &[("_Glow: 0.25", "_Glow: 0.5"), (SEE_THROUGH, SOLID)]);
+    if blue_is_variant {
+        let parent = format!("  m_Parent: {{fileID: 2100000, guid: {RED}, type: 2}}\n  m_Shader");
+        replace(blue, &[("  m_Shader", &parent)]);
+    }
+    project
+}
+
+/// The shaders that the materials of [`red_and_blue`] end up with.
+fn shaders_of_red_and_blue(goal: OptimizeFor, blue_is_variant: bool) -> [String; 2] {
+    let project = red_and_blue(PASS, blue_is_variant);
+    let optimized = optimize(&project, PREFAB, None, goal).unwrap();
+    let assets = &optimized.project.assets;
+    [RED, BLUE].map(|material| {
+        let text = text_of(&assets[material]);
+        let shader = text.split("m_Shader:").nth(1).unwrap();
+        let guid = shader.split("guid: ").nth(1).unwrap();
+        text_of(&assets[&guid[..32]])
+    })
+}
+
+/// Up to 0.0.5 only the materials on meshes got a shader with their values. An avatar with other
+/// faces to swap in kept the original for those, several MB beside all the copies.
+#[test]
+fn materials_that_only_animations_show_get_their_own_shader_too() {
+    let [red, blue] = shaders_of_red_and_blue(OptimizeFor::Rendering, false);
+    assert!(red.contains("#pragma unbound_constant _Glow 0.25\n"));
+    assert!(blue.contains("#pragma unbound_constant _Glow 0.5\n"));
+}
+
+/// A shader is up to 2 MB, however little of it a material uses, so one for each material makes an
+/// avatar bigger than it was. In December 2026 one of 3.7 MB had 6.2 MB after it was optimized.
+#[test]
+fn for_size_materials_share_a_shader() {
+    let [red, blue] = shaders_of_red_and_blue(OptimizeFor::Size, false);
+    assert_eq!(red, blue);
+    assert!(red.contains("#pragma unbound_constant _Dim 2.0\n"));
+    assert!(!red.contains("_constant _Glow"), "they have different ones");
+}
+
+/// The copy would be in the file as well as the original, which the variant still needs.
+#[test]
+fn for_size_a_shader_that_has_to_stay_is_not_copied() {
+    let original = glowing("Glow", PASS);
+    let made = shaders_of_red_and_blue(OptimizeFor::Size, true);
+    assert_eq!(made, [original.clone(), original.clone()]);
+    let [red, blue] = shaders_of_red_and_blue(OptimizeFor::Rendering, true);
+    assert!(red != original && blue == original);
+}
+
+/// Reads `_Sparkle` only with a `_Glow` of more than 0.3, and needs none of Unity's shader files.
+#[cfg(windows)]
+const SPARKLING: &str = "Pass {
+HLSLPROGRAM
+#pragma vertex vert
+#pragma fragment frag
+Texture2D _Sparkle;
+SamplerState sampler_Sparkle;
+float _Glow;
+float4 vert(float4 at : POSITION) : SV_Position { return at; }
+float4 frag(float4 at : SV_Position) : SV_Target {
+    return _Glow > 0.3 ? _Sparkle.Sample(sampler_Sparkle, at.xy) : 1;
+}
+ENDHLSL
+}";
+
+/// Gives `material` a `_Sparkle` of one shade, called `name`.
+#[cfg(windows)]
+fn add_sparkle(project: &mut Project, material: &str, name: &str, shade: u8) {
+    const TGA_4X4: [u8; 18] = [0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 4, 0, 24, 0];
+    let guid = format!("{shade:032}");
+    let slot = format!(
+        "m_TexEnvs:\n    - _Sparkle:\n        m_Texture: {{fileID: 2800000, guid: {guid}, type: 3}}\n        \
+         m_Scale: {{x: 1, y: 1}}\n        m_Offset: {{x: 0, y: 0}}"
+    );
+    let material = project.assets.get_mut(material).unwrap();
+    replace(material, &[("m_TexEnvs: []", &slot)]);
+    let image = [&TGA_4X4[..], &[shade; 4 * 4 * 3]].concat();
+    let meta = b"TextureImporter:\n  textureType: 0\n".to_vec();
+    let texture = PackageAsset {
+        meta: Some(meta.into()),
+        ..asset(&format!("Assets/{name}.tga"), image)
+    };
+    project.assets.insert(guid, texture);
+}
+
+/// The names of the textures in the avatar's file.
+#[cfg(windows)]
+fn textures_in_file(project: &Project, optimize: Option<OptimizeFor>) -> Vec<String> {
+    const TEXTURE_2D: i32 = 28;
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("sparkling-{optimize:?}"));
+    let sources = folder.join("sources");
+    project.write_shader_sources(&sources).unwrap();
+    let dirs = Dirs {
+        shaders: ShaderDirs::new(project, sources, PathBuf::new(), None),
+        textures: folder.join("textures"),
+        objects: folder.join("objects"),
+        meshes: folder.join("meshes"),
+        tools: None,
+    };
+    let options = BuildOptions {
+        optimize,
+        ..BuildOptions::default()
+    };
+    let packed = bundle::build(project, PREFAB, &dirs, &options).unwrap();
+    assert_eq!(packed.warnings, [""; 0]);
+    let bundle = UnityFsBundle::parse(packed.bytes, &LoadOptions::default()).unwrap();
+    let file = bundle.read_node(&bundle.nodes()[0].clone()).unwrap();
+    let file = SerializedFile::parse(file).unwrap();
+    let textures = file.objects.iter().filter(|o| o.class_id == TEXTURE_2D);
+    let names = textures.map(|texture| {
+        let texture = file.read_value(texture, &ReadLimits::default()).unwrap();
+        texture.get("m_Name").unwrap().as_str().unwrap().to_string()
+    });
+    let mut names: Vec<_> = names.collect();
+    names.sort();
+    names
+}
+
+/// One texture can be bigger than ten shaders. Those of features that are switched off are left
+/// out, and must not come back because another material with the same shader uses the feature.
+#[cfg(windows)]
+#[test]
+fn textures_that_a_material_never_shows_are_left_out() {
+    for blue_is_variant in [false, true] {
+        let mut project = red_and_blue(SPARKLING, blue_is_variant);
+        add_sparkle(&mut project, RED, "Unseen", 40);
+        add_sparkle(&mut project, BLUE, "Seen", 200);
+        assert_eq!(textures_in_file(&project, None), ["Seen", "Unseen"]);
+        for goal in OptimizeFor::ALL {
+            let left = textures_in_file(&project, Some(goal));
+            assert_eq!(left, ["Seen"], "{goal:?}, {blue_is_variant}");
+        }
     }
 }

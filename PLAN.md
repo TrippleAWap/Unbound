@@ -258,12 +258,19 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   unseen meshes and unused blend shapes, compiles material values that nothing animates into copies
   of the shaders (`shader_compiler::constants`), and leaves out textures no compiled program reads
   (`builder::unread`). `examples/optimize.rs` draws an avatar before and after in every state.
-  Not yet: animations, see-through meshes, and a check in VRChat or Unity.
+  Not yet: animations, see-through meshes, and a check in Unity.
   It also makes the bundle itself smaller (`builder::shrink`, `PackOptions::shrink`): blocks of
   compressed textures become or reuse the steps of blocks before them where the bits that saves are
   worth the change, opaque BC3 becomes BC1, normals, UVs and blend shapes are rounded, and textures
   and meshes that are the same are kept once. `examples/bundle_size.rs` says how much smaller and
-  how different each texture is, and draws the avatar with both. Not yet: a check in VRChat or Unity.
+  how different each texture is, and draws the avatar with both. Not yet: a check in Unity.
+- Status (2026-12-28): what to optimize for is a choice (`OptimizeFor`), because a copy of lilToon has
+  1 to 2 MB before compression and one for each material made an avatar bigger than it was. For
+  rendering, each material still gets a copy with all its values. For size, those that used the same
+  shader share a copy with the values they have in common, and the packer asks which textures each of
+  them doesn't read (`PackOptions::own_shaders`). Materials that only animations show get copies too
+  (`optimize::materials`), so the originals leave the file. An avatar optimized with 0.0.5's steps
+  works in VRChat. Not yet: a check there of one for size.
 - NDMF host → Modular Avatar → Avatar Optimizer → lilToon/Poiyomi lock-in → VRCFury.
 - **Exit:** a named list of N booth avatars (§6, still open) builds without manual fixes and passes
   the Phase 5 in-VRChat checks.

@@ -3,22 +3,23 @@
 //! same.
 //!
 //! usage: cargo run --profile fast -p avatar --example bundle_size -- <package> <prefab path>
-//!        <folder for the bundles and pictures of differences> [--bc7] [--no-pictures]
+//!        <folder for the bundles and pictures of differences> [--size] [--bc7] [--no-pictures]
 //!
-//! `--bc7` imports all textures in high quality, as many avatars have them.
+//! `--size` optimizes for size instead of rendering. `--bc7` imports all textures in high quality,
+//! as many avatars have them.
 //! Shaders and caches are those of the editor (`UNBOUND_CACHE`, `UNBOUND_BUILTIN_SHADERS`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
 use std::time::Instant;
 
-use avatar::Session;
 use avatar::bundle::{self, BuildOptions, Compression, Dirs};
 use avatar::looks::Pictures;
-use avatar::tools::optimize;
+use avatar::tools::{OptimizeFor, optimize};
+use avatar::{Op, Session};
 use import::project::Project;
 use renderer::backend::{BackendKind, Device};
 use renderer::preview::Folders;
@@ -30,6 +31,7 @@ use unity_assets::serialized::SerializedFile;
 use unity_assets::texture::Texture2D;
 use unity_assets::value::{ReadLimits, Value};
 
+const MATERIAL: i32 = 21;
 const TEXTURE_2D: i32 = 28;
 const MESH: i32 = 43;
 
@@ -40,11 +42,13 @@ const HIGH_QUALITY: &str = "
     textureCompression: 2
 ";
 
-/// The textures and meshes of a bundle by name.
+/// The textures, meshes and materials of a bundle by name.
 #[derive(Default)]
 struct Contents {
     textures: BTreeMap<String, Value>,
     meshes: BTreeMap<String, Mesh>,
+    /// The names of the texture slots each material has something in.
+    filled_slots: BTreeMap<String, BTreeSet<String>>,
     /// Bytes of each class before compression.
     sizes: BTreeMap<i32, usize>,
 }
@@ -52,9 +56,13 @@ struct Contents {
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [package, prefab, out, rest @ ..] = &args[..] else {
-        return Err("usage: bundle_size <package> <prefab> <out dir> [--bc7]".into());
+        return Err("usage: bundle_size <package> <prefab> <out dir> [--size] [--bc7]".into());
     };
     let has = |flag: &str| rest.iter().any(|a| a == flag);
+    let goal = match has("--size") {
+        true => OptimizeFor::Size,
+        false => OptimizeFor::Rendering,
+    };
     std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
     let folders = Folders::from_settings()?;
     let mut project = Project::open(Path::new(package))?;
@@ -70,7 +78,7 @@ fn main() -> Result<(), String> {
         tools: None,
     };
     let mut made = Vec::new();
-    for (name, optimize) in [("plain", false), ("optimized", true)] {
+    for (name, optimize) in [("plain", None), ("optimized", Some(goal))] {
         let options = BuildOptions {
             compression: Compression::Lzma,
             optimize,
@@ -104,17 +112,20 @@ fn main() -> Result<(), String> {
         return Ok(());
     }
 
-    let project = optimize(&project, prefab, Some(&folders.meshes()))?.project;
+    let project = optimize(&project, prefab, Some(&folders.meshes()), goal)?.project;
     let device = Device::open(BackendKind::from_env(), None)?;
     let session = |project| Session::new(project, Path::new(package), prefab, None);
     let mut before = project.clone();
     put(&mut before, &plain.textures, &BTreeMap::new());
     let mut after = project;
     let put = put(&mut after, &optimized.textures, &optimized.meshes);
+    let mut emptying = session(after)?;
+    let emptied = empty_slots(&mut emptying, &optimized.filled_slots);
+    let after = Project::clone(emptying.project());
     let pictures = Pictures::take(&session(before)?, &folders, &device)?;
     let differences = pictures.differences(&session(after)?, &folders, &device)?;
     println!(
-        "{} of {} pictures differ with {put} textures and meshes of the optimized bundle",
+        "{} of {} pictures differ with {put} textures and meshes of the optimized bundle and {emptied} texture slots empty as there",
         differences.len(),
         pictures.len()
     );
@@ -154,20 +165,64 @@ fn read(bundle: Vec<u8>) -> unity_assets::Result<Contents> {
     let mut contents = Contents::default();
     for object in &file.objects {
         *contents.sizes.entry(object.class_id).or_default() += object.byte_size as usize;
-        if !matches!(object.class_id, TEXTURE_2D | MESH) {
+        if !matches!(object.class_id, MATERIAL | TEXTURE_2D | MESH) {
             continue;
         }
         let value = file.read_value(object, &ReadLimits::default())?;
         let name = value.get("m_Name").and_then(Value::as_str);
         let name = name.unwrap_or_default().to_string();
-        if object.class_id == MESH {
-            let mesh = Mesh::from_value(&value, Endian::Little, None)?;
-            contents.meshes.insert(name, mesh);
-        } else {
-            contents.textures.insert(name, value);
+        match object.class_id {
+            MATERIAL => {
+                let filled = contents.filled_slots.entry(name).or_default();
+                filled.extend(filled_slots(&value));
+            }
+            MESH => {
+                let mesh = Mesh::from_value(&value, Endian::Little, None)?;
+                contents.meshes.insert(name, mesh);
+            }
+            _ => {
+                contents.textures.insert(name, value);
+            }
         }
     }
     Ok(contents)
+}
+
+fn filled_slots(material: &Value) -> impl Iterator<Item = String> {
+    let slots = match material.path("m_SavedProperties.m_TexEnvs") {
+        Some(Value::Map(slots)) => slots.as_slice(),
+        _ => &[],
+    };
+    let is_filled = |slot: &Value| {
+        let texture = slot.path("m_Texture.m_PathID").and_then(Value::as_i64);
+        texture.is_some_and(|id| id != 0)
+    };
+    let filled = slots.iter().filter(move |(_, slot)| is_filled(slot));
+    filled.filter_map(|(name, _)| name.as_str().map(str::to_string))
+}
+
+/// Empties the texture slots that are empty in a bundle, whose materials have these filled.
+/// Returns how many.
+fn empty_slots(session: &mut Session, filled: &BTreeMap<String, BTreeSet<String>>) -> usize {
+    let assets = session.project().assets.iter();
+    let materials = assets.filter(|(_, asset)| asset.path.ends_with(".mat"));
+    let materials = materials.map(|(guid, _)| guid.clone()).collect();
+    session.add_materials(materials);
+    let mut empty = Vec::new();
+    for (key, asset) in &session.avatar().materials {
+        let Some(filled) = filled.get(&asset.material.name) else {
+            continue;
+        };
+        let unread = asset.textures.keys().filter(|name| !filled.contains(*name));
+        empty.extend(unread.map(|name| Op::SetMaterialTexture {
+            material: key.clone(),
+            property: name.clone(),
+            texture: None,
+        }));
+    }
+    // This doesn't work for slots that the shader doesn't know, which don't show either way.
+    empty.retain(|op| session.apply(op.clone()).is_ok());
+    empty.len()
 }
 
 fn texels(texture: &Value) -> &[u8] {

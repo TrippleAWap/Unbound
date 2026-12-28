@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use import::avatar::Avatar;
+use import::avatar::{Avatar, add_materials};
 use import::project::Project;
 use renderer::animate::AnimState;
 use renderer::backend::Device;
@@ -12,6 +12,7 @@ use renderer::scene::Scene;
 use renderer::uniforms::{Camera, LightKind, Lighting, PixelLight, Shadows, euler_deg};
 
 use crate::Session;
+use crate::tools::reachable_materials;
 
 const SIZE: (u32, u32) = (576, 768);
 const FIELD_OF_VIEW: f32 = 30.0;
@@ -110,8 +111,14 @@ fn draw(
     cameras: &mut Vec<Camera>,
     show: &mut dyn FnMut(String, Vec<Vec<u8>>),
 ) -> Result<(), String> {
-    let av = session.avatar();
-    let mut scene = folders.scene(device, av, session.project())?;
+    let mut project = Project::clone(session.project());
+    let mut av = session.avatar().clone();
+    let prefab = project.guid_of(session.prefab());
+    let prefab = prefab.ok_or("prefab not in package")?;
+    let shown = reachable_materials(&project, prefab);
+    add_materials(&mut project, &mut av, shown);
+    let av = &av;
+    let mut scene = folders.scene(device, av, &project)?;
     scene.background = [0.2, 0.2, 0.2, 1.0];
     if cameras.is_empty() {
         let (low, high) = scene.bounds();
@@ -136,7 +143,6 @@ fn draw(
     let Some(descriptor) = session.descriptor() else {
         return Ok(());
     };
-    let mut project = Project::clone(session.project());
     let parameters = session.parameters();
     let clips = &mut Clips::default();
     let mut player = Player::load(&mut project, av, descriptor, parameters, clips);

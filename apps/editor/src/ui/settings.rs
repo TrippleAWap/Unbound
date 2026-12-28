@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use avatar::tools::OptimizeFor;
 use egui::{Align, CornerRadius, Frame, Label, Layout, RichText, Stroke, UiBuilder, Vec2, vec2};
 use renderer::backend::BackendKind;
 
@@ -82,9 +83,23 @@ impl Editor {
 
     fn build_settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
         group(ui, p, "Builds", |ui| {
-            let help = "Makes the avatar you build smaller and faster without a visible change. \
-                Your project stays as it is.";
-            if switch_row(ui, p, "Optimize", help, &mut self.settings.optimize) {
+            let help = "Makes the avatar you build faster to draw without a visible change. \
+                Your project stays as it is. Rendering: the fastest, but the file can get bigger. \
+                Size: a smaller file.";
+            let mut goal = self.settings.optimize;
+            row(ui, p, "Optimize", help, |ui| {
+                let label = |goal: Option<OptimizeFor>| goal.map_or("Off", OptimizeFor::label);
+                egui::ComboBox::from_id_salt("settings-optimize")
+                    .selected_text(label(goal))
+                    .show_ui(ui, |ui| {
+                        let goals = OptimizeFor::ALL.map(Some);
+                        for choice in [None].into_iter().chain(goals) {
+                            ui.selectable_value(&mut goal, choice, label(choice));
+                        }
+                    });
+            });
+            if goal != self.settings.optimize {
+                self.settings.optimize = goal;
                 self.settings.save();
             }
             let help = "Folders of tools to run on builds, such as Poiyomi's or lilToon's \

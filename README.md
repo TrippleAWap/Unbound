@@ -23,9 +23,11 @@ An avatar made from a VRM file, turning in the preview while two of its toggles 
 - **Runs your Unity tools** (Avatar Optimizer, NDMF plugins, Poiyomi and lilToon lock-in, or the
   real Modular Avatar and VRCFury) if you add their folders in the settings.
 - **Builds** `.vrca` bundles, and can upload them.
-- **Optimizes** builds if you turn it on in the settings: meshes that always show together become
-  one, and blend shapes, shader features and textures that are never used are left out. Textures
-  and meshes are changed a little to pack smaller, less than can be seen. Your project stays as it is.
+- **Optimizes** builds for rendering or for size, if you choose one of them in the settings: meshes
+  that always show together become one, and blend shapes, shader features and textures that are never
+  used are left out. Textures and meshes are changed a little to pack smaller, less than can be seen.
+  For rendering, each material gets its own shader, which is the fastest to draw but can make the file
+  bigger. For size, materials share shaders. Your project stays as it is.
 - **Updates itself** when you say so: it asks GitHub for the newest release at start (you can turn
   that off), and shows what changed before it installs anything.
 
