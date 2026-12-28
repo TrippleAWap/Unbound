@@ -7,9 +7,10 @@ Status: **login is implemented and verified live.** The whole upload (avatar rec
 versions, simple and multipart S3 parts, retries and cleanup) is implemented as a port of the
 SDK's own code (`crates/vrchat-api/src/uploader.rs`) and tested end to end against a fake API;
 the live transport is `Session` behind the `upload` feature, driven by `avatar::upload` (the
-editor's Upload panel and the MCP server's `upload_avatar`) and the `upload_avatar` example. **No live upload has been performed yet.** The protocol and the signature format come
-from the **VRChat SDK's own source** (`com.vrchat.base` 3.10.7: `Editor/.../API/VRCApi.cs`,
-`VRCFile.cs`, `VRCTools.cs`, `Runtime/.../Scripts/ApiFileHelper.cs`, and the bundled
+editor's Upload panel and the MCP server's `upload_avatar`) and the `upload_avatar` example.
+**Live uploads work** (new avatars, 2026-12-28). The protocol and the signature format come from
+the **VRChat SDK's own source** (`com.vrchat.base` 3.10.7: `Editor/.../API/VRCApi.cs`, `VRCFile.cs`,
+`VRCTools.cs`, `Runtime/.../Scripts/ApiFileHelper.cs`, and the bundled
 `Runtime/.../librsync/librsync.net.dll`), not guessed.
 
 ## 1. Authentication
@@ -40,9 +41,8 @@ updating when VRChat ships a new client.
 The SDK itself signs in on its own (not with the client's token) and sends `User-Agent:
 VRC.Core.BestHTTP`, `X-MacAddress` (its device id), `X-SDK-Version`, `X-Platform`,
 `X-Unity-Version` and `Accept: application/json`; cookies go only to the API host, never to the
-presigned storage URLs. We send the client headers above with the client's session; whether the
-API accepts avatar writes from a client-derived token is the open question a first live upload
-answers.
+presigned storage URLs. We send the client headers above with the client's session, and the API
+accepts new avatars from it.
 
 ## 1a. The avatar record
 
@@ -126,15 +126,22 @@ rollsum vs `librsync.net`'s exact recurrence, and the framing read straight from
 `WriteHeader` / `WriteBlock` / `SignatureStream`. The MD4 variant (`0x72730136`) is also
 implemented and selectable but is not what VRChat uses.
 
-## 4. Open questions
+## 4. The check after an upload
 
-- No live upload has been performed: whether the API accepts these writes from the client's
-  session (rather than an SDK sign-in) is unverified.
+VRChat checks every file after the upload, which has succeeded by then: a refusal only shows in the
+game. `GET /analysis/<file id>/<version>/security`, which the game asks before it loads an avatar,
+answers `200` with `"success": true` for a file that passed, and `403` ("File forbidden") for one
+that was refused. VRChat doesn't say what it looks for. One cause is known: LZMA data in more than
+one block (`struct LzmaBlock` in `docs/formats/unity-assetbundle.md`).
+
+## 5. Open questions
+
+- An update of an avatar hasn't been checked live, only new ones.
 - The SDK resumes a multipart upload by part number but reads the file from its start; we seek
   to the part's offset (the evident intent).
 
 - The SDK has the user agree to a content ownership statement and records that on VRChat. We
-  ask for the same confirmation but send no record; whether the API needs one is unverified.
+  ask for the same confirmation but send no record. The API takes new avatars without one.
 
 ## Implementation map
 

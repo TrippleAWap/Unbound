@@ -273,9 +273,11 @@ manifest per fixture (camera, lights, resolution, MSAA, background).
   record create/update, file + version records, signature/delta files, chunked upload,
   finalize). Capture with a proxy on a test account; document in `docs/upload-protocol.md`.
 - Credentials via the OS credential store; never logged.
-- Status (2026-12-22): `avatar::upload` builds and uploads from the editor's Upload panel and
-  the server's `upload_avatar` tool, both only after an explicit confirmation. Tested against
-  a fake API (`vrchat_api::fake`). **No live upload yet**, so the exit is open.
+- Status (2026-12-28): `avatar::upload` builds and uploads from the editor's Upload panel and
+  the server's `upload_avatar` tool, both only after an explicit confirmation. The tests use a
+  fake API (`vrchat_api::fake`). Two avatars uploaded with 0.0.5 load in VRChat. With Optimize on
+  one of them was refused, until its LZMA data was in one block: then it loads too.
+  Not yet: another user loading one, so the exit is open.
 - **Exit:** a Phase 5 avatar uploads to a test account and loads for another user.
 
 ### Phase 8: Later

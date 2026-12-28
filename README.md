@@ -35,8 +35,7 @@ Toggles take one button, without touching an animator, and the expressions menu 
 
 ## What to know first
 
-- **Uploading has not been tried on a live VRChat account**, and no built avatar has been loaded in
-  VRChat yet. The upload is tested against a stand-in for VRChat's API only.
+- **Uploading is young.** So far a few avatars were uploaded, from one account. They load in VRChat.
 - Only PC avatars. Quest and Unity 6 are not supported.
 - Unity's *built-in shaders* download for 2022.3.22f1 is needed; Unbound doesn't ship Unity files.
   Choose its folder in the settings.
