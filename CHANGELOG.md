@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.0.6
 
 **New: optimize for rendering or for size**
 - **Optimize** in the settings is a choice now. **Rendering** does what it did before: each material
