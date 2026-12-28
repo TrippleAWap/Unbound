@@ -23,7 +23,7 @@ pub(crate) struct Step {
     pub distance: u32,
 }
 
-/// Data that becomes one stream, and where its bytes were before.
+/// Data of a stream, and where its bytes were before.
 pub(crate) struct Block<'a> {
     data: &'a [u8],
     /// Per byte: the last place before it with the same [`slot`] for its first four.

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+**Fixed**
+- Avatars of more than 32 MB before compression can be uploaded. VRChat refused them, because Unbound
+  cut their data into several blocks and Unity always makes one. **Optimize** can push an avatar over
+  that size, so it looked as if it was the cause. Upload refused avatars again with this version.
+
 ## 0.0.5
 
 **Faster**

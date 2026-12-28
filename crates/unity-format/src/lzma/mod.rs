@@ -8,7 +8,7 @@ mod parse;
 pub(crate) use parse::{Block, Step, PIECE};
 
 /// How far back a reader can repeat, Unity's setting.
-const DICTIONARY: usize = 8 << 20;
+pub(crate) const DICTIONARY: usize = 8 << 20;
 /// Bits of a position (`pb`) and of the last byte (`lc`) that the coding depends on, Unity's too.
 const POSITION_BITS: u32 = 2;
 const LAST_BYTE_BITS: u32 = 3;

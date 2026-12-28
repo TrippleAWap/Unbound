@@ -5,10 +5,11 @@
 //! SerializedFiles are written (the Unity 2022.3 player layout).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::sync_channel;
 
-use crate::bundle::archive_flags;
+use crate::bundle::{archive_flags, block_flags};
 use crate::error::{Error, Result};
-use crate::lzma::{self, Block, Step, PIECE};
+use crate::lzma::{self, Block, Step, DICTIONARY, PIECE};
 use crate::serialized::{FileIdentifier, ScriptType, SerializedType};
 use crate::typetree::{TypeTree, TypeTreeNode};
 use crate::value::{Object, Value};
@@ -504,8 +505,9 @@ impl SerializedFileWriter {
 // ---------------------------------------------------------------------------------------------
 // UnityFS
 
-/// Uncompressed size of LZMA blocks: well over the 8 MiB dictionary, so splitting costs little.
-pub const LZMA_BLOCK_SIZE: usize = 32 << 20;
+/// How much is looked up at a time for LZMA, which takes memory of four times the size. What can
+/// still be repeated from before is looked up again, so this is well over the dictionary's size.
+const LZMA_STRETCH: usize = 32 << 20;
 
 /// Block compression for [`BundleWriter`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -515,7 +517,7 @@ pub enum Compression {
     /// LZ4 block format, flagged as LZ4HC like Unity's default chunked bundles.
     #[default]
     Lz4,
-    /// Raw LZMA1 in blocks of [`LZMA_BLOCK_SIZE`], like `BuildAssetBundleOptions.None`.
+    /// Raw LZMA1 in a single block, like `BuildAssetBundleOptions.None`.
     Lzma,
 }
 
@@ -537,8 +539,6 @@ pub struct BundleWriter {
     pub unity_revision: String,
     /// Block compression.
     pub compression: Compression,
-    /// Uncompressed block size; [`DEFAULT_BLOCK_SIZE`] or [`LZMA_BLOCK_SIZE`] when `None`.
-    pub block_size: Option<usize>,
     /// Threads compressing blocks.
     pub workers: usize,
     /// Runs first on each of them (to lower its priority).
@@ -547,13 +547,17 @@ pub struct BundleWriter {
     pub nodes: Vec<BundleNode>,
 }
 
+fn block_len(data: &[u8]) -> Result<u32> {
+    let too_many = |_| bad(format!("{} bytes are too many for one block", data.len()));
+    u32::try_from(data.len()).map_err(too_many)
+}
+
 impl BundleWriter {
     /// An empty LZ4 bundle writer.
     pub fn new(unity_revision: &str) -> Self {
         Self {
             unity_revision: unity_revision.into(),
             compression: Compression::Lz4,
-            block_size: None,
             workers: 1,
             on_worker: || {},
             nodes: Vec::new(),
@@ -591,21 +595,32 @@ impl BundleWriter {
         match self.compression {
             Compression::None => (blocks.iter().map(|b| b.to_vec()).collect(), 0),
             Compression::Lz4 => (self.on_workers(blocks, |b| lz4_flex::block::compress(b)), 3),
-            Compression::Lzma => (self.lzma(blocks), 1),
+            Compression::Lzma => {
+                let streams = blocks.iter().map(|b| self.lzma(b)).collect();
+                (streams, 1 | block_flags::STREAMED)
+            }
         }
     }
 
-    fn lzma(&self, blocks: &[&[u8]]) -> Vec<Vec<u8>> {
-        // One block after the other: looking things up in one takes four times its size.
-        let steps_of = |data: &&[u8]| {
-            let block = Block::new(data);
-            let starts: Vec<usize> = (0..data.len()).step_by(PIECE).collect();
-            self.on_workers(&starts, |start| block.steps(*start))
-        };
-        let steps: Vec<Vec<Vec<Step>>> = blocks.iter().map(steps_of).collect();
-        let blocks: Vec<_> = blocks.iter().zip(&steps).collect();
-        self.on_workers(&blocks, |(data, steps)| {
-            lzma::stream(data, steps.iter().flatten().copied())
+    /// `data` as one stream, written while what the next stretch repeats is looked up.
+    fn lzma(&self, data: &[u8]) -> Vec<u8> {
+        let on_worker = self.on_worker;
+        std::thread::scope(|s| {
+            let (found, steps) = sync_channel::<Vec<Vec<Step>>>(1);
+            let stream = s.spawn(move || {
+                on_worker();
+                lzma::stream(data, steps.into_iter().flatten().flatten())
+            });
+            for start in (0..data.len()).step_by(LZMA_STRETCH) {
+                let from = start.saturating_sub(DICTIONARY);
+                let end = data.len().min(start + LZMA_STRETCH);
+                let block = Block::new(&data[from..end]);
+                let pieces: Vec<usize> = (start..end).step_by(PIECE).collect();
+                let steps = self.on_workers(&pieces, |piece| block.steps(piece - from));
+                found.send(steps).expect("a compression thread panicked");
+            }
+            drop(found);
+            stream.join().expect("a compression thread panicked")
         })
     }
 
@@ -622,17 +637,16 @@ impl BundleWriter {
             ));
             stream.extend_from_slice(&n.data);
         }
-        let chunk = match self.compression {
-            Compression::Lzma => LZMA_BLOCK_SIZE,
-            _ => DEFAULT_BLOCK_SIZE,
+        let chunks: Vec<&[u8]> = match self.compression {
+            // One of everything, or VRChat refuses the upload. The test for it says more.
+            Compression::Lzma => vec![&stream],
+            _ => stream.chunks(DEFAULT_BLOCK_SIZE).collect(),
         };
-        let chunk = self.block_size.unwrap_or(chunk).max(1);
-        let chunks: Vec<&[u8]> = stream.chunks(chunk).collect();
         let (packed, compression) = self.compress(&chunks);
         let mut blocks = Vec::new();
         let mut block_data = Vec::new();
         for (c, cd) in chunks.iter().zip(packed) {
-            blocks.push((c.len() as u32, cd.len() as u32, compression));
+            blocks.push((block_len(c)?, block_len(&cd)?, compression));
             block_data.extend_from_slice(&cd);
         }
         let mut info = vec![0u8; 16]; // uncompressedDataHash (unused by readers)
@@ -652,9 +666,12 @@ impl BundleWriter {
         }
         // Unity compresses the blocks info with LZ4HC regardless of block compression.
         let cinfo = lz4_flex::block::compress(&info);
-        let flags = 3
-            | archive_flags::BLOCKS_AND_DIRECTORY_COMBINED
-            | archive_flags::BLOCK_INFO_NEED_PADDING_AT_START;
+        let mut flags = 3 | archive_flags::BLOCKS_AND_DIRECTORY_COMBINED;
+        // It only aligns blocks that can be read on their own.
+        let is_aligned = self.compression != Compression::Lzma;
+        if is_aligned {
+            flags |= archive_flags::BLOCK_INFO_NEED_PADDING_AT_START;
+        }
 
         let mut out = b"UnityFS\0".to_vec();
         out.extend_from_slice(&8u32.to_be_bytes());
@@ -670,7 +687,7 @@ impl BundleWriter {
             out.push(0);
         }
         out.extend_from_slice(&cinfo);
-        while !out.len().is_multiple_of(16) {
+        while is_aligned && !out.len().is_multiple_of(16) {
             out.push(0);
         }
         out.extend_from_slice(&block_data);
@@ -847,12 +864,53 @@ mod tests {
         }
     }
 
+    /// Keeps an LZMA bundle in one block, because VRChat refuses it otherwise.
+    ///
+    /// Up to 0.0.5 the data was cut into blocks of 32 MiB, to compress several at the same time.
+    /// We read such a file without trouble, but VRChat checks every upload, and answers "File
+    /// forbidden" when the avatar is loaded. In December 2026 the same avatar of 38 MiB was
+    /// refused as two blocks and accepted as one. It was only that large with Optimize on, which
+    /// made Optimize look like the cause.
+    ///
+    /// Unity makes one block whatever the size, with the flags below: all 710 of its LZMA bundles
+    /// that we looked at are like that. So don't cut the data again to save time. The test needs
+    /// more than 32 MiB, since smaller avatars never were cut and always uploaded fine.
     #[test]
-    fn lzma_blocks_compress_the_same_on_any_number_of_threads() {
+    fn lzma_is_one_block_however_large_as_unity_writes_it() {
+        let random: Vec<u8> = (0..1u32 << 15)
+            .flat_map(|i| {
+                i.wrapping_mul(0x9E37_79B1)
+                    .rotate_left(i % 31)
+                    .to_le_bytes()
+            })
+            .collect();
+        let mut data = random.repeat(33 << 3);
+        for (i, page) in data.chunks_mut(1 << 16).enumerate() {
+            page[..8].copy_from_slice(&i.to_le_bytes());
+        }
         let mut w = BundleWriter::new("2022.3.22f1");
         w.compression = Compression::Lzma;
-        w.block_size = Some(50_000);
-        let data: Vec<u8> = (0..300_001u32)
+        w.workers = 4;
+        w.nodes.push(BundleNode {
+            path: "CAB-test".into(),
+            flags: 4,
+            data: data.clone(),
+        });
+        let b = UnityFsBundle::parse(w.build().unwrap(), &LoadOptions::default()).unwrap();
+        let blocks: Vec<_> = b
+            .blocks()
+            .map(|b| (b.uncompressed_size as usize, b.flags))
+            .collect();
+        assert_eq!(blocks, [(data.len(), 0x41)]);
+        assert_eq!(b.header().flags, 0x43);
+        assert!(b.read_all_nodes().unwrap()[0] == data);
+    }
+
+    #[test]
+    fn lzma_compresses_the_same_on_any_number_of_threads() {
+        let mut w = BundleWriter::new("2022.3.22f1");
+        w.compression = Compression::Lzma;
+        let data: Vec<u8> = (0..3 * PIECE as u32 + 1)
             .map(|i| (i.wrapping_mul(i) % 241) as u8)
             .collect();
         w.nodes.push(BundleNode {

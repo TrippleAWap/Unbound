@@ -118,7 +118,7 @@ Source: `crates/unity-format/src/bundle.rs:28`.
 // Flags (bitmask), StorageBlock.flags.
 enum class StorageBlockFlags : u16 {
     CompressionTypeMask = 0x3F,   // `enum CompressionType` of this data block
-    Streamed            = 0x40,   // Defined, ignored by the code
+    Streamed            = 0x40,   // Set on the block of an LZMA bundle, by Unity and by our writer; ignored when reading
 };
 ```
 
@@ -527,6 +527,9 @@ Source: `crates/unity-format/src/compression.rs:76`.
 
 ```cpp
 // Little-endian (deviates from the BE container). 5 + var bytes.
+// Unity puts all data of an LZMA bundle into one such block, however large it is, with
+// StorageBlock.flags 0x41 and ArchiveFlags 0x43. We read any number of blocks, but VRChat refuses
+// uploads that have more than one (the same avatar was refused as two and accepted as one).
 struct LzmaBlock {
     u8   props;      // 0x00 lc + 9 * (lp + 5 * pb); must be < 225
     le32 dict_size;  // 0x01 little-endian; the decoder memory limit is max(out_len, 4096)
