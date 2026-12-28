@@ -46,6 +46,8 @@ mod theme;
 #[cfg(windows)]
 mod ui;
 #[cfg(windows)]
+mod unity_shaders;
+#[cfg(windows)]
 mod update;
 #[cfg(windows)]
 mod upload;

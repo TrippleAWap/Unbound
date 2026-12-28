@@ -39,8 +39,9 @@ Toggles take one button, without touching an animator, and the expressions menu 
 
 - **Uploading is young.** So far a few avatars were uploaded, from one account. They load in VRChat.
 - Only PC avatars. Quest and Unity 6 are not supported.
-- Unity's *built-in shaders* download for 2022.3.22f1 is needed; Unbound doesn't ship Unity files.
-  Choose its folder in the settings.
+- Unity's *built-in shaders* for 2022.3.22f1 are needed; Unbound doesn't ship Unity files. If they are
+  missing when you open an avatar, one click downloads them from Unity's site (0.5 MB). You can also
+  choose a folder that has them in the settings.
 - The first time an avatar is opened or built its shaders are compiled, which can take minutes, and
   much longer for avatars with many heavy materials. The results are cached.
 - Unity tools run as code on your PC with your rights. Add only folders you trust. They need the

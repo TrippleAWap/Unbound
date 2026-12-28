@@ -111,7 +111,8 @@ impl Settings {
         self.recent.truncate(12);
     }
 
-    /// The built-in shaders folder: the setting, or where [`preview::builtin_shaders`] looks.
+    /// The built-in shaders folder: the setting's if it has them, or the first that
+    /// [`preview::builtin_shaders`] finds.
     pub fn builtin_shaders(&self) -> Option<PathBuf> {
         preview::builtin_shaders(self.builtin_shaders.as_deref())
     }

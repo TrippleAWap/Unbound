@@ -10,6 +10,7 @@ mod pages;
 mod physics;
 mod scene;
 mod settings;
+mod shaders;
 mod toggles;
 mod updates;
 mod upload;
@@ -27,7 +28,7 @@ use avatar::{MAX_PARAMETER_BITS, param_bits, perf};
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, Vec2, vec2};
 use import::menu::MenuTree;
 use renderer::gpu::Gpu;
-use renderer::preview::Folders;
+use renderer::preview::{Folders, has_builtin_shaders};
 
 use crate::dock::{Panel, Pin};
 use crate::gizmo::Gizmo;
@@ -148,6 +149,7 @@ pub struct Editor {
     start_menu: Option<String>,
     start_save: Option<PathBuf>,
     updater: crate::update::Updater,
+    unity_shaders: crate::unity_shaders::Installer,
     /// Starts again once it has closed.
     restarts: bool,
     /// VRChat sign-in state (Settings page).
@@ -203,6 +205,7 @@ impl Editor {
             start_menu: None,
             start_save: None,
             updater: crate::update::Updater::default(),
+            unity_shaders: crate::unity_shaders::Installer::default(),
             restarts: false,
             account: crate::account::Account::default(),
         };
@@ -332,11 +335,7 @@ impl Editor {
             return;
         }
         let Some(builtin) = self.settings.builtin_shaders() else {
-            self.log.push((
-                LogLevel::Error,
-                "Unity's built-in shaders folder is not set: choose it in Settings".into(),
-            ));
-            self.page = Page::Settings;
+            self.unity_shaders.waiting = Some((path, prefab));
             return;
         };
         let device = match self.preview_device() {
@@ -395,7 +394,17 @@ impl Editor {
 
     pub fn set_folder(&mut self, target: Folder, p: PathBuf) {
         match target {
-            Folder::BuiltinShaders => self.settings.builtin_shaders = Some(p),
+            Folder::BuiltinShaders if !has_builtin_shaders(&p) => {
+                self.unity_shaders.problem = Some(format!(
+                    "{} doesn't have them. Choose the folder that CGIncludes is in.",
+                    p.display()
+                ));
+                return;
+            }
+            Folder::BuiltinShaders => {
+                self.settings.builtin_shaders = Some(p);
+                self.unity_shaders.problem = None;
+            }
             Folder::Cache => self.settings.cache_dir = Some(p),
             Folder::Tools if self.settings.tool_folders.contains(&p) => return,
             Folder::Tools => self.settings.tool_folders.push(p),
@@ -403,8 +412,9 @@ impl Editor {
         self.settings.save();
     }
 
-    /// Whether background work is still running (an avatar loading, a bundle build or a
-    /// sign-in), for the `UNBOUND_SHOT` capture to wait on. The shader prebuild doesn't count.
+    /// Whether background work is still running (an avatar loading, a bundle build, a sign-in or
+    /// a download of shaders), for the `UNBOUND_SHOT` capture to wait on. The shader prebuild
+    /// doesn't count.
     pub fn busy(&self) -> bool {
         let live = self.project.as_ref().and_then(|p| p.live.status());
         self.loading.is_some()
@@ -413,6 +423,7 @@ impl Editor {
             || self.export.is_some()
             || live.is_some()
             || matches!(self.account, crate::account::Account::Working(_))
+            || self.unity_shaders.is_running()
     }
 
     pub fn take_window_cmds(&mut self) -> Vec<WindowCmd> {
@@ -592,6 +603,7 @@ impl Editor {
         self.poll_export();
         self.account.poll();
         self.updater.poll();
+        self.unity_shaders.poll();
         let ctx = ui.ctx().clone();
         self.begin_edits(&ctx);
         self.title_bar(ui, maximized);
@@ -608,6 +620,7 @@ impl Editor {
         self.toggle_window(&ctx);
         self.upload_dialog(&ctx);
         self.update_dialog(&ctx);
+        self.shaders_dialog(&ctx);
         self.leave_dialog(&ctx);
         self.commit_menu(&ctx);
         self.apply_edits();

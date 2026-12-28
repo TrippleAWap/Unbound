@@ -12,10 +12,17 @@
 - If Optimize was on, it is set to **Rendering** now. For Claude Code the option is "rendering" or
   "size" instead of true.
 
+**New: Unity's shaders in one click**
+- Unbound needs Unity's built-in shaders, and you had to find and unpack them yourself. Now it offers
+  to download them from Unity's site (0.5 MB) when you open an avatar and they are missing. The
+  settings have the same button, under Folders.
+
 **Fixed**
 - Avatars of more than 32 MB before compression can be uploaded. VRChat refused them, because Unbound
   cut their data into several blocks and Unity always makes one. **Optimize** can push an avatar over
   that size, so it looked as if it was the cause. Upload refused avatars again with this version.
+- If the folder you chose for those shaders is gone, Unbound says so. Avatars opened with an
+  empty 3D view instead.
 
 ## 0.0.5
 

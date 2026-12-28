@@ -160,26 +160,30 @@ impl Editor {
     }
 
     fn folder_settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let folders = [
-            (
-                "Unity's built-in shaders, 2022.3.22f1",
-                self.settings.builtin_shaders(),
-                Folder::BuiltinShaders,
-            ),
-            (
-                "Shader cache",
-                Some(self.settings.cache_dir()),
-                Folder::Cache,
-            ),
-        ];
         group(ui, p, "Folders", |ui| {
-            for (title, path, folder) in folders {
-                path_row(ui, p, Some(title), path.as_deref(), |ui| {
-                    if button(ui, p, "Choose…").clicked() {
-                        self.cmds.push(WindowCmd::PickFolder(folder));
-                    }
-                });
+            let shaders = self.settings.builtin_shaders();
+            let title = "Unity's built-in shaders, 2022.3.22f1";
+            path_row(ui, p, Some(title), shaders.as_deref(), |ui| {
+                if button(ui, p, "Choose…").clicked() {
+                    self.cmds
+                        .push(WindowCmd::PickFolder(Folder::BuiltinShaders));
+                }
+                if shaders.is_none() {
+                    self.download_shaders_button(ui);
+                }
+            });
+            if let Some(problem) = &self.unity_shaders.problem {
+                let text = |ui: &mut egui::Ui| {
+                    ui.add(Label::new(RichText::new(problem).size(12.0).color(p.bad)).wrap());
+                };
+                split_row(ui, p, text, |_| {});
             }
+            let cache = self.settings.cache_dir();
+            path_row(ui, p, Some("Shader cache"), Some(&cache), |ui| {
+                if button(ui, p, "Choose…").clicked() {
+                    self.cmds.push(WindowCmd::PickFolder(Folder::Cache));
+                }
+            });
         });
     }
 
@@ -266,7 +270,7 @@ fn path_row(
             ui.label(RichText::new(title).color(p.fg));
         }
         let Some(path) = path else {
-            ui.label(RichText::new("Not set").size(12.0).color(p.warn));
+            ui.label(RichText::new("Missing").size(12.0).color(p.warn));
             return;
         };
         let short = RichText::new(shortened(path, PATH_LENGTH)).size(12.0);
@@ -301,7 +305,9 @@ fn split_row(
     let builder = UiBuilder::new()
         .max_rect(inside)
         .layout(Layout::right_to_left(Align::Center));
-    ui.scope_builder(builder, control);
+    let right = ui.scope_builder(builder, control).response.rect;
+    // Without a control the right side ends in the middle of the texts.
+    ui.advance_cursor_after_rect(inside.union(right));
     ui.add_space(ROW_PADDING.y);
 }
 
@@ -333,6 +339,28 @@ fn shortened(path: &Path, length: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_without_a_control_is_as_tall_as_its_texts() {
+        let height = |control: fn(&mut egui::Ui)| {
+            let ctx = egui::Context::default();
+            crate::theme::install_fonts(&ctx);
+            let mut height = 0.0;
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let top = ui.cursor().top();
+                let texts = |ui: &mut egui::Ui| {
+                    ui.label("one\ntwo\nthree");
+                };
+                split_row(ui, &crate::theme::DARK, texts, control);
+                height = ui.cursor().top() - top;
+            });
+            height
+        };
+        let with_button = height(|ui| {
+            let _ = ui.button("Choose…");
+        });
+        assert_eq!(height(|_| {}), with_button);
+    }
 
     #[test]
     fn long_paths_keep_their_ends() {
