@@ -24,6 +24,8 @@ mod dialog;
 #[cfg(windows)]
 mod dock;
 #[cfg(windows)]
+mod download;
+#[cfg(windows)]
 mod gizmo;
 #[cfg(windows)]
 mod icons;

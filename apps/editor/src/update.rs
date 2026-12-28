@@ -1,18 +1,13 @@
 //! Finds newer releases on GitHub and installs them over the folder the editor runs from.
 
 use std::fs;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use serde_json::Value;
-use vrchat_api::digest::hex;
-use vrchat_api::http::{Header, request};
-use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+
+use crate::download::{Task, finished, get, get_file, in_file, spawn, unpack};
 
 const RELEASES: &str = "https://api.github.com/repos/TrippleAWap/unbound/releases?per_page=30";
-const USER_AGENT: &str = concat!("unbound/", env!("CARGO_PKG_VERSION"));
 const ZIP_ENDING: &str = "-windows-x64.zip";
 /// Only the folder of a release has it, so a developer's build is never replaced.
 const RELEASE_FILE: &str = "THIRD-PARTY.txt";
@@ -60,8 +55,6 @@ pub struct Release {
     /// In hex, as GitHub says it.
     sha256: String,
 }
-
-type Task<T> = Receiver<Result<T, String>>;
 
 #[derive(Default)]
 pub enum State {
@@ -136,41 +129,9 @@ impl Updater {
     }
 }
 
-fn spawn<T: Send + 'static>(
-    ctx: &egui::Context,
-    work: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Task<T> {
-    let (tx, rx) = channel();
-    let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        let _ = tx.send(work());
-        ctx.request_repaint();
-    });
-    rx
-}
-
-fn finished<T>(task: &Task<T>) -> Option<Result<T, String>> {
-    match task.try_recv() {
-        Ok(result) => Some(result),
-        Err(TryRecvError::Empty) => None,
-        Err(TryRecvError::Disconnected) => Some(Err("the update stopped unexpectedly".into())),
-    }
-}
-
-fn get(url: &str) -> Result<Vec<u8>, String> {
-    let accept = Header {
-        name: "Accept",
-        value: "application/vnd.github+json, application/octet-stream".into(),
-    };
-    let response = request(USER_AGENT, "GET", url, &[accept], &[])?;
-    if !response.ok() {
-        return Err(format!("GitHub answered with status {}", response.status));
-    }
-    Ok(response.body)
-}
-
 fn find(url: &str, current: Version) -> Result<Option<Release>, String> {
-    let list: Value = serde_json::from_slice(&get(url)?).map_err(|e| format!("GitHub: {e}"))?;
+    let list: Value = serde_json::from_slice(&get(url, "application/vnd.github+json")?)
+        .map_err(|e| format!("GitHub: {e}"))?;
     Ok(newest(&list, current))
 }
 
@@ -218,10 +179,7 @@ fn install(release: &Release, folder: &Path) -> Result<(), String> {
 
 /// Unpacks a release into `new`. Returns the folder with its files.
 fn download(release: &Release, new: &Path) -> Result<PathBuf, String> {
-    let bytes = get(&release.zip)?;
-    if !sha256(&bytes)?.eq_ignore_ascii_case(&release.sha256) {
-        return Err("the download is damaged; try again".into());
-    }
+    let bytes = get_file(&release.zip, &release.sha256)?;
     if new.exists() {
         fs::remove_dir_all(new).map_err(|e| in_file(new, &e))?;
     }
@@ -236,25 +194,6 @@ fn download(release: &Release, new: &Path) -> Result<PathBuf, String> {
         (Some(Ok(only)), None) if only.path().join(RELEASE_FILE).is_file() => Ok(only.path()),
         _ => Err("the download isn't a release of Unbound".into()),
     }
-}
-
-/// With the `tar` that Windows has since 10, which reads zips and stays inside `into`.
-fn unpack(zip: &Path, into: &Path) -> Result<(), String> {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let windows = std::env::var_os("SystemRoot").ok_or("Windows has no SystemRoot")?;
-    let output = Command::new(Path::new(&windows).join("System32").join("tar.exe"))
-        .arg("-xf")
-        .arg(zip)
-        .arg("-C")
-        .arg(into)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("unpacking: {e}"))?;
-    if !output.status.success() {
-        let problem = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("unpacking: {}", problem.trim()));
-    }
-    Ok(())
 }
 
 /// Moves every file of `new` into `folder` and those in its way to `old`. Windows lets programs
@@ -319,38 +258,14 @@ pub fn remove_replaced() {
     }
 }
 
-fn sha256(bytes: &[u8]) -> Result<String, String> {
-    let mut hash = [0; 32];
-    // SAFETY: the algorithm is one of Windows' constant handles and the buffers outlive the call.
-    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut hash) }
-        .ok()
-        .map_err(|e| format!("checking the download: {e}"))?;
-    Ok(hex(&hash))
-}
-
-fn in_file(path: &Path, e: &std::io::Error) -> String {
-    format!("{}: {e}", path.display())
-}
-
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
 
     use serde_json::json;
 
     use super::*;
-
-    fn folder(name: &str, files: &[(&str, &str)]) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("unbound-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        for (file, text) in files {
-            let file = root.join(file);
-            fs::create_dir_all(file.parent().unwrap()).unwrap();
-            fs::write(file, text).unwrap();
-        }
-        root
-    }
+    use crate::download::testing::{folder, serve, sha256, zipped};
 
     fn read(root: &Path, file: &str) -> String {
         fs::read_to_string(root.join(file)).unwrap()
@@ -389,37 +304,13 @@ mod tests {
         assert_eq!(newest(&list, Version([0, 0, 10])), None);
     }
 
-    /// Answers each request with what `pages` has for its path.
-    fn serve(pages: Vec<(&'static str, Vec<u8>)>, listener: TcpListener) {
-        for stream in listener.incoming().take(pages.len()) {
-            let mut stream = stream.unwrap();
-            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
-            let asked = lines.next().unwrap().unwrap();
-            while !lines.next().unwrap().unwrap().is_empty() {}
-            let path = asked.split(' ').nth(1).unwrap();
-            let (_, body) = pages.iter().find(|(p, _)| *p == path).unwrap();
-            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
-            stream.write_all(head.as_bytes()).unwrap();
-            stream.write_all(body).unwrap();
-        }
-    }
-
     /// The bytes of a zip with `files` in the one folder that releases have.
     fn release_zip(name: &str, files: &[(&str, &str)]) -> Vec<u8> {
         let inside: Vec<(String, &str)> = (files.iter())
             .map(|(file, text)| (format!("unbound-9/{file}"), *text))
             .collect();
         let inside: Vec<(&str, &str)> = inside.iter().map(|(f, t)| (f.as_str(), *t)).collect();
-        let root = folder(name, &inside);
-        let tar = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32/tar.exe");
-        let made = Command::new(tar)
-            .current_dir(&root)
-            .args(["-a", "-cf", "out.zip", "unbound-9"])
-            .status();
-        assert!(made.unwrap().success());
-        let bytes = fs::read(root.join("out.zip")).unwrap();
-        fs::remove_dir_all(root).unwrap();
-        bytes
+        zipped(name, &inside)
     }
 
     #[test]
@@ -439,7 +330,7 @@ mod tests {
                 .into_bytes()
         };
         let pages = vec![
-            ("/list", list(&sha256(&bytes).unwrap())),
+            ("/list", list(&sha256(&bytes))),
             ("/damaged", list(&"0".repeat(64))),
             ("/zip", bytes),
             ("/unused", Vec::new()),
@@ -481,11 +372,5 @@ mod tests {
         for folder in [new, installed] {
             fs::remove_dir_all(folder).unwrap();
         }
-    }
-
-    #[test]
-    fn hashes_as_github_does() {
-        let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-        assert_eq!(sha256(b"").unwrap(), empty);
     }
 }
