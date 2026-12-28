@@ -69,7 +69,8 @@ impl Pictures {
         self.len() == 0
     }
 
-    /// The pictures in which `changed`, a version of the same avatar, visibly looks different.
+    /// The pictures in which `changed`, a version of the same avatar, visibly looks different. An
+    /// error if its menu offers something else: then pictures of different looks would be compared.
     pub fn differences(
         &self,
         changed: &Session,
@@ -78,6 +79,7 @@ impl Pictures {
     ) -> Result<Vec<Difference>, String> {
         let mut differences = Vec::new();
         let mut before = self.taken.iter();
+        let mut only_in_one = None;
         let mut cameras = self.cameras.clone();
         draw(
             changed,
@@ -85,7 +87,10 @@ impl Pictures {
             device,
             &mut cameras,
             &mut |look, after| {
-                let views = before.next().map_or(&[][..], |(_, views)| views);
+                let Some((_, views)) = before.next().filter(|(known, _)| *known == look) else {
+                    only_in_one.get_or_insert(look);
+                    return;
+                };
                 for (before, after) in views.iter().zip(after) {
                     let pixels = visible_differences(before, &after);
                     if pixels > 0 {
@@ -99,7 +104,12 @@ impl Pictures {
                 }
             },
         )?;
-        Ok(differences)
+        match only_in_one.or_else(|| before.next().map(|(look, _)| look.clone())) {
+            Some(look) => Err(format!(
+                "the avatars differ in what they offer, from {look:?} on"
+            )),
+            None => Ok(differences),
+        }
     }
 }
 

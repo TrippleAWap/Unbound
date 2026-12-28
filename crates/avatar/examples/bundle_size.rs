@@ -20,6 +20,7 @@ use avatar::bundle::{self, BuildOptions, Compression, Dirs};
 use avatar::looks::Pictures;
 use avatar::tools::{OptimizeFor, optimize};
 use avatar::{Op, Session};
+use import::mesh_cache;
 use import::project::Project;
 use renderer::backend::{BackendKind, Device};
 use renderer::preview::Folders;
@@ -263,8 +264,8 @@ fn put(
         };
         let data = if import::texture::is_texture(file) {
             textures.get(name).map(as_asset)
-        } else if extension == "asset" {
-            meshes.get(name).map(import::mesh_cache::encode)
+        } else if extension == "asset" && asset.data.as_deref().is_some_and(is_mesh) {
+            meshes.get(name).map(mesh_cache::encode)
         } else {
             None
         };
@@ -275,6 +276,13 @@ fn put(
         }
     }
     count
+}
+
+/// Menus are `.asset` files too, and often have the name of the mesh that they show.
+fn is_mesh(asset: &[u8]) -> bool {
+    let first_object = asset.split(|byte| *byte == b'\n').nth(2);
+    mesh_cache::is_encoded(asset)
+        || first_object.is_some_and(|line| line.starts_with(b"--- !u!43 "))
 }
 
 fn as_asset(texture: &Value) -> Vec<u8> {
