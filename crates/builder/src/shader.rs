@@ -10,8 +10,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Value as Json, json};
 use shader_compiler::entries::{BlobBuilder, CompiledVariant, VariantParams};
@@ -857,11 +857,13 @@ type CompiledPass = Result<Vec<Vec<Program>>, String>;
 /// the expensive ones: a locked Poiyomi ForwardBase fragment takes seconds, a vertex stage
 /// a tenth of that), so no stage waits for another's stragglers. Returns the programs per pass,
 /// per stage, in variant order, or why a pass doesn't compile. Variants with the same
-/// [`variant_key`] are compiled once.
+/// [`variant_key`] are compiled once, and those of different passes take turns. `look` is shown
+/// each, until `is_over`.
 fn compile_passes(
     plans: &[PassPlan<'_>],
     table: &KeywordTable,
-    stop: &AtomicBool,
+    is_over: &(dyn Fn() -> bool + Sync),
+    look: &(dyn Fn(&Program) + Sync),
 ) -> Vec<CompiledPass> {
     let mut jobs: Vec<(usize, usize, usize)> = Vec::new();
     for (p, plan) in plans.iter().enumerate() {
@@ -886,21 +888,20 @@ fn compile_passes(
     }
     let mut unique: Vec<usize> = first.into_values().collect();
     unique.sort_by_key(|&i| {
-        (
-            plans[jobs[i].0].stages[jobs[i].1].stage != Stage::Fragment,
-            i,
-        )
+        let (p, s, v) = jobs[i];
+        (plans[p].stages[s].stage != Stage::Fragment, v, p, s)
     });
     let compiled = work::map(&unique, |&i| {
         let (unit, st, v) = request(&jobs[i]);
         let key = keys[i].as_ref().expect("only jobs with a key are unique");
-        if stop.load(Ordering::Relaxed) {
+        if is_over() {
             return (*key, Err(STOPPED.into()));
         }
         let made = unit.compile_keyed(st, v, table, key, &files);
+        made.iter().for_each(look);
         (*key, made)
     });
-    if stop.load(Ordering::Relaxed) {
+    if is_over() {
         return plans.iter().map(|_| Err(STOPPED.into())).collect();
     }
     let by_key: HashMap<[u8; 16], Result<Program, String>> = compiled.into_iter().collect();
@@ -1103,6 +1104,11 @@ fn is_meta(p: &NormalPass) -> bool {
         .any(|(k, v)| k.eq_ignore_ascii_case("LightMode") && v.eq_ignore_ascii_case("Meta"))
 }
 
+/// lilToon has passes with a light mode that nothing draws. One doesn't compile in Unity either.
+fn is_never_drawn(sub: &SubShader, p: &NormalPass) -> bool {
+    light_mode(sub, p).as_deref() == Some("NEVER")
+}
+
 /// The keywords of the shader `name` and what it falls back to.
 fn chain_keywords(name: &str, opts: &ShaderOptions) -> Vec<String> {
     let mut table = KeywordTable::default();
@@ -1134,6 +1140,54 @@ fn chain_keywords(name: &str, opts: &ShaderOptions) -> Vec<String> {
         seen.push(name);
     }
     table.names
+}
+
+/// Those of `textures` that the programs of a `.shader` file read, or why that isn't certain.
+/// Compiles only until it has seen all of them.
+pub fn textures_read(
+    text: &str,
+    opts: &ShaderOptions,
+    textures: &BTreeSet<String>,
+) -> Result<BTreeSet<String>, String> {
+    let text = shaderlab::surface::expand(text)?;
+    let mut shader = shaderlab::parse(&text).map_err(|e| e.to_string())?;
+    let unknown = opts.library.inline_used_passes(&mut shader);
+    if let Some(e) = unknown.into_iter().next() {
+        return Err(e);
+    }
+    let read = Mutex::new(BTreeSet::new());
+    let read_so_far = || read.lock().unwrap_or_else(PoisonError::into_inner);
+    let is_stopped = || opts.stop.load(Ordering::Relaxed);
+    let look = |program: &Program| {
+        let known = program.reflection.textures();
+        let known = known.filter(|t| textures.contains(*t));
+        read_so_far().extend(known.map(str::to_string));
+    };
+    for sub in &shader.subshaders {
+        let mut table = KeywordTable::default();
+        let is_drawn = |p: &NormalPass| {
+            let source = shader.program_source(sub, p);
+            let pragmas = source.map(|s| pragmas(&s, opts));
+            let is_for_others = pragmas.is_some_and(|p| for_other_platforms(&p));
+            !is_for_others && !is_meta(p) && !is_never_drawn(sub, p)
+        };
+        let passes = sub.passes.iter().filter_map(|pass| match pass {
+            Pass::Normal(p) if is_drawn(p) => Some(p),
+            _ => None,
+        });
+        let plans: Vec<_> = passes
+            .map(|p| plan_pass(&shader, sub, p, opts, &mut table))
+            .collect::<Result<_, _>>()?;
+        let are_all_read = || read_so_far().len() == textures.len();
+        let is_over = || is_stopped() || are_all_read();
+        let made = compile_passes(&plans, &table, &is_over, &look);
+        if are_all_read() {
+            break;
+        }
+        // A pass that doesn't compile could read any of them.
+        made.into_iter().collect::<Result<Vec<_>, _>>()?;
+    }
+    Ok(std::mem::take(&mut read_so_far()))
 }
 
 /// Builds the Shader asset JSON for a `.shader` file.
@@ -1212,11 +1266,11 @@ pub fn build_shader(text: &str, opts: &ShaderOptions) -> Result<BuiltShader, Str
                 }
             }
         }
-        let programs = compile_passes(&plans, &table, &opts.stop);
+        let is_over = || opts.stop.load(Ordering::Relaxed);
+        let programs = compile_passes(&plans, &table, &is_over, &|_| {});
         for (plan, made) in plans.iter().zip(&programs) {
             let Err(e) = made else { continue };
-            // lilToon has such a pass, which doesn't compile in Unity either.
-            if light_mode(sub, plan.pass).as_deref() != Some("NEVER") {
+            if !is_never_drawn(sub, plan.pass) {
                 warnings.push(format!("{}: a pass is left out: {e}", shader.name));
             }
             skipped.get_or_insert_with(|| e.clone());

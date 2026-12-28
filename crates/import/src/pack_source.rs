@@ -4,7 +4,7 @@
 //! and [`build_shader_job`] build the same shaders ahead of packing, so a later pack finds
 //! every variant in the compile cache.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -486,6 +486,14 @@ impl PackageSource<'_> {
         Some(dirs.project_root.join(&self.project.assets.get(guid)?.path))
     }
 
+    fn shader_to_build(&self, s: &ShaderRequest) -> Result<(&ShaderDirs, PathBuf), String> {
+        let dirs = self.shaders.as_ref().ok_or("shader building is off")?;
+        let file = self
+            .shader_file(&s.guid, s.path_id)
+            .ok_or_else(|| format!("shader {}:{} is not in the package", s.guid, s.path_id))?;
+        Ok((dirs, file))
+    }
+
     /// The shader asset called `name`, as (GUID, file ID): the package's, else Unity's.
     fn shader_by_name(&self, name: &str) -> Option<(String, i64)> {
         let file = self.shaders.as_ref()?.library.get(name)?;
@@ -756,10 +764,7 @@ impl Source for PackageSource<'_> {
 
     fn build_shaders(&mut self, shaders: &[ShaderRequest]) -> Vec<Result<ShaderBuild, String>> {
         work::map_on(SHADER_BUILDS, shaders, |s| {
-            let dirs = self.shaders.as_ref().ok_or("shader building is off")?;
-            let file = self
-                .shader_file(&s.guid, s.path_id)
-                .ok_or_else(|| format!("shader {}:{} is not in the package", s.guid, s.path_id))?;
+            let (dirs, file) = self.shader_to_build(s)?;
             let path = file.strip_prefix(&dirs.project_root).unwrap_or(&file);
             build_shader_job(
                 dirs,
@@ -770,6 +775,15 @@ impl Source for PackageSource<'_> {
             )
         })
     }
+
+    fn textures_read(
+        &mut self,
+        shader: &ShaderRequest,
+        textures: &BTreeSet<String>,
+    ) -> Result<BTreeSet<String>, String> {
+        let (dirs, file) = self.shader_to_build(shader)?;
+        textures_read(dirs, &file, &shader.material_keywords, textures)
+    }
 }
 
 #[cfg(windows)]
@@ -778,6 +792,32 @@ fn build_shader_file(
     file: &Path,
     material_keywords: &[Vec<String>],
 ) -> Result<ShaderBuild, String> {
+    let (text, opts) = shader_source(dirs, file, material_keywords)?;
+    let built = builder::shader::build_shader(&text, &opts)?;
+    Ok(ShaderBuild {
+        json: built.json,
+        textures: built.textures,
+        warnings: built.warnings,
+    })
+}
+
+#[cfg(windows)]
+fn textures_read(
+    dirs: &ShaderDirs,
+    file: &Path,
+    material_keywords: &[Vec<String>],
+    textures: &BTreeSet<String>,
+) -> Result<BTreeSet<String>, String> {
+    let (text, opts) = shader_source(dirs, file, material_keywords)?;
+    builder::shader::textures_read(&text, &opts, textures)
+}
+
+#[cfg(windows)]
+fn shader_source(
+    dirs: &ShaderDirs,
+    file: &Path,
+    material_keywords: &[Vec<String>],
+) -> Result<(String, builder::shader::ShaderOptions), String> {
     let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
     let opts = builder::shader::ShaderOptions {
         env: shader_compiler::unity::Environment {
@@ -792,17 +832,25 @@ fn build_shader_file(
         library: dirs.library.clone(),
         stop: dirs.stop.clone(),
     };
-    let built = builder::shader::build_shader(&text, &opts)?;
-    Ok(ShaderBuild {
-        json: built.json,
-        textures: built.textures,
-        warnings: built.warnings,
-    })
+    Ok((text, opts))
 }
 
 #[cfg(not(windows))]
+const NEEDS_WINDOWS: &str = "building shaders needs Windows (d3dcompiler_47.dll)";
+
+#[cfg(not(windows))]
 fn build_shader_file(_: &ShaderDirs, _: &Path, _: &[Vec<String>]) -> Result<ShaderBuild, String> {
-    Err("building shaders needs Windows (d3dcompiler_47.dll)".into())
+    Err(NEEDS_WINDOWS.into())
+}
+
+#[cfg(not(windows))]
+fn textures_read(
+    _: &ShaderDirs,
+    _: &Path,
+    _: &[Vec<String>],
+    _: &BTreeSet<String>,
+) -> Result<BTreeSet<String>, String> {
+    Err(NEEDS_WINDOWS.into())
 }
 
 #[cfg(test)]

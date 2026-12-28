@@ -176,6 +176,15 @@ pub trait Source {
         let cannot = |_| Err("this source cannot build shaders".into());
         shaders.iter().map(cannot).collect()
     }
+    /// Those of `textures` that the programs of a shader read, without building it.
+    fn textures_read(
+        &mut self,
+        shader: &ShaderRequest,
+        textures: &BTreeSet<String>,
+    ) -> Result<BTreeSet<String>, String> {
+        let _ = (shader, textures);
+        Err("this source cannot build shaders".into())
+    }
     /// Objects [`Self::load`] will be asked for next, which a source may get ready on several
     /// threads.
     fn prepare(&mut self, next: &[(&str, i64)]) {
@@ -201,6 +210,10 @@ pub struct PackOptions {
     pub compression: Compression,
     /// Leaves out textures that materials have but their shaders' programs don't read.
     pub drop_unread_textures: bool,
+    /// To see which textures a material reads whose shader also serves others: the GUID of a
+    /// shader with the values of that material built in, by the GUID of the material's file. It
+    /// isn't packed.
+    pub own_shaders: HashMap<String, String>,
     /// Keeps one of textures and meshes that are the same, and changes them to pack smaller where
     /// nobody can see it.
     pub shrink: bool,
@@ -292,28 +305,50 @@ pub fn keyword_sets(sets: impl IntoIterator<Item = Vec<String>>) -> Vec<Vec<Stri
 
 /// The enabled keywords of each packed material using shader `id` ([`keyword_sets`]).
 fn material_keywords(packed: &[(i64, Kind, Value)], id: i64) -> Vec<Vec<String>> {
-    let mut sets = Vec::new();
-    for (_, kind, v) in packed {
-        if !matches!(kind, Kind::Class(class::MATERIAL)) {
-            continue;
-        }
-        let uses = matches!(v.get("m_Shader"), Some(Value::Object(o)) if get_pptr(o) == (0, id));
-        if !uses {
-            continue;
-        }
-        sets.push(match v.get("m_ValidKeywords") {
-            Some(Value::Array(a)) => a
-                .iter()
-                .filter_map(|k| k.as_str().map(str::to_owned))
-                .collect(),
-            _ => Vec::new(),
-        });
+    let materials = packed
+        .iter()
+        .filter(|(_, kind, _)| matches!(kind, Kind::Class(class::MATERIAL)));
+    let users = materials.filter(|(_, _, m)| unread::shader_of(m) == Some(id));
+    keyword_sets(users.map(|(_, _, m)| enabled_keywords(m)))
+}
+
+fn enabled_keywords(material: &Value) -> Vec<String> {
+    match material.get("m_ValidKeywords") {
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|k| k.as_str().map(str::to_owned))
+            .collect(),
+        _ => Vec::new(),
     }
-    keyword_sets(sets)
+}
+
+/// Empties the texture slots that the shader of `material` reads only for other materials: the
+/// shader `own`, which has the values of this one, doesn't. `kept`: the names of slots that stay
+/// in any case. Returns the path IDs of the textures.
+fn clear_read_for_others(
+    source: &mut dyn Source,
+    material: &mut Value,
+    own: &str,
+    mut kept: BTreeSet<String>,
+) -> Result<Vec<i64>, String> {
+    let in_question = &unread::textures_of(material) - &kept;
+    if in_question.is_empty() {
+        return Ok(Vec::new());
+    }
+    let own = ShaderRequest {
+        guid: own.to_string(),
+        path_id: SHADER_FILE_ID,
+        material_keywords: keyword_sets([enabled_keywords(material)]),
+    };
+    kept.extend(source.textures_read(&own, &in_question)?);
+    Ok(unread::clear_all_but(material, &kept))
 }
 
 /// ClassID of SkinnedMeshRenderer.
 const SKINNED_MESH_RENDERER: i32 = 137;
+/// The file IDs of the main objects in `.mat` and `.shader` files.
+const MATERIAL_FILE_ID: i64 = 2_100_000;
+const SHADER_FILE_ID: i64 = 4_800_000;
 
 fn has_references(v: &mut Value) -> bool {
     let mut any = false;
@@ -576,18 +611,37 @@ pub fn pack(
         }
     }
     if opts.drop_unread_textures {
-        for (id, chain) in &fallbacks {
-            for fallback in chain.iter().filter_map(|f| ids.get(f)) {
-                let more = textures.get(fallback).cloned().unwrap_or_default();
-                textures.entry(*id).or_default().extend(more);
-            }
+        let of_fallbacks = |chain: &Vec<(String, i64)>| -> BTreeSet<String> {
+            let read = chain.iter().filter_map(|f| textures.get(ids.get(f)?));
+            read.flatten().cloned().collect()
+        };
+        let read_by_fallbacks: HashMap<i64, BTreeSet<String>> = (fallbacks.iter())
+            .map(|(id, chain)| (*id, of_fallbacks(chain)))
+            .collect();
+        for (id, read) in &read_by_fallbacks {
+            let all = textures.entry(*id).or_default();
+            all.extend(read.iter().cloned());
         }
         textures.retain(|id, _| !dropped.contains(id));
+        let own_shaders: HashMap<i64, &String> = (opts.own_shaders.iter())
+            .filter_map(|(guid, own)| Some((*ids.get(&(guid.clone(), MATERIAL_FILE_ID))?, own)))
+            .collect();
         let materials =
             (packed.iter_mut()).filter(|(_, kind, _)| matches!(kind, Kind::Class(class::MATERIAL)));
-        let cleared = materials
-            .flat_map(|(_, _, material)| unread::clear_unread(material, &textures))
-            .collect();
+        let mut cleared = Vec::new();
+        for (id, _, material) in materials {
+            cleared.extend(unread::clear_unread(material, &textures));
+            let Some(own) = own_shaders.get(id) else {
+                continue;
+            };
+            let shader = unread::shader_of(material);
+            let by_fallbacks = shader.and_then(|id| read_by_fallbacks.get(&id));
+            let kept = by_fallbacks.cloned().unwrap_or_default();
+            match clear_read_for_others(source, material, own, kept) {
+                Ok(more) => cleared.extend(more),
+                Err(e) => warn(format!("textures that may not be needed stay: {e}")),
+            }
+        }
         let values = packed.iter_mut().map(|(_, _, value)| value);
         let left_out = unread::unreferenced(cleared, values);
         written -= b.remove(&left_out);

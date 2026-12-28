@@ -2,9 +2,10 @@
 //! (fixtures/unity-ref/shaders).
 #![cfg(windows)]
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use builder::shader::{BuiltShader, ShaderOptions, build_shader};
+use builder::shader::{BuiltShader, ShaderOptions, build_shader, textures_read};
 use serde_json::Value as Json;
 use shader_compiler::unity::Environment;
 
@@ -418,4 +419,63 @@ fn a_pass_that_does_not_compile_is_left_out() {
 
     let e = build_shader(&shader(bad), &options(&[])).err();
     assert!(e.is_some_and(|e| e.contains("nothing")));
+}
+
+/// Materials that share a shader keep a texture only if this says so. It has to say the same as a
+/// build, which it stands in for, and must not leave a texture out that it isn't sure about.
+#[test]
+fn the_textures_a_shader_reads_are_known_without_building_it() {
+    let shader = |glow: &str, extra: &str| {
+        format!(
+            "Shader \"T\" {{ SubShader {{ Pass {{ HLSLPROGRAM
+                #pragma unbound_constant _Glow {glow}
+                #pragma vertex vert
+                #pragma fragment frag
+                #pragma shader_feature _ LEAFY
+                Texture2D _Always, _Glowing, _Leaves, _Measured, _Unread;
+                SamplerState sampler_Always;
+                float4 _Measured_TexelSize;
+                float _Glow;
+                float4 vert(float4 at : POSITION) : SV_Position {{ return at; }}
+                float4 frag(float4 at : SV_Position) : SV_Target {{
+                    float4 color = _Always.Sample(sampler_Always, at.xy * _Measured_TexelSize.zw);
+                    if (_Glow > 0) color += _Glowing.Sample(sampler_Always, at.xy);
+                    #ifdef LEAFY
+                    color += _Leaves.Sample(sampler_Always, at.xy);
+                    #endif
+                    return color;
+                }}
+            ENDHLSL }} {extra} }} }}"
+        )
+    };
+    let all = ["_Always", "_Glowing", "_Leaves", "_Measured", "_Unread"];
+    let all = BTreeSet::from(all.map(str::to_string));
+    for (glow, keywords, read) in [
+        ("0.0", &[][..], &["_Always", "_Measured"][..]),
+        ("1.0", &[], &["_Always", "_Glowing", "_Measured"]),
+        ("0.0", &["LEAFY"], &["_Always", "_Leaves", "_Measured"]),
+    ] {
+        let (text, opts) = (shader(glow, ""), options(keywords));
+        let said = textures_read(&text, &opts, &all).unwrap();
+        assert!(said.iter().eq(read), "{glow} {keywords:?}: {said:?}");
+        let built = build_shader(&text, &opts).unwrap().textures;
+        assert_eq!(said, &built & &all, "{glow} {keywords:?}");
+    }
+
+    let broken = |tags: &str| {
+        let pass = format!(
+            "Pass {{ {tags} HLSLPROGRAM
+                #pragma vertex vert
+                #pragma fragment frag
+                float4 vert(float4 at : POSITION) : SV_Position {{ return at; }}
+                float4 frag() : SV_Target {{ return nothing; }}
+            ENDHLSL }}"
+        );
+        textures_read(&shader("0.0", &pass), &options(&[]), &all)
+    };
+    assert!(broken("").is_err_and(|e| e.contains("nothing")));
+    assert!(broken("Tags { \"LightMode\"=\"Never\" }").is_ok());
+    let seen_all = BTreeSet::from(["_Always".to_string()]);
+    let text = shader("0.0", "");
+    assert_eq!(textures_read(&text, &options(&[]), &seen_all), Ok(seen_all));
 }

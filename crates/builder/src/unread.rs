@@ -25,31 +25,60 @@ const FALLBACK_TEXTURES: [&str; 14] = [
     "_SpecularMap",
 ];
 
+/// The path ID of the material's shader, if that is in the bundle.
+pub(crate) fn shader_of(material: &Value) -> Option<i64> {
+    let Some(Value::Object(shader)) = material.get("m_Shader") else {
+        return None;
+    };
+    let (file, id) = get_pptr(shader);
+    (file == 0 && id != 0).then_some(id)
+}
+
+/// The texture slots of `material` that stay filled only if its shader reads them.
+fn slots(material: &mut Value) -> impl Iterator<Item = (&str, &mut Value)> {
+    let slots = material
+        .get_mut("m_SavedProperties")
+        .and_then(|p| p.get_mut("m_TexEnvs"));
+    let slots = match slots {
+        Some(Value::Map(slots)) => slots.as_mut_slice(),
+        _ => &mut [],
+    };
+    let named = slots
+        .iter_mut()
+        .filter_map(|(name, slot)| Some((name.as_str()?, slot)));
+    named.filter(|(name, _)| !FALLBACK_TEXTURES.contains(name))
+}
+
+/// The names of the filled texture slots of `material` that stay only if its shader reads them.
+pub(crate) fn textures_of(material: &mut Value) -> BTreeSet<String> {
+    let mut textures = BTreeSet::new();
+    for (name, slot) in slots(material) {
+        pptrs_mut(slot, &mut |texture| {
+            if get_pptr(texture).1 != 0 {
+                textures.insert(name.to_string());
+            }
+        });
+    }
+    textures
+}
+
 /// Empties the texture slots of `material` that its shader doesn't read. `read_by`: the texture
 /// names that programs read, by the path ID of the shader. Returns the path IDs of the textures.
 pub(crate) fn clear_unread(
     material: &mut Value,
     read_by: &HashMap<i64, BTreeSet<String>>,
 ) -> Vec<i64> {
-    let shader = match material.get("m_Shader") {
-        Some(Value::Object(shader)) => get_pptr(shader),
-        _ => return Vec::new(),
-    };
-    let Some(read) = read_by.get(&shader.1).filter(|_| shader.0 == 0) else {
-        return Vec::new();
-    };
-    let slots = material
-        .get_mut("m_SavedProperties")
-        .and_then(|p| p.get_mut("m_TexEnvs"));
-    let Some(Value::Map(slots)) = slots else {
-        return Vec::new();
-    };
-    let is_read = |name: &str| read.contains(name) || FALLBACK_TEXTURES.contains(&name);
-    let unread = slots
-        .iter_mut()
-        .filter(|(name, _)| name.as_str().is_some_and(|name| !is_read(name)));
+    match shader_of(material).and_then(|shader| read_by.get(&shader)) {
+        Some(read) => clear_all_but(material, read),
+        None => Vec::new(),
+    }
+}
+
+/// Empties the texture slots of `material` whose names aren't in `read`. Returns the path IDs of
+/// the textures.
+pub(crate) fn clear_all_but(material: &mut Value, read: &BTreeSet<String>) -> Vec<i64> {
     let mut cleared = Vec::new();
-    for (_, slot) in unread {
+    for (_, slot) in slots(material).filter(|(name, _)| !read.contains(*name)) {
         pptrs_mut(slot, &mut |texture| {
             let (file, id) = get_pptr(texture);
             if file == 0 && id != 0 {
