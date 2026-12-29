@@ -346,7 +346,7 @@ mod tests {
             let ctx = egui::Context::default();
             crate::theme::install_fonts(&ctx);
             let mut height = 0.0;
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let top = ui.cursor().top();
                 let texts = |ui: &mut egui::Ui| {
                     ui.label("one\ntwo\nthree");
@@ -354,6 +354,7 @@ mod tests {
                 split_row(ui, &crate::theme::DARK, texts, control);
                 height = ui.cursor().top() - top;
             });
+            output.textures_delta.clear();
             height
         };
         let with_button = height(|ui| {
