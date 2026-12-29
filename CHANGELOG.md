@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.0.7
 
 **Fixed**
 - With **Optimize** on, materials animated by an object inside the avatar with its own Animator or
