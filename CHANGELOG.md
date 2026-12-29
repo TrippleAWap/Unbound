@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**Fixed**
+- With **Optimize** on, materials animated by an object inside the avatar with its own Animator or
+  Animation component, such as a glowing pet, keep moving. Their values became fixed.
+
 ## 0.0.6
 
 **New: optimize for rendering or for size**

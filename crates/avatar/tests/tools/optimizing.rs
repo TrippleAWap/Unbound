@@ -358,6 +358,106 @@ fn values_nothing_animates_become_part_of_the_shader() {
     assert!(made[0].contains("#pragma unbound_constant _Dim 2.0\n"));
 }
 
+const CONTROLLER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const OVERRIDES: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const GLOW_CLIP: &str = "cccccccccccccccccccccccccccccccc";
+
+/// An avatar with a pet that has a `component` of its own, and what that may play: a controller, an
+/// override of an empty one, and a clip. All of them end in the clip, which animates `_Glow`.
+fn avatar_with_pet(component: (i32, &'static str, &str)) -> Project {
+    let (class_id, type_name, fields) = component;
+    let mut w = Wardrobe::new();
+    w.wear("Skin");
+    let pet = w.wear("Pet");
+    let parts = &mut w.prefab.objects[pet - 1].components;
+    parts.push((class_id, type_name, fields.into()));
+
+    let mut all = with_shaders(assets(PREFAB, &w.prefab));
+    all.insert(
+        SOLID.into(),
+        asset("Assets/Glow.shader", glowing("Glow", PASS).into_bytes()),
+    );
+    let yaml = |path: &str, body: String| {
+        let head = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n";
+        asset(path, format!("{head}{body}").into_bytes())
+    };
+    let clip = format!("{{fileID: 7400000, guid: {GLOW_CLIP}, type: 2}}");
+    let state = format!(
+        "--- !u!91 &9100000\nAnimatorController:\n  m_Name: Pet\n--- !u!1102 &1\nAnimatorState:\n  m_Motion: {clip}\n"
+    );
+    let overrides = format!(
+        "--- !u!221 &22100000\nAnimatorOverrideController:\n  m_Controller: {{fileID: 0}}\n  m_Clips:\n  - m_OriginalClip: {{fileID: 0}}\n    m_OverrideClip: {clip}\n"
+    );
+    let glow = WAVE_CLIP.replace("blendShape.Shrink", "material._Glow");
+    let glow = glow.replace("path: Body", "path: ");
+    all.extend([
+        (CONTROLLER.into(), yaml("Assets/Pet.controller", state)),
+        (
+            OVERRIDES.into(),
+            yaml("Assets/Pet.overrideController", overrides),
+        ),
+        (
+            GLOW_CLIP.into(),
+            asset("Assets/Glow.anim", glow.into_bytes()),
+        ),
+    ]);
+    Project::from_assets(all)
+}
+
+fn shaders_with_values(project: &Project) -> Vec<String> {
+    let shaders = project.assets.values();
+    let shaders = shaders.filter(|a| a.path.ends_with(".shader")).map(text_of);
+    shaders.filter(|t| t.contains("unbound_constant")).collect()
+}
+
+/// Up to 0.0.6 only the animations of the avatar's descriptor counted. What an object inside the
+/// avatar animated by itself, such as the glow of a pet, became a constant and stood still.
+#[test]
+fn values_that_an_object_animates_by_itself_stay() {
+    let plays = |field: &str, file_id: i64, guid: &str| {
+        format!("  {field}{{fileID: {file_id}, guid: {guid}, type: 2}}\n")
+    };
+    let animations = "m_Animations:\n  - ";
+    let components = [
+        (95, "Animator", plays("m_Controller: ", 9100000, CONTROLLER)),
+        (95, "Animator", plays("m_Controller: ", 22100000, OVERRIDES)),
+        (111, "Animation", plays("m_Animation: ", 7400000, GLOW_CLIP)),
+        (111, "Animation", plays(animations, 7400000, GLOW_CLIP)),
+    ];
+    for (class_id, type_name, fields) in &components {
+        let project = avatar_with_pet((*class_id, type_name, fields));
+        for goal in OptimizeFor::ALL {
+            let optimized = optimize(&project, PREFAB, None, goal).unwrap();
+            assert_eq!(optimized.after.meshes, 2, "the pet is a part of the skin");
+            let made = shaders_with_values(&optimized.project);
+            assert!(!made.is_empty(), "{fields}{goal:?}");
+            for text in made {
+                assert!(text.contains("_constant _Dim 2.0\n"));
+                assert!(!text.contains("_constant _Glow"), "{fields}{goal:?}");
+            }
+        }
+    }
+}
+
+/// VRChat plays the descriptor's controllers in place of this one, which is often a leftover.
+#[test]
+fn the_controller_of_the_avatars_own_animator_does_not_count() {
+    let mut project = avatar_with_pet((95, "Animator", "  m_Controller: {fileID: 0}\n"));
+    let prefab = project.assets.values_mut().find(|a| a.path == PREFAB);
+    let on_root = format!(
+        "--- !u!95 &19\nAnimator:\n  m_GameObject: {{fileID: 10}}\n  m_Enabled: 1\n  m_Controller: {{fileID: 9100000, guid: {CONTROLLER}, type: 2}}\n--- !u!4 &11\n"
+    );
+    let listed = "  - component: {fileID: 12}\n";
+    let both = format!("{listed}  - component: {{fileID: 19}}\n");
+    replace(
+        prefab.unwrap(),
+        &[(listed, &both), ("--- !u!4 &11\n", &on_root)],
+    );
+    let optimized = optimize(&project, PREFAB, None, OptimizeFor::Rendering).unwrap();
+    let made = shaders_with_values(&optimized.project);
+    assert!(made.iter().any(|t| t.contains("_constant _Glow 0.25\n")));
+}
+
 #[test]
 fn shaders_whose_passes_another_uses_get_the_values_too() {
     let user = glowing("User", "UsePass \"Library/MAIN\"");

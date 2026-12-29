@@ -7,7 +7,9 @@ use import::clip_build::{PROPERTY_NAME_BITS, RendererValue, crc32, property_name
 use import::project::Project;
 
 use super::super::animators::Animators;
+use super::super::clip_text;
 use super::super::cutting::SKINNED_MESH;
+use super::materials::in_reachable_files;
 
 const GAME_OBJECT: i32 = 1;
 const ACTIVE: &str = "m_IsActive";
@@ -36,13 +38,22 @@ pub(super) struct Animated {
 }
 
 impl Animated {
-    pub fn read(animators: &mut Animators, project: &Project) -> Result<Animated, String> {
-        let mut all = Animated::default();
+    /// `played_by_objects`: the GUIDs of what objects inside the avatar play by themselves. Their
+    /// renderers are left as they are, so only the material properties matter.
+    pub fn read(
+        animators: &mut Animators,
+        project: &Project,
+        played_by_objects: &[&str],
+    ) -> Result<Animated, String> {
+        let mut all = Animated {
+            properties: in_reachable_files(project, played_by_objects, &properties_in)
+                .into_iter()
+                .collect(),
+            ..Animated::default()
+        };
         animators.visit_curves(project, &mut |a| {
             let path = name_hash(a.path);
-            if let Some(RendererValue::Property(hash)) = RendererValue::set_by(a.attribute) {
-                all.properties.insert(hash & PROPERTY_NAME_BITS);
-            }
+            all.properties.extend(property_set_by(a.attribute));
             let timeline = if a.class_id == GAME_OBJECT && a.attribute == ACTIVE {
                 all.active.entry(path).or_default()
             } else if a.class_id == SKINNED_MESH {
@@ -78,6 +89,18 @@ impl Animated {
             .values
             .get(&RendererValue::Shape(name_hash(shape)))
     }
+}
+
+fn property_set_by(attribute: &str) -> Option<NameHash> {
+    match RendererValue::set_by(attribute)? {
+        RendererValue::Property(hash) => Some(hash & PROPERTY_NAME_BITS),
+        RendererValue::Shape(_) => None,
+    }
+}
+
+fn properties_in(_guid: &str, text: &str) -> Vec<NameHash> {
+    let attributes = clip_text::curves(text).filter_map(|c| c.attribute);
+    attributes.filter_map(|a| property_set_by(&a)).collect()
 }
 
 pub(super) fn name_hash(name: &str) -> NameHash {

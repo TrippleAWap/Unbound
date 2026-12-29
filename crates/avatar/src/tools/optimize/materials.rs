@@ -1,4 +1,4 @@
-//! Finds the materials that end up in an avatar's file.
+//! Follows references from asset to asset, such as to the materials that end up in an avatar's file.
 
 use std::collections::HashSet;
 
@@ -16,24 +16,34 @@ const GUID_LENGTH: usize = 32;
 /// The keys of all materials that the asset `root` leads to, also of those that only animations
 /// show or that belong to particles.
 pub(crate) fn reachable_materials(project: &Project, root: &str) -> Vec<String> {
-    let mut seen = HashSet::from([root]);
-    let mut files = vec![root];
-    let mut materials = Vec::new();
+    in_reachable_files(project, &[root], &materials_in)
+}
+
+/// All that `find` finds in the YAML files that `roots` lead to, themselves included, given the
+/// GUID and text of each.
+pub(super) fn in_reachable_files<T: Send + Sync>(
+    project: &Project,
+    roots: &[&str],
+    find: &(dyn Fn(&str, &str) -> Vec<T> + Sync),
+) -> Vec<T> {
+    let mut seen: HashSet<&str> = roots.iter().copied().collect();
+    let mut files: Vec<&str> = seen.iter().copied().collect();
+    let mut all = Vec::new();
     while !files.is_empty() {
         let read = parallel::map(&files, |guid| {
             let text = clip_text::of(project, guid).unwrap_or_default();
-            (materials_in(guid, text), guids_in(text))
+            (find(guid, text), guids_in(text))
         });
         files.clear();
         for (found, guids) in read {
-            materials.extend(found);
+            all.extend(found);
             let known = guids
                 .into_iter()
                 .filter(|g| project.assets.contains_key(*g));
             files.extend(known.filter(|g| seen.insert(g)));
         }
     }
-    materials
+    all
 }
 
 fn materials_in(guid: &str, text: &str) -> Vec<String> {

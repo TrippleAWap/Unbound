@@ -35,6 +35,9 @@ use shaders::Shaders;
 /// Dance worlds animate the shapes of the mesh by this name, by their Japanese names.
 const DANCE_WORLD_MESH: &str = "Body";
 
+/// The component that plays clips without a controller.
+const LEGACY_ANIMATION: i32 = 111;
+
 /// What an avatar is optimized for. The shaders its materials get differ, and nothing else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -139,7 +142,9 @@ pub fn optimize(
             )],
         });
     }
-    let animated = Animated::read(&mut animators, w.project)?;
+    let objects = w.scene.subtree(w.scene.root).into_iter();
+    let played_by_objects: Vec<&str> = objects.flat_map(|n| played_by(w.scene, n)).collect();
+    let animated = Animated::read(&mut animators, w.project, &played_by_objects)?;
     let face = Face::read(w.scene);
     let mut parts = parts(w.scene, &session, &animated, &face);
     remove_unseen(w.scene, &mut parts, &animated, &face);
@@ -208,19 +213,14 @@ fn parts(scene: &Scene, session: &Session, animated: &Animated, face: &Face) -> 
     for n in scene.subtree(scene.root) {
         *paths.entry(&scene.objects[n].path).or_default() += 1;
     }
-    let has_animator = |n: usize| {
-        let is_running = |d: &import::yaml::Document| {
-            d.class_id == ANIMATOR && docs::reference(d.body.get("m_Controller")).is_some()
-        };
-        n != scene.root && scene.parts(n).any(is_running)
-    };
+    let animates_itself = |n: usize| !played_by(scene, n).is_empty();
     let referred = referred_components(scene);
     let is_ours = |n: usize, renderer: i64| {
         let path = scene.objects[n].path.as_str();
         paths[path] == 1
             && !referred.contains(&renderer)
             && !animated.renderer(path).is_some_and(|r| r.swaps_materials)
-            && !scene.ancestors(n).any(has_animator)
+            && !scene.ancestors(n).any(animates_itself)
     };
     let part = |(n, d): (usize, &import::yaml::Document)| {
         if d.class_id != SKINNED_MESH || !is_ours(n, d.file_id) {
@@ -250,6 +250,22 @@ fn parts(scene: &Scene, session: &Session, animated: &Animated, face: &Face) -> 
         })
     };
     scene.components().filter_map(part).collect()
+}
+
+/// The GUIDs of the controllers and clips that components of object `n` play by themselves. The
+/// Animator of the avatar plays what the descriptor names instead.
+fn played_by(scene: &Scene, n: usize) -> Vec<&str> {
+    let motions = scene.parts(n).flat_map(|d| match d.class_id {
+        ANIMATOR if n != scene.root => d.body.get("m_Controller").into_iter().collect(),
+        LEGACY_ANIMATION => {
+            let clips = items(&d.body, "m_Animations").iter();
+            clips.chain(d.body.get("m_Animation")).collect()
+        }
+        _ => Vec::new(),
+    });
+    motions
+        .filter_map(|motion| docs::reference(Some(motion))?.1)
+        .collect()
 }
 
 /// Everything components refer to, such as the mesh that particles come out of.
