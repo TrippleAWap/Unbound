@@ -62,6 +62,9 @@ newest `unityPackages` entry for the platform (else `assetUrl`), upload a new ve
 file, then `PUT /avatars/{id}` `{ assetUrl, platform, unityVersion, assetVersion: 1 }`. A new
 thumbnail (`UpdateAvatarImage`): the same against `imageUrl`, then `PUT { imageUrl }`.
 
+Its **name, description and visibility** change without a build: `PUT /avatars/{id}` with only
+the fields that change (`avatar::upload::change`).
+
 Values: `platform` = `standalonewindows`, `unityVersion` = `2022.3.22f1`, `releaseStatus` =
 `private` / `public`. File record names are `Avatar - {name} - Asset bundle - {unityVersion}_1_
 standalonewindows_Release` (and `- Image -` for the thumbnail). The thumbnail is a PNG

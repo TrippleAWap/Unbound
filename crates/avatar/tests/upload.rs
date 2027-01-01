@@ -1,7 +1,7 @@
 //! The upload flow against a fake VRChat API.
 
 use avatar::bundle::Packed;
-use avatar::upload::{MAX_BYTES, MAX_UNPACKED, Request, Steps, upload};
+use avatar::upload::{Changes, MAX_BYTES, MAX_UNPACKED, Request, Steps, change, upload};
 use serde_json::json;
 use vrchat_api::fake::{FakeVrc, ME};
 use vrchat_api::uploader::Transport;
@@ -80,6 +80,75 @@ fn a_new_avatar_then_its_update() {
     assert_eq!(a["releaseStatus"], "private");
     assert!(a["assetUrl"].as_str().unwrap().ends_with("/2/file"));
     assert_eq!(a["imageUrl"], image);
+}
+
+#[test]
+fn an_uploaded_avatar_changes_without_a_build() {
+    let mut vrc = FakeVrc::new(usize::MAX);
+    let mut c = Caller::default();
+    let id = upload(&mut vrc, ME, &request(), &mut c).unwrap().id;
+    let before = vrc.avatars[&id].clone();
+
+    let public = Changes {
+        public: Some(true),
+        ..Changes::default()
+    };
+    assert_eq!(
+        change(&mut vrc, ME, &id, &public).unwrap()["releaseStatus"],
+        "public"
+    );
+    // Only what was asked for.
+    let mut expected = before.clone();
+    expected["releaseStatus"] = json!("public");
+    assert_eq!(vrc.avatars[&id], expected);
+
+    let rest = Changes {
+        name: Some(" Robot ".into()),
+        description: Some("Beeps".into()),
+        public: Some(false),
+        image: Some(b"png 2".to_vec()),
+    };
+    change(&mut vrc, ME, &id, &rest).unwrap();
+    let a = &vrc.avatars[&id];
+    assert_eq!(a["name"], "Robot");
+    assert_eq!(a["description"], "Beeps");
+    assert_eq!(a["releaseStatus"], "private");
+    assert!(a["imageUrl"].as_str().unwrap().ends_with("/2/file"));
+    assert_eq!(a["assetUrl"], before["assetUrl"]);
+    assert_eq!(a["tags"], before["tags"]);
+    assert_eq!(c.built.len(), 1);
+}
+
+#[test]
+fn a_change_that_is_not_allowed_writes_nothing() {
+    let mut vrc = FakeVrc::new(usize::MAX);
+    let mut c = Caller::default();
+    let id = upload(&mut vrc, ME, &request(), &mut c).unwrap().id;
+    let body = json!({ "name": "Reserved" });
+    let reserved = vrc.api("POST", "/avatars", Some(&body)).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let writes = |v: &FakeVrc| v.log.iter().filter(|l| !l.starts_with("GET")).count();
+    let had = writes(&vrc);
+    let public = Changes {
+        public: Some(true),
+        ..Changes::default()
+    };
+    let unnamed = Changes {
+        name: Some(" ".into()),
+        ..public.clone()
+    };
+    for (me, id, c, why) in [
+        ("usr_other", &id, &public, "another account"),
+        (ME, &reserved, &public, "no build"),
+        (ME, &id, &Changes::default(), "nothing to change"),
+        (ME, &id, &unnamed, "needs a name"),
+    ] {
+        let e = change(&mut vrc, me, id, c).unwrap_err();
+        assert!(e.contains(why), "{e}");
+    }
+    assert_eq!(writes(&vrc), had);
 }
 
 #[test]

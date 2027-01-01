@@ -114,6 +114,7 @@ fn project_tools() -> Vec<Value> {
             }),
         ),
         upload_tool(),
+        change_tool(),
         tool(
             "undo",
             "Undoes the last edits.",
@@ -136,9 +137,8 @@ fn optimize() -> Value {
     })
 }
 
-fn upload_tool() -> Value {
-    let warnings = avatar::upload::WARNINGS.map(|(tag, _)| tag);
-    let view = json!({
+fn thumbnail_view() -> Value {
+    json!({
         "type": "object",
         "description": "Renders the thumbnail from this view instead; the arguments of render_avatar.",
         "properties": {
@@ -148,10 +148,38 @@ fn upload_tool() -> Value {
             "zoom": number("Above 1 is closer."),
             "parameters": map("Expression parameter values to pose it with."),
         },
+    })
+}
+
+/// A tool that writes to the user's VRChat account.
+fn writes_to_vrchat(mut t: Value) -> Value {
+    t["annotations"] = json!({
+        "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true,
     });
-    let mut t = tool(
+    t
+}
+
+fn change_tool() -> Value {
+    writes_to_vrchat(tool(
+        "edit_uploaded_avatar",
+        "Changes the avatar on VRChat that this one was last uploaded as (or whose ID the prefab carries), without a new build: who can use it, its name, description or thumbnail. What isn't given stays.",
+        &["confirm"],
+        json!({
+            "confirm": boolean("true only after the user agreed to this change. Without it nothing is sent, and you learn what would happen."),
+            "public": boolean("true: anyone can use it. false: only the user."),
+            "name": string("Its new name."),
+            "description": string("Its new description."),
+            "thumbnail": string("A PNG file for its new picture."),
+            "thumbnail_view": thumbnail_view(),
+        }),
+    ))
+}
+
+fn upload_tool() -> Value {
+    let warnings = avatar::upload::WARNINGS.map(|(tag, _)| tag);
+    writes_to_vrchat(tool(
         "upload_avatar",
-        "Builds the avatar and uploads it to the VRChat account the VRChat app is signed in to: over the avatar it was last uploaded as (or whose ID the prefab carries), else as a new one. An update changes the build only; name, visibility and warnings stay as they are on VRChat. Takes many minutes.",
+        "Builds the avatar and uploads it to the VRChat account the VRChat app is signed in to: over the avatar it was last uploaded as (or whose ID the prefab carries), else as a new one. An update changes the build only; name, visibility and warnings stay as they are on VRChat (edit_uploaded_avatar changes the first two). Takes many minutes.",
         &["confirm"],
         json!({
             "confirm": boolean("true only after the user agreed to this upload and that they have the rights to everything in it. Without it nothing is sent, and you learn what would happen."),
@@ -162,13 +190,9 @@ fn upload_tool() -> Value {
             "public": boolean("New avatar: anyone can use it. Default false."),
             "content_warnings": { "type": "array", "items": { "enum": warnings }, "description": "New avatar: VRChat's content warnings that apply." },
             "thumbnail": string("A PNG file. Default: a new avatar gets a render from the front, an update keeps its picture."),
-            "thumbnail_view": view,
+            "thumbnail_view": thumbnail_view(),
         }),
-    );
-    t["annotations"] = json!({
-        "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true,
-    });
-    t
+    ))
 }
 
 fn reading_tools() -> Vec<Value> {

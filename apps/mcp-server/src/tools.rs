@@ -1,11 +1,11 @@
 //! What the tools do to the opened session.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use avatar::bundle::{self, BuildOptions, Compression, Packed};
 use avatar::tools::{Built, OptimizeFor, as_built, as_built_by_tools, replace_built};
-use avatar::upload::{self, Request, Steps};
+use avatar::upload::{self, Changes, Request, Steps};
 use avatar::{Op, PropertyKind, PropertyValue, Session, Toggle, ToolHost};
 use import::controller::ExpressionParameter;
 use import::menu::{ControlType, Menu, MenuControl};
@@ -111,6 +111,17 @@ struct UploadArgs {
     public: bool,
     #[serde(default)]
     content_warnings: Vec<String>,
+    thumbnail: Option<PathBuf>,
+    thumbnail_view: Option<RenderArgs>,
+}
+
+#[derive(Deserialize)]
+struct ChangeArgs {
+    #[serde(default)]
+    confirm: bool,
+    public: Option<bool>,
+    name: Option<String>,
+    description: Option<String>,
     thumbnail: Option<PathBuf>,
     thumbnail_view: Option<RenderArgs>,
 }
@@ -296,6 +307,7 @@ impl Server {
             }
             "build_avatar" => o.build(&args(a)?),
             "upload_avatar" => o.upload(device, args(a)?),
+            "edit_uploaded_avatar" => o.change(device, args(a)?),
             "list_objects" => {
                 let a: ListArgs = args(a)?;
                 let limit = a.limit.unwrap_or(200);
@@ -656,6 +668,72 @@ fn dirs(folders: &Folders, s: &Session) -> Result<bundle::Dirs, String> {
 }
 
 impl Open {
+    /// The picture from a PNG file, or else rendered from `view`.
+    fn thumbnail(
+        &mut self,
+        device: &mut Option<Device>,
+        file: Option<&Path>,
+        view: Option<RenderArgs>,
+    ) -> Result<Option<Vec<u8>>, String> {
+        if let Some(p) = file {
+            let b = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
+            if !b.starts_with(b"\x89PNG") {
+                return Err(format!("{}: not a PNG", p.display()));
+            }
+            return Ok(Some(b));
+        }
+        let Some(view) = view else { return Ok(None) };
+        let view = RenderArgs {
+            width: Some(1200),
+            height: Some(900),
+            ..view
+        };
+        let (size, px) = self.picture(device, view, &mut Vec::new())?;
+        Ok(Some(png(size, &px)?))
+    }
+
+    fn change(&mut self, device: &mut Option<Device>, a: ChangeArgs) -> Reply {
+        let id = self
+            .session
+            .blueprint()
+            .ok_or("this avatar hasn't been uploaded: use upload_avatar")?
+            .to_string();
+        if !a.confirm {
+            let mut what = Vec::new();
+            if let Some(p) = a.public {
+                what.push(format!("make it {}", if p { "public" } else { "private" }));
+            }
+            if let Some(n) = &a.name {
+                what.push(format!("name it {n:?}"));
+            }
+            if let Some(d) = &a.description {
+                what.push(format!("describe it as {d:?}"));
+            }
+            if a.thumbnail.is_some() || a.thumbnail_view.is_some() {
+                what.push("replace its thumbnail".into());
+            }
+            if what.is_empty() {
+                return Err("nothing to change".into());
+            }
+            return Err(format!(
+                "Nothing was changed. For the avatar {id} on the user's VRChat account, this \
+                 would {}. Ask them whether to do that, then pass confirm.",
+                what.join(", ")
+            ));
+        }
+        let changes = Changes {
+            image: self.thumbnail(device, a.thumbnail.as_deref(), a.thumbnail_view)?,
+            name: a.name,
+            description: a.description,
+            public: a.public,
+        };
+        let now = upload::change_live(&id, &changes)?;
+        Ok(vec![text(format!(
+            "Changed {} ({id}), which is {} now",
+            now["name"], now["releaseStatus"]
+        ))])
+    }
+
     fn upload(&mut self, device: &mut Option<Device>, a: UploadArgs) -> Reply {
         let id = match a.new {
             true => None,
@@ -676,26 +754,11 @@ impl Open {
                  pass confirm."
             ));
         }
-        let image = match (&a.thumbnail, a.thumbnail_view) {
-            (Some(p), _) => {
-                let b = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
-                if !b.starts_with(b"\x89PNG") {
-                    return Err(format!("{}: not a PNG", p.display()));
-                }
-                Some(b)
-            }
-            // An update keeps its picture unless asked.
-            (None, None) if id.is_some() => None,
-            (None, view) => {
-                let view = RenderArgs {
-                    width: Some(1200),
-                    height: Some(900),
-                    ..view.unwrap_or_default()
-                };
-                let (size, px) = self.picture(device, view, &mut Vec::new())?;
-                Some(png(size, &px)?)
-            }
-        };
+        // An update keeps its picture unless asked.
+        let view = a
+            .thumbnail_view
+            .or_else(|| id.is_none().then(RenderArgs::default));
+        let image = self.thumbnail(device, a.thumbnail.as_deref(), view)?;
         let request = Request {
             id,
             name: a.name,

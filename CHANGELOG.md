@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**New: change an uploaded avatar**
+- Claude Code can make an uploaded avatar public or private, and change its name, description and
+  thumbnail, without building and uploading it again (`edit_uploaded_avatar`).
+
 ## 0.0.7
 
 **Fixed**

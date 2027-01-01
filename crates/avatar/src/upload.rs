@@ -2,7 +2,7 @@
 //! avatar's ID, VRChat's size limits, and then [`vrchat_api::uploader`]'s port of the SDK.
 
 use builder::pack::Packed;
-use serde_json::Value;
+use serde_json::{Value, json};
 use vrchat_api::uploader::{AvatarInfo, Transport, Uploader};
 
 /// VRChat's limits for a PC avatar, in bytes: as downloaded, and unpacked.
@@ -30,6 +30,16 @@ pub struct Request {
     /// Tags from [`WARNINGS`].
     pub warnings: Vec<String>,
     /// The thumbnail, a PNG. A new avatar needs one; an update without it keeps the old one.
+    pub image: Option<Vec<u8>>,
+}
+
+/// What to change of an uploaded avatar without a new build; `None` leaves it.
+#[derive(Debug, Clone, Default)]
+pub struct Changes {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub public: Option<bool>,
+    /// The thumbnail, a PNG.
     pub image: Option<Vec<u8>>,
 }
 
@@ -75,6 +85,15 @@ fn too_big(p: &Packed) -> Option<String> {
         .or_else(|| over("unpacked", p.unpacked, MAX_UNPACKED))
 }
 
+/// The avatar's record, if it is the account's own.
+fn own<T: Transport>(t: &mut T, me: &str, id: &str) -> Result<Value, String> {
+    let a = t.api("GET", &format!("/avatars/{id}"), None)?;
+    if a["authorId"].as_str() != Some(me) {
+        return Err(format!("{id} belongs to another account"));
+    }
+    Ok(a)
+}
+
 /// Uploads to the account `me` (a user ID) signed in on `t`.
 pub fn upload<T: Transport>(
     t: &mut T,
@@ -108,12 +127,7 @@ pub fn upload<T: Transport>(
     let (id, name, new) = match &r.id {
         Some(id) => {
             steps.progress("Looking the avatar up", 0.0);
-            let a = t.api("GET", &format!("/avatars/{id}"), None)?;
-            if a["authorId"].as_str() != Some(me) {
-                return Err(format!(
-                    "{id} belongs to another account; upload this as a new avatar"
-                ));
-            }
+            let a = own(t, me, id).map_err(|e| format!("{e}; upload this as a new avatar"))?;
             // Reserved by an upload that didn't get through.
             let new = a["pendingUpload"].as_bool() == Some(true);
             if new {
@@ -163,6 +177,60 @@ pub fn upload<T: Transport>(
         bytes: packed.bytes.len(),
         warnings: packed.warnings,
     })
+}
+
+/// Changes an uploaded avatar of the account `me`; returns its record.
+pub fn change<T: Transport>(t: &mut T, me: &str, id: &str, c: &Changes) -> Result<Value, String> {
+    let mut body = json!({});
+    if let Some(n) = c.name.as_deref().map(str::trim) {
+        if n.is_empty() {
+            return Err("an avatar needs a name".into());
+        }
+        body["name"] = json!(n);
+    }
+    if let Some(d) = &c.description {
+        body["description"] = json!(d.trim());
+    }
+    if let Some(p) = c.public {
+        body["releaseStatus"] = json!(if p { "public" } else { "private" });
+    }
+    let record = body.as_object().is_some_and(|b| !b.is_empty());
+    if !record && c.image.is_none() {
+        return Err("nothing to change".into());
+    }
+    let mut a = own(t, me, id)?;
+    if a["pendingUpload"].as_bool() == Some(true) {
+        return Err(format!("{id} has no build yet; upload it first"));
+    }
+    // The picture first: if it fails, the avatar isn't public yet.
+    if let Some(image) = &c.image {
+        let name = a["name"].as_str().unwrap_or_default().to_string();
+        a = Uploader::new(t, &mut |_, _| {})
+            .update_avatar_image(id, &name, image)
+            .map_err(|e| format!("the thumbnail: {e}"))?;
+    }
+    if record {
+        a = t
+            .api("PUT", &format!("/avatars/{id}"), Some(&body))
+            .map_err(|e| match c.image {
+                Some(_) => format!("the thumbnail is changed, but nothing else: {e}"),
+                None => e,
+            })?;
+    }
+    Ok(a)
+}
+
+/// [`change`] on the account the VRChat app is signed in to.
+#[cfg(windows)]
+pub fn change_live(id: &str, c: &Changes) -> Result<Value, String> {
+    let mut session = vrchat_api::Session::from_vrchat_app()?;
+    let me = session.current_user()?.id;
+    change(&mut session, &me, id, c)
+}
+
+#[cfg(not(windows))]
+pub fn change_live(_: &str, _: &Changes) -> Result<Value, String> {
+    Err("changing uploaded avatars is only available on Windows".into())
 }
 
 /// [`upload`] to the account the VRChat app is signed in to.
