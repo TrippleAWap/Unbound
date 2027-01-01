@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.0.8
 
 **New: change an uploaded avatar**
 - **Edit uploaded…** in the Upload panel makes an avatar on VRChat public or private, and changes its
