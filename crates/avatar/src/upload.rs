@@ -1,6 +1,8 @@
 //! Uploading the avatar to a VRChat account: which avatar it goes to, the build with that
 //! avatar's ID, VRChat's size limits, and then [`vrchat_api::uploader`]'s port of the SDK.
 
+use std::path::Path;
+
 use builder::pack::Packed;
 use serde_json::{Value, json};
 use vrchat_api::uploader::{AvatarInfo, Transport, Uploader};
@@ -83,6 +85,15 @@ fn too_big(p: &Packed) -> Option<String> {
     };
     over("to download", p.bytes.len() as u64, MAX_BYTES)
         .or_else(|| over("unpacked", p.unpacked, MAX_UNPACKED))
+}
+
+/// Reads a picture to send as the thumbnail.
+pub fn read_png(path: &Path) -> Result<Vec<u8>, String> {
+    let b = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !b.starts_with(b"\x89PNG") {
+        return Err(format!("{}: not a PNG", path.display()));
+    }
+    Ok(b)
 }
 
 /// The avatar's record, if it is the account's own.

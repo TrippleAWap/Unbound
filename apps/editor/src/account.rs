@@ -9,8 +9,31 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 /// Who the session belongs to, for display.
 pub struct SignedIn {
     pub name: String,
-    /// Their avatars, ID and name, the latest first.
-    pub avatars: Vec<(String, String)>,
+    /// Their avatars, the latest first.
+    pub avatars: Vec<Own>,
+}
+
+/// One of the user's avatars on VRChat.
+#[derive(Clone, Default)]
+pub struct Own {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    /// Anyone can use it.
+    pub public: bool,
+}
+
+impl Own {
+    /// From VRChat's record of it.
+    pub fn from_record(a: &serde_json::Value) -> Own {
+        let text = |k: &str| a[k].as_str().unwrap_or_default().to_string();
+        Own {
+            id: text("id"),
+            name: text("name"),
+            description: text("description"),
+            public: a["releaseStatus"] == "public",
+        }
+    }
 }
 
 /// The login state shown in Settings.
@@ -62,9 +85,15 @@ fn sign_in() -> Result<SignedIn, String> {
     let user = session.current_user()?;
     // The avatar list is a nicety; a failure there should not fail the sign-in.
     let avatars = session.my_avatars().unwrap_or_default();
+    let own = avatars.into_iter().map(|a| Own {
+        id: a.id,
+        name: a.name,
+        description: a.description,
+        public: a.public,
+    });
     Ok(SignedIn {
         name: user.display_name,
-        avatars: avatars.into_iter().map(|a| (a.id, a.name)).collect(),
+        avatars: own.collect(),
     })
 }
 

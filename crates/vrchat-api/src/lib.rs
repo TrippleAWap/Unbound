@@ -58,6 +58,9 @@ pub struct User {
 pub struct Avatar {
     pub id: String,
     pub name: String,
+    pub description: String,
+    /// Anyone can use it.
+    pub public: bool,
     /// The bundle URL of the current build, if any (`…/file/file_xxx/<ver>/…`).
     pub asset_url: Option<String>,
 }
@@ -181,6 +184,8 @@ impl Session {
                 Some(Avatar {
                     id: a.get("id")?.as_str()?.to_string(),
                     name: a.get("name")?.as_str().unwrap_or("").to_string(),
+                    description: a["description"].as_str().unwrap_or("").to_string(),
+                    public: a["releaseStatus"] == "public",
                     asset_url: a.get("assetUrl").and_then(|x| x.as_str()).map(String::from),
                 })
             })

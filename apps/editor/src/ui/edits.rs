@@ -149,7 +149,11 @@ impl Editor {
         if !down && self.project.as_ref().is_some_and(|p| p.watch.take()) {
             self.pick_up();
         }
-        if self.leave.is_none() && self.toggle_form.is_none() && self.upload_form.is_none() {
+        if self.leave.is_none()
+            && self.toggle_form.is_none()
+            && self.upload_form.is_none()
+            && self.uploaded_form.is_none()
+        {
             self.shortcuts(ctx);
         }
         self.follow(!down);

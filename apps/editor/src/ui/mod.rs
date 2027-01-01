@@ -14,6 +14,7 @@ mod shaders;
 mod toggles;
 mod updates;
 mod upload;
+mod uploaded;
 mod view;
 pub mod widgets;
 
@@ -49,6 +50,8 @@ pub enum WindowCmd {
     Close,
     OpenDialog,
     PickFolder(Folder),
+    /// Ask for a PNG for an uploaded avatar.
+    PickPicture,
     /// Ask where to save the opened avatar's bundle, then build it.
     SaveBundle,
     /// Ask where to export the package with its edits, then write it.
@@ -119,6 +122,9 @@ pub struct Editor {
     upload: Option<crate::upload::Upload>,
     upload_form: Option<upload::Form>,
     last_upload: Option<String>,
+    /// A change to an uploaded avatar in progress, and its dialog.
+    changing: Option<uploaded::Changing>,
+    uploaded_form: Option<uploaded::Form>,
     /// The last bundle saved: path and summary, shown in the Upload panel.
     last_bundle: Option<(PathBuf, String)>,
     scene: SceneState,
@@ -183,6 +189,8 @@ impl Editor {
             upload: None,
             upload_form: None,
             last_upload: None,
+            changing: None,
+            uploaded_form: None,
             last_bundle: None,
             scene: SceneState::default(),
             viewport: Viewport::default(),
@@ -420,6 +428,7 @@ impl Editor {
         self.loading.is_some()
             || self.bundle.is_some()
             || self.upload.is_some()
+            || self.changing.is_some()
             || self.export.is_some()
             || live.is_some()
             || matches!(self.account, crate::account::Account::Working(_))
@@ -447,6 +456,10 @@ impl Editor {
             "update" => {
                 self.updater.is_dialog_open = true;
                 Page::Home
+            }
+            "uploaded" => {
+                self.edit_uploaded();
+                Page::Work
             }
             "physbones" => return self.go("physics"),
             _ => {
@@ -514,6 +527,7 @@ impl Editor {
                             self.toggle_names.clear();
                             self.toggle_form = None;
                             self.upload_form = None;
+                            self.uploaded_form = None;
                             self.last_upload = None;
                             self.last_bundle = None;
                             self.edits = Edits::default();
@@ -600,6 +614,7 @@ impl Editor {
         self.poll_prebuild();
         self.poll_bundle();
         self.poll_upload();
+        self.poll_change();
         self.poll_export();
         self.account.poll();
         self.updater.poll();
@@ -619,6 +634,7 @@ impl Editor {
         self.keep_layout(&ctx);
         self.toggle_window(&ctx);
         self.upload_dialog(&ctx);
+        self.uploaded_dialog(&ctx);
         self.update_dialog(&ctx);
         self.shaders_dialog(&ctx);
         self.leave_dialog(&ctx);

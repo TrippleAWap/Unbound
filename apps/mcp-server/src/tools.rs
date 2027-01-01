@@ -676,11 +676,7 @@ impl Open {
         view: Option<RenderArgs>,
     ) -> Result<Option<Vec<u8>>, String> {
         if let Some(p) = file {
-            let b = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
-            if !b.starts_with(b"\x89PNG") {
-                return Err(format!("{}: not a PNG", p.display()));
-            }
-            return Ok(Some(b));
+            return upload::read_png(p).map(Some);
         }
         let Some(view) = view else { return Ok(None) };
         let view = RenderArgs {

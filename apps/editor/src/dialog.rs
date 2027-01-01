@@ -17,12 +17,31 @@ use winit::window::Window;
 
 /// Asks for a `.unitypackage` or a model file to open.
 pub fn open_package(owner: &Window) -> Option<PathBuf> {
-    show(owner, false)
+    let spec = [
+        COMDLG_FILTERSPEC {
+            pszName: w!("Avatars (*.unitypackage, *.vrm, *.fbx, *.glb, *.gltf, *.pmx)"),
+            pszSpec: w!("*.unitypackage;*.vrm;*.fbx;*.glb;*.gltf;*.pmx"),
+        },
+        COMDLG_FILTERSPEC {
+            pszName: w!("All files"),
+            pszSpec: w!("*.*"),
+        },
+    ];
+    show(owner, Some(&spec))
 }
 
 /// Asks for a folder.
 pub fn pick_folder(owner: &Window) -> Option<PathBuf> {
-    show(owner, true)
+    show(owner, None)
+}
+
+/// Asks for a PNG.
+pub fn open_png(owner: &Window) -> Option<PathBuf> {
+    let spec = COMDLG_FILTERSPEC {
+        pszName: w!("PNG picture (*.png)"),
+        pszSpec: w!("*.png"),
+    };
+    show(owner, Some(&[spec]))
 }
 
 /// Asks where to save an avatar bundle, suggesting `name`.vrca.
@@ -73,7 +92,8 @@ fn hwnd(w: &Window) -> Option<HWND> {
     }
 }
 
-fn show(owner: &Window, folders: bool) -> Option<PathBuf> {
+/// Asks for a file of these types, or for a folder without them.
+fn show(owner: &Window, files: Option<&[COMDLG_FILTERSPEC]>) -> Option<PathBuf> {
     // SAFETY: plain COM calls on this (the UI) thread; every out-pointer is owned here and the
     // returned string is freed with CoTaskMemFree as the API requires.
     unsafe {
@@ -83,20 +103,9 @@ fn show(owner: &Window, folders: bool) -> Option<PathBuf> {
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         let mut opts = d.GetOptions().ok()?;
         opts |= FOS_FORCEFILESYSTEM;
-        if folders {
-            opts |= FOS_PICKFOLDERS;
-        } else {
-            let spec = [
-                COMDLG_FILTERSPEC {
-                    pszName: w!("Avatars (*.unitypackage, *.vrm, *.fbx, *.glb, *.gltf, *.pmx)"),
-                    pszSpec: w!("*.unitypackage;*.vrm;*.fbx;*.glb;*.gltf;*.pmx"),
-                },
-                COMDLG_FILTERSPEC {
-                    pszName: w!("All files"),
-                    pszSpec: w!("*.*"),
-                },
-            ];
-            d.SetFileTypes(&spec).ok()?;
+        match files {
+            Some(spec) => d.SetFileTypes(spec).ok()?,
+            None => opts |= FOS_PICKFOLDERS,
         }
         d.SetOptions(opts).ok()?;
         // Err when cancelled.
