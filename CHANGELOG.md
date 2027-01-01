@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+**New: change an uploaded avatar**
+- **Edit uploaded…** in the Upload panel makes an avatar on VRChat public or private, and changes its
+  name, description and picture, without building and uploading it again. The picture can be what the
+  3D view shows or a PNG file.
+- Claude Code can do the same (`edit_uploaded_avatar`).
+
 ## 0.0.7
 
 **Fixed**

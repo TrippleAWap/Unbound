@@ -325,6 +325,12 @@ impl Running {
                     }
                     self.window.request_redraw();
                 }
+                WindowCmd::PickPicture => {
+                    if let Some(p) = crate::dialog::open_png(&self.window) {
+                        self.editor.set_picture(p);
+                    }
+                    self.window.request_redraw();
+                }
                 WindowCmd::PickFolder(target) => {
                     if let Some(p) = crate::dialog::pick_folder(&self.window) {
                         self.editor.set_folder(target, p);

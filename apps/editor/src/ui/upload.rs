@@ -7,13 +7,13 @@ use super::inspector::row;
 use super::pages::padded;
 use super::widgets::{button, elide, primary, switch};
 use super::{Editor, WindowCmd};
-use crate::account::Account;
+use crate::account::{Account, Own};
 use crate::project::Loaded;
 use crate::theme::{Palette, semibold};
 use crate::upload::{Job, Msg};
 
 /// VRChat's thumbnail size.
-const PICTURE: (u32, u32) = (1200, 900);
+pub(super) const PICTURE: (u32, u32) = (1200, 900);
 
 /// The upload dialog.
 pub struct Form {
@@ -45,7 +45,7 @@ impl Form {
     }
 }
 
-fn png((w, h): (u32, u32), rgba: &[u8]) -> Result<Vec<u8>, String> {
+pub(super) fn png((w, h): (u32, u32), rgba: &[u8]) -> Result<Vec<u8>, String> {
     let px = rgba.as_chunks::<4>().0;
     let rgb: Vec<u8> = px.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
     let mut out = Vec::new();
@@ -58,7 +58,7 @@ fn png((w, h): (u32, u32), rgba: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn small(text: impl Into<String>, color: egui::Color32) -> RichText {
+pub(super) fn small(text: impl Into<String>, color: egui::Color32) -> RichText {
     RichText::new(text).size(12.0).color(color)
 }
 
@@ -112,13 +112,17 @@ impl Editor {
                     ui.label(small(summary, p.mute));
                 }
             }
+            if self.changing.is_some() {
+                wait(ui, "Changing the uploaded avatar".into());
+            }
             if self.export.is_some() {
                 wait(ui, "Exporting the package".into());
             }
             let building = self.bundle.is_some() || self.upload.is_some();
+            let sending = self.upload.is_some() || self.changing.is_some();
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
-                if primary(ui, &p, "Upload…", !building).clicked() {
+                if primary(ui, &p, "Upload…", !building && !sending).clicked() {
                     self.upload_form = self.project.as_deref().map(Form::new);
                     if !matches!(self.account, Account::SignedIn(_)) {
                         self.account.start(ui.ctx());
@@ -134,6 +138,13 @@ impl Editor {
                         self.cmds.push(WindowCmd::ExportPackage);
                     }
                 });
+            });
+            ui.add_enabled_ui(!sending, |ui| {
+                let b = button(ui, &p, "Edit uploaded…");
+                let hint = "Change an avatar's name, description, picture or who can use it, without a new build";
+                if b.on_hover_text(hint).clicked() {
+                    self.edit_uploaded();
+                }
             });
         });
     }
@@ -177,7 +188,7 @@ impl Editor {
                     ui.label(small(format!("To the account of {}.", who.name), p.fg2));
                     if !f.picked {
                         // The package may carry its creator's ID; one reserved here is ours.
-                        let mine = |id: &String| who.avatars.iter().any(|(a, _)| a == id);
+                        let mine = |id: &String| who.avatars.iter().any(|a| a.id == *id);
                         let ours = pr.session.uploaded_here();
                         f.request.id = f.request.id.take().filter(|id| ours || mine(id));
                         f.picked = true;
@@ -274,9 +285,14 @@ impl Editor {
         self.info(format!("{done}: {}", u.id));
         self.last_upload = Some(done);
         if let Account::SignedIn(who) = &mut self.account
-            && !who.avatars.iter().any(|(id, _)| *id == u.id)
+            && !who.avatars.iter().any(|a| a.id == u.id)
         {
-            who.avatars.insert(0, (u.id, u.name));
+            let new = Own {
+                id: u.id,
+                name: u.name,
+                ..Own::default()
+            };
+            who.avatars.insert(0, new);
         }
     }
 
@@ -290,7 +306,7 @@ impl Editor {
 }
 
 /// Which avatar it goes to.
-fn target(ui: &mut egui::Ui, p: &Palette, f: &mut Form, avatars: &[(String, String)]) {
+fn target(ui: &mut egui::Ui, p: &Palette, f: &mut Form, avatars: &[Own]) {
     const NEW: &str = "A new avatar";
     row(ui, p, "Avatar", "The one that gets this build", |ui| {
         let id = &mut f.request.id;
@@ -298,17 +314,17 @@ fn target(ui: &mut egui::Ui, p: &Palette, f: &mut Form, avatars: &[(String, Stri
             None => NEW,
             Some(id) => avatars
                 .iter()
-                .find(|(a, _)| a == id)
-                .map_or(id.as_str(), |(_, n)| n),
+                .find(|a| a.id == *id)
+                .map_or(id.as_str(), |a| &a.name),
         };
         egui::ComboBox::from_id_salt("upload-target")
             .selected_text(elide(shown, 36))
             .width(ui.available_width())
             .show_ui(ui, |ui| {
                 ui.selectable_value(id, None, NEW);
-                for (a, name) in avatars {
-                    ui.selectable_value(id, Some(a.clone()), elide(name, 40))
-                        .on_hover_text(a);
+                for a in avatars {
+                    ui.selectable_value(id, Some(a.id.clone()), elide(&a.name, 40))
+                        .on_hover_text(&a.id);
                 }
             });
     });
@@ -333,7 +349,7 @@ fn details(ui: &mut egui::Ui, p: &Palette, f: &mut Form) {
         ui.label(small("Its picture is what the 3D view shows now.", p.mute));
     } else {
         ui.label(small(
-            "Replaces its build. Its name, visibility and content warnings stay as they are on VRChat.",
+            "Replaces its build. Its name, visibility and content warnings stay as they are on VRChat; \"Edit uploaded…\" changes the first two.",
             p.mute,
         ));
         row(
